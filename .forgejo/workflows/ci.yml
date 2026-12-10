@@ -30,11 +30,16 @@ jobs:
       - name: Verify test inventory
         run: |
           ctest --test-dir build -N > /tmp/tests.txt
+          # Update this list when a test is added: a dropped test must fail CI.
           missing=0
           for t in world-coordinate worldservice-clients-cpp qmlbridge-topology \
                    worldservice-qml-bridge worldservice-benchmark worldservice-seam \
                    core-walking-skeleton core-world-sizing core-galaxy-swarm \
-                   core-galaxy-anchors core-dust-cycle core-supernovae; do
+                   core-galaxy-anchors core-dust-cycle core-supernovae \
+                   core-black-holes core-black-hole-growth core-galaxy-collisions \
+                   core-speed-control worldservice-speed core-cycle-phases \
+                   core-cycle-restart worldservice-lifecycle \
+                   worldservice-lifecycle-live; do
             if ! grep -qE "Test +#[0-9]+: ${t}\$" /tmp/tests.txt; then
               echo "MISSING TEST: $t"
               missing=1
