@@ -46,3 +46,8 @@ add_executable(core-world-sizing tests/core/test_world_sizing.cpp)
 target_link_libraries(core-world-sizing PRIVATE galactic-core)
 target_compile_features(core-world-sizing PRIVATE cxx_std_17)
 add_test(NAME core-world-sizing COMMAND core-world-sizing)
+
+add_executable(core-galaxy-swarm tests/core/test_galaxy_swarm.cpp)
+target_link_libraries(core-galaxy-swarm PRIVATE galactic-core)
+target_compile_features(core-galaxy-swarm PRIVATE cxx_std_17)
+add_test(NAME core-galaxy-swarm COMMAND core-galaxy-swarm)
