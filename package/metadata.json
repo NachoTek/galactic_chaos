@@ -1,0 +1,13 @@
+{
+  "KPackageStructure": "Plasma/Wallpaper",
+  "KPlugin": {
+    "Id": "org.nachotek.galactic-chaos",
+    "Name": "Galactic Chaos",
+    "Description": "A minimal continuous-World wallpaper scaffold",
+    "Version": "0.1.0",
+    "License": "GPL-2.0-or-later",
+    "Authors": [{ "Name": "NachoTek" }]
+  },
+  "X-KDE-PluginInfo-Name": "org.nachotek.galactic-chaos",
+  "X-Plasma-API-Minimum-Version": "6.0"
+}

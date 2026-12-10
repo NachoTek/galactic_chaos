@@ -1,0 +1,41 @@
+# Galactic Chaos
+
+A physics-based KDE Plasma wallpaper: colliding galaxy swarms fling their stars across the desktop, with black holes and supernovae reshaping the scene.
+
+## Language
+
+**Galaxy**:
+A swarm of stars held together by gravity. The stars are the units of the scene; the galaxy is not a single mass.
+_Avoid_: Galaxy body, monolith
+
+**Star**:
+One small luminous body in a galaxy swarm. Stars are the units that move and scatter in the scene.
+_Avoid_: Particle, sprite
+
+**Supernova**:
+The explosive end of a massive star, driven by its age and size. Only the most massive stars go supernova.
+_Avoid_: Nova, explosion
+
+**Cosmic dust**:
+The solid grains in a nebula that star formation consumes. It is the reservoir that limits how many stars a cloud can make.
+_Avoid_: Gas, debris
+
+**Central mass**:
+The massive object at a galaxy's center that keeps its star swarm bound. Its type varies, such as a black hole or a dense core.
+_Avoid_: Halo, bulge
+
+**Nebula**:
+A cloud of gas and dust that forms new stars and can lead to new galaxies. It depletes and fades over a long arc.
+_Avoid_: Cloud, dust cloud
+
+**Black hole**:
+A massive object that forms inside a galaxy, consumes stars and galaxies, grows when feeding, shrinks when idle, and drifts through the scene.
+_Avoid_: Singularity, vortex
+
+**Cycle**:
+One full arc of the scene, starting from a dust-filled mist, through star and galaxy formation, to the last black hole consuming everything and a big bang starting over.
+_Avoid_: Loop, reset
+
+**World**:
+One simulated space that spans all monitors. Each display shows a section of it, and objects can move across display boundaries.
+_Avoid_: Desktop, wallpaper canvas
