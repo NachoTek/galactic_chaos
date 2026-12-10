@@ -23,3 +23,31 @@ add_test(NAME worldservice-clients-cpp COMMAND dbus-run-session -- ${CMAKE_COMMA
 find_package(KF6Package REQUIRED)
 
 install(DIRECTORY package/ DESTINATION ${KDE_INSTALL_DATADIR}/plasma/wallpapers/org.nachotek.galactic-chaos)
+
+# --- Headless simulation core (tickets #2-#4) ------------------------------
+# 'galactic-core' deliberately links only the C++ standard library: no Qt, no
+# Plasma. The Qt adapter consumes its plain view model through the seam in
+# src/core/viewmodel.h.
+add_library(galactic-core STATIC
+    src/core/topology.cpp
+    src/core/world_sizing.cpp
+    src/core/world.cpp
+    src/core/viewmodel.cpp
+)
+target_include_directories(galactic-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_features(galactic-core PUBLIC cxx_std_17)
+
+add_executable(core-walking-skeleton tests/core/test_walking_skeleton.cpp)
+target_link_libraries(core-walking-skeleton PRIVATE galactic-core)
+target_compile_features(core-walking-skeleton PRIVATE cxx_std_17)
+add_test(NAME core-walking-skeleton COMMAND core-walking-skeleton)
+
+add_executable(core-world-sizing tests/core/test_world_sizing.cpp)
+target_link_libraries(core-world-sizing PRIVATE galactic-core)
+target_compile_features(core-world-sizing PRIVATE cxx_std_17)
+add_test(NAME core-world-sizing COMMAND core-world-sizing)
+
+add_executable(core-galaxy-swarm tests/core/test_galaxy_swarm.cpp)
+target_link_libraries(core-galaxy-swarm PRIVATE galactic-core)
+target_compile_features(core-galaxy-swarm PRIVATE cxx_std_17)
+add_test(NAME core-galaxy-swarm COMMAND core-galaxy-swarm)

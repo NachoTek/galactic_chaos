@@ -1,0 +1,39 @@
+// World sizing: extents and expected object counts derived from the union of
+// logical display rectangles at a constant density.
+#pragma once
+
+#include "core/topology.h"
+
+#include <cstdint>
+#include <vector>
+
+namespace galactic {
+
+// Density knobs, expressed in logical desktop pixels. They are independent of
+// device pixel ratio so mixed-DPR desktops keep the same physical density feel
+// in logical space.
+struct DensityConfig {
+    // Average number of stars per logical pixel squared.
+    double starsPerLogicalPixelSquared = 1.0 / 60000.0;
+    // Average number of galaxies per logical pixel squared.
+    double galaxiesPerLogicalPixelSquared = 1.0 / 450000.0;
+    // Every galaxy gets at least this many stars when the budget allows.
+    std::uint64_t minStarsPerGalaxy = 3;
+    // Upper bound that keeps a pathological topology from producing absurd work.
+    std::uint64_t maxStars = 20000;
+};
+
+// The World extents plus the object counts implied by them.
+struct WorldSizing {
+    WorldBounds bounds;
+    double density = 0.0;          // stars per logical pixel squared
+    std::uint64_t expectedStars = 0;
+    std::uint64_t expectedGalaxies = 0;
+    double galaxyRadius = 0.0;     // nominal swarm radius in logical pixels
+};
+
+// Compute World sizing from a topology at constant density. Extents are the
+// union bounding rectangle; the star count is proportional to its area.
+WorldSizing computeWorldSizing(const Topology &topology, const DensityConfig &config = {});
+
+} // namespace galactic
