@@ -95,8 +95,10 @@ runtime/measure-paced-frames.sh
 ```
 
 Evidence (logs, raw per-frame intervals, `results.jsonl`, `summary.txt`) is
-written to `runtime/evidence/perf-<UTC timestamp>/` (git-ignored). The probe
-can also be run directly:
+written to `runtime/evidence/perf-<UTC timestamp>/` (git-ignored). The
+2026-12-10 re-measurement on `4782ca0` is also committed with its raw data under
+`docs/perf/` (see "Committed evidence" below). The probe can also be run
+directly:
 
 ```bash
 galactic-chaos-frame-probe \
@@ -109,11 +111,14 @@ galactic-chaos-frame-probe \
 The probe prints one `RESULT {...}` JSON line with the aggregate and per-view
 statistics.
 
-## Recorded results — 2026-12-10
+## Recorded results — 2026-12-10 (lane run on `9caf526`)
 
 Host: Plasma/KWin 6.8.4, Qt 6.12.1, nested `kwin_wayland --virtual`, dpr 1,
-private XDG tree and DBus session. Raw intervals kept in
-`runtime/evidence/perf-20261210T171236Z/`.
+private XDG tree and DBus session. **This table was measured on `9caf526` in a
+lane worktree whose evidence directory (`perf-20261210T171236Z/`) no longer
+exists**, so it cannot be re-derived; it is kept as context only. The citable,
+current-head measurement with committed raw data is
+`docs/perf/2026-12-10-paced-frames.md` (section "Committed evidence" below).
 
 | Configuration | Variant | objects | p50 (ms) | p95 (ms) | p99 (ms) | max (ms) | >20 ms | frames | quality |
 |---|---|---|---|---|---|---|---|---|---|
@@ -168,6 +173,40 @@ that the quality levels change cost as intended. It does not exercise a real
 GPU, real scanout, the Plasma wallpaper containment, mixed DPR or the real
 publish loop, and a real session may be faster or slower.
 
+## Committed evidence — 2026-12-10 re-run on `4782ca0`
+
+Re-measured with the same harness on commit `4782ca0` (this branch), with the raw
+per-frame intervals committed under `docs/perf/raw/`:
+`docs/perf/2026-12-10-paced-frames.md`.
+
+| Configuration | Variant | objects | p50 (ms) | p95 (ms) | p99 (ms) | max (ms) | >20 ms | frames | quality |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 × 1280×800 | real scene, q0 | 81 | 16.67 | **17.21** | 17.68 | 20.44 | 2 | 1799 | 0 |
+| 1 × 1280×800 | 4×, q0 | 324 | 17.24 | 60.62 | 78.52 | 115.09 | 370 | 1230 | 0 |
+| 1 × 1280×800 | 4×, auto | 324 | 16.67 | 18.36 | 19.21 | 37.87 | 8 | 1794 | 0 |
+| 2 × 1280×800 | real scene, q0 | 81 | 16.68 | **18.10** | 19.74 | 31.30 | 32 | 3599 | 0 |
+| 2 × 1280×800 | 4×, q0 | 324 | 16.90 | 20.78 | 23.45 | 32.82 | 328 | 3547 | 0 |
+| 1 × 2560×1600 | real scene, q0 | 81 | 16.81 | **18.59** | 21.07 | 36.49 | 29 | 1768 | 0 |
+| 1 × 2560×1600 | 4×, q0 | 324 | 30.24 | 37.76 | 40.15 | 44.53 | 769 | 1065 | 0 |
+
+Run at load average ≈4.6. The single-output configuration was repeated at load
+≈8.9 and gave real-scene p95 **21.66 ms** (4× q0 28.39 ms, auto p95 18.01 ms at
+level 2). The 4× / q0 cell is strongly host-sensitive (18.53 / 60.62 / 28.39 ms
+across three runs) and is not a stable renderer property; see the artefact for
+the two runs side by side.
+
+### What "60 fps" means here
+
+The numbers above are **presented-frame intervals under a forced continuous
+repaint**. The shipped wallpaper does not repaint at 60 Hz: its layers repaint on
+the ~30 Hz service publish tick (`onObjectsChanged`/`onTickChanged`), plus a
+`FrameMeter` sample per compositor frame. So the honest description of the
+shipped behaviour is **60 Hz compositor frame pacing with a ~30 Hz scene
+update**; only the probe's `driveFrames` produces 60 Hz repaints of the scene
+itself. Issue #16 / US-28 ("roughly 60 fps") should be read with that
+distinction; changing the shipped cadence is a code decision (Lane B), not a
+documentation one.
+
 ## Quality steps and thresholds
 
 `FrameMeter` defaults: `windowSamples: 30` (≈0.5 s at 60 Hz),
@@ -210,7 +249,8 @@ the thresholds.
 
 ## Test coverage
 
-- `ctest` (31 tests) covers the deterministic half: layer load/clip/counts,
+- `ctest` (**33 tests on a Plasma host, 31 in Plasma-free CI**) covers the
+  deterministic half: layer load/clip/counts,
   `FrameMeter` statistics and hysteresis against synthetic frame times, the
   composed-renderer fixture split, and the package root (`main.qml`) loading
   offscreen with the four-layer stack.

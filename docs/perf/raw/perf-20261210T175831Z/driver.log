@@ -1,0 +1,61 @@
+host: Linux 7.3.8-1-cachyos x86_64
+plasmashell 6.8.4
+kwin 6.8.4
+load before: 8.87 6.70 6.17 4/3257 354232
+Thu Dec 10 05:58:31 PM UTC 2026
+== Galactic Chaos composed frame-pacing measurement (#16) ==
+evidence: /home/terminalsausage/repos/gc-wt-docs/runtime/evidence/perf-20261210T175831Z
+private root: /home/terminalsausage/.hermes/cache/scratch/gc-perf-D0WaPe
+warmup=3s duration=30s fixture=/home/terminalsausage/repos/gc-wt-docs/runtime/fixtures/scene-69.json
+PASS  fixture is the real 69-star scene (81 objects)
+
+== configuration 1x1280x800 (1280x800 x 1 output(s)) ==
+  run 1x1280x800-baseline (multiply=1 quality=0)
+dbus-daemon[354238]: [session uid=1000 pid=354238 pidfd=5] Activating service name='org.freedesktop.portal.Desktop' requested by ':1.1' (uid=1000 pid=354268 comm="/home/terminalsausage/repos/gc-wt-docs/runtime/mea")
+dbus-daemon[354238]: [session uid=1000 pid=354238 pidfd=5] Activating service name='org.freedesktop.impl.portal.PermissionStore' requested by ':1.2' (uid=1000 pid=354297 comm="/usr/lib/xdg-desktop-portal")
+dbus-daemon[354238]: [session uid=1000 pid=354238 pidfd=5] Successfully activated service 'org.freedesktop.impl.portal.PermissionStore'
+dbus-daemon[354238]: [session uid=1000 pid=354238 pidfd=5] Activating service name='org.freedesktop.portal.Documents' requested by ':1.2' (uid=1000 pid=354297 comm="/usr/lib/xdg-desktop-portal")
+dbus-daemon[354238]: [session uid=1000 pid=354238 pidfd=5] Successfully activated service 'org.freedesktop.portal.Documents'
+
+(/usr/lib/xdg-desktop-portal:354297): xdg-desktop-portal-WARNING **: 12:58:32.192: Choosing gtk.portal for org.freedesktop.impl.portal.Lockdown as a last-resort fallback
+dbus-daemon[354238]: [session uid=1000 pid=354238 pidfd=5] Activating service name='org.freedesktop.impl.portal.desktop.gtk' requested by ':1.2' (uid=1000 pid=354297 comm="/usr/lib/xdg-desktop-portal")
+dbus-daemon[354238]: [session uid=1000 pid=354238 pidfd=5] Activating service name='org.a11y.Bus' requested by ':1.6' (uid=1000 pid=354320 comm="/usr/lib/xdg-desktop-portal-gtk")
+dbus-daemon[354238]: [session uid=1000 pid=354238 pidfd=5] Successfully activated service 'org.a11y.Bus'
+dbus-daemon[354238]: [session uid=1000 pid=354238 pidfd=5] Activating service name='org.freedesktop.systemd1' requested by ':1.8' (uid=1000 pid=354345 comm="/usr/bin/dbus-broker-launch --config-file=/usr/sha")
+dbus-daemon[354238]: [session uid=1000 pid=354238 pidfd=5] Activated service 'org.freedesktop.systemd1' failed: Process org.freedesktop.systemd1 exited with status 1
+dbus-daemon[354238]: [session uid=1000 pid=354238 pidfd=5] Activating service name='org.freedesktop.systemd1' requested by ':1.8' (uid=1000 pid=354345 comm="/usr/bin/dbus-broker-launch --config-file=/usr/sha")
+dbus-daemon[354238]: [session uid=1000 pid=354238 pidfd=5] Activated service 'org.freedesktop.systemd1' failed: Process org.freedesktop.systemd1 exited with status 1
+dbus-daemon[354238]: [session uid=1000 pid=354238 pidfd=5] Successfully activated service 'org.freedesktop.impl.portal.desktop.gtk'
+
+** (xdg-desktop-portal-gtk:354320): WARNING **: 12:58:32.252: AT-SPI: Could not obtain desktop path or name
+
+dbus-daemon[354238]: [session uid=1000 pid=354238 pidfd=5] Activating service name='org.freedesktop.systemd1' requested by ':1.8' (uid=1000 pid=354345 comm="/usr/bin/dbus-broker-launch --config-file=/usr/sha")
+dbus-daemon[354238]: [session uid=1000 pid=354238 pidfd=5] Activating service name='org.freedesktop.impl.portal.desktop.kde' requested by ':1.2' (uid=1000 pid=354297 comm="/usr/lib/xdg-desktop-portal")
+dbus-daemon[354238]: [session uid=1000 pid=354238 pidfd=5] Activated service 'org.freedesktop.systemd1' failed: Process org.freedesktop.systemd1 exited with status 1
+
+** (xdg-desktop-portal-gtk:354320): WARNING **: 12:58:32.253: atk-bridge: GetRegisteredEvents returned message with unknown signature
+
+** (xdg-desktop-portal-gtk:354320): WARNING **: 12:58:32.253: atk-bridge: get_device_events_reply: unknown signature
+dbus-daemon[354238]: [session uid=1000 pid=354238 pidfd=5] Successfully activated service 'org.freedesktop.impl.portal.desktop.kde'
+dbus-daemon[354238]: [session uid=1000 pid=354238 pidfd=5] Activating service name='org.freedesktop.impl.portal.desktop.kwallet' requested by ':1.2' (uid=1000 pid=354297 comm="/usr/lib/xdg-desktop-portal")
+dbus-daemon[354238]: [session uid=1000 pid=354238 pidfd=5] Successfully activated service 'org.freedesktop.portal.Desktop'
+dbus-daemon[354238]: [session uid=1000 pid=354238 pidfd=5] Successfully activated service 'org.freedesktop.impl.portal.desktop.kwallet'
+PASS  1x1280x800-baseline: p50=16.71 p95=21.66 p99=30.69 max=50.62 >20ms=136 frames=1717 q=0
+  run 1x1280x800-stress-q0 (multiply=4 quality=0)
+PASS  1x1280x800-stress-q0: p50=16.88 p95=28.39 p99=50.41 max=73.72 >20ms=204 frames=1621 q=0
+  run 1x1280x800-stress-auto (multiply=4 quality=auto)
+PASS  1x1280x800-stress-auto: p50=16.66 p95=18.01 p99=19.07 max=26.18 >20ms=5 frames=1776 q=2
+
+== results (presented frame intervals, ms) ==
+| run | scene | outputs | objects | p50 | p95 | p99 | max | >20ms | frames | quality |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1x1280x800-baseline | 1280x800 | 1 | 81 | 16.71 | 21.66 | 30.69 | 50.62 | 136 | 1717 | 0 |
+| 1x1280x800-stress-q0 | 1280x800 | 1 | 324 | 16.88 | 28.39 | 50.41 | 73.72 | 204 | 1621 | 0 |
+| 1x1280x800-stress-auto | 1280x800 | 1 | 324 | 16.66 | 18.01 | 19.07 | 26.18 | 5 | 1776 | 2 |
+
+== summary ==
+passed: 4  failed: 0
+evidence kept in: /home/terminalsausage/repos/gc-wt-docs/runtime/evidence/perf-20261210T175831Z
+PASS  teardown: no processes remain in the private session
+load after: 8.64 7.44 6.50 17/3357 358443
+exit=0
