@@ -116,3 +116,9 @@ add_executable(core-black-holes tests/core/test_black_holes.cpp)
 target_link_libraries(core-black-holes PRIVATE galactic-core)
 target_compile_features(core-black-holes PRIVATE cxx_std_17)
 add_test(NAME core-black-holes COMMAND core-black-holes)
+
+# --- Ticket #9: growth, shrinkage, drift and galaxy consumption ------------
+add_executable(core-black-hole-growth tests/core/test_black_hole_growth.cpp)
+target_link_libraries(core-black-hole-growth PRIVATE galactic-core)
+target_compile_features(core-black-hole-growth PRIVATE cxx_std_17)
+add_test(NAME core-black-hole-growth COMMAND core-black-hole-growth)
