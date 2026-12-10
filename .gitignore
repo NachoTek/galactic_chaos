@@ -1,5 +1,8 @@
 build/
 stage/
+runtime/build/
+runtime/stage/
 runtime/evidence/
 
 dbus/*.service
+__pycache__/

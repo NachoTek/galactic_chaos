@@ -123,13 +123,15 @@ Slice 2 adds the project-owned QML extension module and wires the wallpaper pack
 
 **Client.** `WorldServiceClient` connects to the session bus, fetches `Snapshot()` on start, applies `Delta` signals, decodes nested `a{sv}`/`av` payloads explicitly (the pattern proven in `tests/worldservice-client-cpp.cpp`, now in `dbusdecode.cpp`), exposes `status`/`tick`/`elapsedUsec`/`revision`/`objects`/`cursor`, and supports `catchUp()` (`QueryDelta` from the cursor, falling back to a full Snapshot on an epoch mismatch). A `QDBusServiceWatcher` resets the cursor and clears state when the owner disappears, and refetches a Snapshot when a new owner appears.
 
-**Topology.** Ingestion is an explicit, injectable interface (`TopologySource`). The only shipping provider is `JsonTopologySource`, fed from QML/JSON, and it is **provisional**: KScreen C++ headers are installed here, but KScreen is a configuration-snapshot API (`KScreen::GetConfigOperation`) that the Ticket 2 verdict rejected as runtime authority, and KWin's `KWin::Output` is not reachable from wallpaper QML. No KWin integration is claimed. `TopologyModel` derives union world bounds (gaps preserved), World↔local transforms, and half-open per-view clips, applying every change atomically. Object coordinates are World-space values held by the client and are never mutated by a topology change.
+**Topology.** Ingestion is an explicit, injectable interface (`TopologySource`). Two providers ship: `JsonTopologySource` (QML/JSON, used by tests and fixtures) and `ScreenTopologySource`, the in-process authoritative provider for the `plasmashell` process (#14/#19). `ScreenTopologySource` reads `QGuiApplication::screens()` (name, logical geometry, DPR) and refreshes atomically on screen addition/removal, geometry, DPI/size and orientation changes. This is Qt's own screen model inside the shell process, which is the practical authority a wallpaper can reach; KWin's `KWin::Output` remains the ideal upstream API but is not injectable into wallpaper QML (Ticket 2 verdict). `TopologyModel` derives union world bounds (gaps preserved), World↔local transforms, and half-open per-view clips, applying every change atomically. Object coordinates are World-space values held by the client and are never mutated by a topology change. A root with no matching output renders nothing and logs it; there is no fallback to the World origin.
 
-**Wallpaper wiring.** `package/contents/ui/main.qml` imports the module and draws the service's objects as glowing points when the client is `Ready`, projected through `TopologyModel` and clipped per view (matched by `Screen.name`); otherwise it draws the previous static placeholder. No settings UI is added.
+**Wallpaper wiring.** `package/contents/ui/main.qml` imports the module and draws the service's objects as glowing points when the client is `Ready`, projected through `TopologyModel` and clipped per view (matched by `Screen.name`); otherwise it draws the previous static placeholder. It cross-checks the root's own `Screen.name`/size/origin/DPR against the authoritative snapshot and logs any mismatch. An object whose glow circle intersects a view is drawn and clipped by the Canvas, so a body straddling a seam is rendered (halved) on both outputs. `ScreenTopologySource::claimStartupSpeedWriter()` elects exactly one containment per process to apply the persisted `Speed` config when the client reaches `Ready` (#22); sibling roots do not race session speed.
 
-**Proven by CTest:** `qmlbridge-topology` (C++ Qt Test: negative origins, gap, mixed DPR, half-open seam clipping, atomic hotplug with coordinate preservation, invalid-input rejection, JSON provider) and `worldservice-qml-bridge` (dbus-run-session, real `galactic-chaos-worldservice` binary, QML module imported from the build tree: Ready state, object receipt, delta tick advance, QueryDelta catch-up, snapshot refresh, topology/seam math, atomic hotplug). All tests are discovered and run.
+**Proven by CTest:** `qmlbridge-topology` (C++ Qt Test: negative origins, gap, mixed DPR, half-open seam clipping, atomic hotplug with coordinate preservation, invalid-input rejection, JSON provider), `qmlbridge-screentopology` (C++ Qt Test over the live `QGuiApplication` screen list: rects/DPR match, deterministic ids, model ingestion, no-match yields empty, single speed-writer election) and `worldservice-qml-bridge` (dbus-run-session, real `galactic-chaos-worldservice` binary, QML module imported from the build tree: Ready state, object receipt, delta tick advance, QueryDelta catch-up, snapshot refresh, topology/seam math, atomic hotplug). All tests are discovered and run.
 
-**Not proven / not done:** live Plasma wallpaper loading (no disposable Plasma runtime; `plasmashell --replace` is forbidden), real compositor topology delivery, multi-process World continuity beyond the shared bus, and any simulation behavior — the service's `star-1` remains fixture state. Visual polish is a separate ticket.
+**Runtime proof (disposable nested Plasma, `runtime/nested-plasma-check.sh --outputs 2`, 37/37):** two containments on two virtual outputs each ingest the authoritative output view, render only their own half-open slice (deterministic red/green probe coverage; 0.0 % World-space content overlap on the real render), and a seam-straddling body appears on both sides at the same vertical position. Persisted speed is applied once at shell startup by one elected containment. See `docs/runtime-verification.md`.
+
+**Not proven / not done:** runtime output hotplug (the virtual compositor's output count is fixed), DPR > 1 and mixed-DPR rasterisation (KWin's `--virtual --scale` enlarges logical size at `dpr=1`), multi-process World continuity beyond the shared bus, and visual polish (#15).
 
 ## Ticket 20 — real simulation behind the WorldService (implementation)
 
@@ -221,32 +223,44 @@ Deterministic lifecycle scenarios need a compressed cycle and short stellar live
 ### Not done / not claimed
 
 Live Plasma wallpaper loading, real compositor topology delivery, multi-process continuity beyond one session bus, and visual polish (#15) remain out of scope. Client-side removal latency is one publish interval (≈33 ms at the default 30 Hz), not immediate. `src/core/` is consumed unchanged.
-## Tickets #14 / #22 — nested Plasma runtime lane (implementation)
+## Tickets #14 / #19 / #22 — nested Plasma runtime lane (implementation)
 
 `runtime/nested-plasma-check.sh` verifies the package **inside a real
 `plasmashell`** without touching the live session: it re-execs under
 `dbus-run-session`, uses private `XDG_RUNTIME_DIR` (0700) / `XDG_CONFIG_HOME` /
-`XDG_DATA_HOME` / `XDG_CACHE_HOME` / `HOME`, starts
-`kwin_wayland --virtual --socket <private>` (each process wrapped in
-`timeout 60s`), starts the real `galactic-chaos-worldservice` on the private bus
-with the probed output rectangles as its topology, then starts
-`plasmashell --no-respawn` and selects the wallpaper through
-`org.kde.PlasmaShell.evaluateScript`. It never uses `plasmashell --replace`,
-never signals the user's processes, and never writes to the real config/data
-trees.
+`XDG_DATA_HOME` / `XDG_CACHE_HOME` / `HOME`, and starts
+`kwin_wayland --virtual --socket <private>` plus
+`plasmashell --no-respawn` inside that private bus/display. Every child runs in
+its own `setsid` process group under `timeout`, and teardown kills only those
+groups, then verifies no process from the run remains and nothing holds the
+private Wayland socket. It never uses `plasmashell --replace`, never signals the
+user's processes, and never writes to the real config/data trees.
 
-**Proven (2 outputs, 17/17 checks, `docs/runtime-verification.md`):** the
-package is recognised by `kpackagetool6` in the isolated data dir; Plasma
-reports it as the selected wallpaper plugin; the wallpaper root issues
-`Snapshot()` from the nested shell (package instantiated and the
-`org.nachotek.galacticchaos` module imported); no QML/module errors; one
-containment image per output (1280x800 each); and the new settings page
-(`contents/ui/configGeneral.qml` + `contents/config/main.xml`) drives
-`SetSpeed` on the live service, changing the measured pace from 1.01 to 20.10
-simulated seconds per wall second at 20x.
+**Harness hardening.** The build uses an isolated `runtime/build` (never
+`$REPO/build`) and installs with a stage prefix plus relative
+`KDE_INSTALL_QMLDIR=lib/qml` / `KDE_INSTALL_DATADIR=share` /
+`KDE_INSTALL_BINDIR=bin`, so nothing lands in `/usr`. Configure, build and
+install each abort the run (FAIL + non-zero exit) instead of continuing into
+misleading checks. A broken install previously surfaced as
+`module "org.nachotek.galacticchaos" is not installed` only.
 
-**Not proven:** per-view projection slicing the World (both containments render
-World origin because `main.qml`'s topology source is unfed — the remaining #14
-wiring), DPR > 1 (KWin's virtual backend scales the logical output instead of
-raising DPR), and hotplug/preview/teardown semantics. Applying the persisted
-speed on shell startup likewise needs one line in `main.qml`.
+**Proven (2 outputs, 37/37 checks, `docs/runtime-verification.md`):** package
+recognition, wallpaper selection, `Snapshot()` from the nested shell (package
+instantiated + QML module imported), no QML/module errors, and one containment
+image per output. The wallpaper root ingests the authoritative
+`ScreenTopologySource` view (its own `Screen.*` values cross-checked, no
+mismatch, no missing-view fallback). A deterministic probe service proves
+per-view slicing by pixel coverage: the left containment contains only red
+left-side probes, the right only green right-side probes, and a white
+seam-straddling object appears on both sides at the same vertical position. The
+real containment pair maps every bright pixel back to World coordinates and
+intersects at **0.0 %** (disjoint slices). The settings page still drives
+`SetSpeed` (4.01 → 20.07 simulated seconds per wall second). With `Speed=4`
+persisted before a shell restart, exactly one containment applies it at
+startup (`TOPOLOGY startup speed=4 applied`, sibling logs the single-writer
+deferral) without opening the settings page (#22).
+
+**Not proven:** runtime output hotplug (the virtual compositor's output count is
+fixed for its lifetime), DPR > 1 / mixed-DPR rasterisation (KWin's
+`--virtual --scale` enlarges logical size at `dpr=1`), preview teardown
+semantics, and real-HiDPI visual behaviour.

@@ -3,25 +3,31 @@
 #
 # Everything runs inside a throwaway DBus session and a throwaway KWin Wayland
 # compositor:
-#   1. builds/installs the wallpaper KPackage, the QML module and the
-#      WorldService into a private prefix (repo `stage/`),
+#   1. configures/builds/installs the wallpaper KPackage, the QML module and
+#      the WorldService into an isolated build/stage tree (never the repo root,
+#      never /usr),
 #   2. starts a nested headless `kwin_wayland --virtual` on a private socket,
 #      with N virtual outputs,
 #   3. probes the outputs Qt sees (names, logical size, DPR, origins) and feeds
-#      exactly those rectangles to the WorldService as its topology,
-#   4. starts the real WorldService binary on the private bus,
-#   5. starts `plasmashell --no-respawn` inside that private bus/display,
-#   6. selects the Galactic Chaos wallpaper through Plasma's own scripting
-#      D-Bus API and captures evidence that the package loaded, its QML module
-#      was imported and its client subscribed,
-#   7. grabs one containment image per output,
-#   8. drives the real settings page (contents/ui/configGeneral.qml) and
-#      measures that the simulation pace actually changes.
+#      exactly those rectangles to the WorldService as its simulation topology,
+#   4. PROBE PHASE: runs a deterministic probe WorldService with known objects
+#      on both sides of the output seam (plus one straddling it), starts
+#      `plasmashell --no-respawn`, selects the wallpaper through Plasma's own
+#      scripting D-Bus API, grabs one containment image per output and asserts
+#      by pixel coverage that each view renders only its own slice,
+#   5. REAL PHASE: runs the real WorldService binary, restarts the nested
+#      shell, captures real containment images, checks the authoritative
+#      QScreen topology ingestion/cross-check, proves the persisted speed is
+#      applied once at shell startup (#22), then drives the real settings page
+#      and measures the pace change.
 #
 # Safety: it never touches the live session. No `plasmashell --replace`, no
 # writes to ~/.config, ~/.local/share or /run/user/<uid>, no `systemctl --user`
-# against the live session, no system install. Every nested process gets its own
-# XDG_* trees (private XDG_RUNTIME_DIR, mode 0700) and is wrapped in `timeout`.
+# against the live session, no system install. Every nested process gets its
+# own XDG_* trees (private XDG_RUNTIME_DIR, mode 0700), is started in its own
+# process group with `setsid`, wrapped in `timeout`, and torn down by killing
+# that group only. Teardown verifies no process from this run still holds the
+# private Wayland socket.
 #
 # Usage:
 #   runtime/nested-plasma-check.sh [--width N] [--height N] [--scale F]
@@ -52,14 +58,14 @@ while [ $# -gt 0 ]; do
         --scale)    SCALE="$2"; shift 2 ;;
         --outputs)  OUTPUTS="$2"; shift 2 ;;
         --no-build) DO_BUILD=0; shift ;;
-        -h|--help)  sed -n '2,31p' "$0"; exit 0 ;;
+        -h|--help)  sed -n '2,35p' "$0"; exit 0 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
 done
 
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
-STAGE="$REPO/stage"
-BUILD="$REPO/build"
+BUILD="$REPO/runtime/build"
+STAGE="$REPO/runtime/stage"
 QMLTESTRUNNER="/usr/lib/qt6/bin/qmltestrunner"
 EV="$REPO/runtime/evidence/$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$EV"
@@ -70,6 +76,16 @@ note() { printf '%s\n' "$*"; }
 record() { # record PASS|FAIL <message>
     if [ "$1" = PASS ]; then PASSED+=("$2"); note "PASS  $2"
     else FAILED+=("$2"); note "FAIL  $2"; fi
+}
+
+summary_and_exit() { # summary_and_exit <status>
+    note ""
+    note "== summary =="
+    for line in ${PASSED[@]+"${PASSED[@]}"}; do note "PASS  $line"; done
+    for line in ${FAILED[@]+"${FAILED[@]}"}; do note "FAIL  $line"; done
+    note "passed: ${#PASSED[@]}  failed: ${#FAILED[@]}"
+    note "evidence kept in: $EV"
+    exit "$1"
 }
 
 # ---------------------------------------------------------------------------
@@ -89,51 +105,142 @@ export QT_QPA_PLATFORM=wayland
 export KDE_FULL_SESSION=true
 export XDG_CURRENT_DESKTOP=KDE
 export XDG_SESSION_TYPE=wayland
+# Qt otherwise routes qDebug/QML console output to journald for a Plasma app;
+# force it to stderr so the harness keeps the wallpaper root's own log evidence.
+export QT_FORCE_STDERR_LOGGING=1
 ulimit -c 0
 
 note "== Galactic Chaos nested Plasma check =="
 note "evidence: $EV"
 note "private root: $NEST"
+note "build: $BUILD  stage: $STAGE"
 
 # ---------------------------------------------------------------------------
-# 1. Build + install into the private prefix.
+# Process-group helpers. Every nested process is its own session/group leader,
+# so teardown can signal exactly that group and nothing else. Never kill by
+# process name, never signal the live session.
+# ---------------------------------------------------------------------------
+NESTED_PIDS=()
+LAST_PID=""
+start_group() { # start_group <log-basename> <command...>
+    local log="$1"; shift
+    setsid "$@" > "$EV/$log.log" 2>&1 &
+    LAST_PID=$!
+    NESTED_PIDS+=("$LAST_PID")
+}
+
+stop_group() { # stop_group <pid>
+    local pid="${1:-}"
+    [ -n "$pid" ] || return 0
+    kill -TERM -- "-$pid" 2>/dev/null
+    for _ in $(seq 1 40); do
+        kill -0 -- "-$pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    kill -KILL -- "-$pid" 2>/dev/null
+    wait "$pid" 2>/dev/null
+    return 0
+}
+
+remaining_private_processes() {
+    # PIDs (other than this script and its parent) whose environment carries
+    # this run's private XDG_RUNTIME_DIR. Pure bash reads of /proc/*/environ:
+    # no helper process of our own can be mistaken for a leftover.
+    local needle="XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"
+    local d pid entry found
+    for d in /proc/[0-9]*; do
+        pid=${d#/proc/}
+        [ "$pid" = "$$" ] && continue
+        [ "$pid" = "${PPID:-0}" ] && continue
+        [ -r "$d/environ" ] || continue
+        found=0
+        {
+            while IFS= read -r -d '' entry; do
+                if [ "$entry" = "$needle" ]; then found=1; break; fi
+            done
+        } 2>/dev/null < "$d/environ"
+        [ "$found" = 1 ] && echo "$pid"
+    done
+}
+
+cleanup() {
+    trap - EXIT INT TERM
+    for pid in ${NESTED_PIDS[@]+"${NESTED_PIDS[@]}"}; do
+        stop_group "$pid"
+    done
+    sleep 0.3
+    local leftovers
+    leftovers=$(remaining_private_processes)
+    if [ -n "$leftovers" ]; then
+        note "FAIL  teardown: processes still alive in the private session: $leftovers"
+        FAILED+=("teardown left processes in the private session")
+        for pid in $leftovers; do kill -KILL "$pid" 2>/dev/null; done
+    else
+        note "PASS  teardown: no processes remain in the private session"
+    fi
+    if fuser -s "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" 2>/dev/null; then
+        note "FAIL  teardown: a process still holds the private Wayland socket"
+        FAILED+=("private Wayland socket still held after teardown")
+    else
+        note "PASS  teardown: no process holds the private Wayland socket"
+    fi
+    rm -rf "$NEST" 2>/dev/null
+}
+trap cleanup EXIT INT TERM
+
+# ---------------------------------------------------------------------------
+# 1. Configure/build/install into the isolated build + stage trees.
 # ---------------------------------------------------------------------------
 if [ "$DO_BUILD" = 1 ]; then
-    cmake -S "$REPO" -B "$BUILD" -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-          -DCMAKE_INSTALL_PREFIX="$STAGE" > "$EV/configure.log" 2>&1
-    record $([ $? -eq 0 ] && echo PASS || echo FAIL) "cmake configure"
-    cmake --build "$BUILD" -j"$(nproc)" > "$EV/build.log" 2>&1
-    record $([ $? -eq 0 ] && echo PASS || echo FAIL) "cmake build"
-    cmake --install "$BUILD" > "$EV/install.log" 2>&1
-    record $([ $? -eq 0 ] && echo PASS || echo FAIL) "cmake install into private prefix"
+    # Isolated build directory: never reuse `$REPO/build`, which other runs and
+    # local work may have configured with a different prefix. Relative install
+    # dirs keep every artefact inside $STAGE (an absolute KDE_INSTALL_QMLDIR
+    # would install into /usr/lib/qt6/qml).
+    if ! cmake -S "$REPO" -B "$BUILD" -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_INSTALL_PREFIX="$STAGE" \
+            -DKDE_INSTALL_QMLDIR=lib/qml \
+            -DKDE_INSTALL_DATADIR=share \
+            -DKDE_INSTALL_BINDIR=bin > "$EV/configure.log" 2>&1; then
+        record FAIL "cmake configure (see configure.log)"
+        summary_and_exit 1
+    fi
+    record PASS "cmake configure (isolated $BUILD, relative install dirs)"
+    if ! cmake --build "$BUILD" -j"$(nproc)" > "$EV/build.log" 2>&1; then
+        record FAIL "cmake build (see build.log)"
+        summary_and_exit 1
+    fi
+    record PASS "cmake build"
+    if ! cmake --install "$BUILD" > "$EV/install.log" 2>&1; then
+        record FAIL "cmake install into private prefix (see install.log)"
+        summary_and_exit 1
+    fi
+    record PASS "cmake install into private prefix"
 fi
 
 if [ ! -x "$STAGE/bin/galactic-chaos-worldservice" ]; then
-    note "FATAL: $STAGE/bin/galactic-chaos-worldservice missing; run without --no-build"
-    exit 1
+    record FAIL "staged galactic-chaos-worldservice missing; run without --no-build"
+    summary_and_exit 1
+fi
+if [ ! -d "$STAGE/lib/qml/org/nachotek/galacticchaos" ]; then
+    record FAIL "staged QML module missing under $STAGE/lib/qml"
+    summary_and_exit 1
 fi
 
-# The package is installed into the private XDG_DATA_HOME, so KPackage/Plasma
+# The package is installed into the private XDG_DATA_HOME so KPackage/Plasma
 # see it without any system or user install. The QML module is found through
-# QML_IMPORT_PATH (Qt's import-path environment variable).
+# QML_IMPORT_PATH (the build tree first, then the staged install).
 cp -r "$STAGE/share/plasma" "$XDG_DATA_HOME"/
-export QML_IMPORT_PATH="$STAGE/lib/qml"
+export QML_IMPORT_PATH="$BUILD/qml:$STAGE/lib/qml"
+export QML2_IMPORT_PATH="$QML_IMPORT_PATH"
 
 # ---------------------------------------------------------------------------
 # 2. Nested headless compositor.
 # ---------------------------------------------------------------------------
-cleanup() {
-    for pid in "${MON_PID:-}" "${PLASMA_PID:-}" "${SVC_PID:-}" "${KWIN_PID:-}"; do
-        [ -n "$pid" ] && kill "$pid" 2>/dev/null
-    done
-}
-trap cleanup EXIT
-
-timeout 60s kwin_wayland --virtual --socket "$WAYLAND_DISPLAY" \
+start_group kwin timeout 300s kwin_wayland --virtual --socket "$WAYLAND_DISPLAY" \
     --no-lockscreen --no-global-shortcuts --no-kactivities \
     --width "$WIDTH" --height "$HEIGHT" --scale "$SCALE" \
-    --output-count "$OUTPUTS" > "$EV/kwin.log" 2>&1 &
-KWIN_PID=$!
+    --output-count "$OUTPUTS"
+KWIN_PID=$LAST_PID
 ready=0
 for _ in $(seq 1 80); do
     [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] && { ready=1; break; }
@@ -144,12 +251,12 @@ if [ "$ready" = 1 ]; then
 else
     record FAIL "nested kwin_wayland --virtual did not create its socket"
     note "kwin.log:"; sed -n '1,40p' "$EV/kwin.log"
-    exit 1
+    summary_and_exit 1
 fi
 
 # Output probe: the screens Qt sees from inside the nested compositor. These
 # rectangles are the per-view geometry (name, logical size, DPR, origin) and
-# are what the WorldService topology is built from.
+# are what the WorldService uses to size the simulated World.
 timeout 60s "$QMLTESTRUNNER" -input "$REPO/runtime/output-probe.qml" \
     -platform wayland > "$EV/output-probe.log" 2>&1
 grep -o 'PROBE screen=.*' "$EV/output-probe.log" > "$EV/outputs.txt"
@@ -159,9 +266,10 @@ if [ "${SCREEN_COUNT:-0}" -ge 1 ]; then
     while read -r line; do note "  $line"; done < "$EV/outputs.txt"
 else
     record FAIL "output probe produced no output report"
+    summary_and_exit 1
 fi
 
-# "name width height dpr x y", one line per output.
+# "name width height dpr x y", one line per output, ordered left to right.
 awk '/PROBE screen=/ {
     name=""; w=""; h=""; dpr=""; x=""; y="";
     for (i = 1; i <= NF; i++) {
@@ -172,7 +280,7 @@ awk '/PROBE screen=/ {
         else if (kv[1] == "origin") { split(kv[2], xy, ","); x = xy[1]; y = xy[2]; }
     }
     if (name != "" && w != "") print name, w, h, dpr, x, y;
-}' "$EV/outputs.txt" > "$EV/views.txt"
+}' "$EV/outputs.txt" | sort -k5,5n -k1,1 > "$EV/views.txt"
 note "views: $(tr '\n' ';' < "$EV/views.txt")"
 
 TOPO="$EV/topology.json"
@@ -186,23 +294,208 @@ END { printf "]\n" }' "$EV/views.txt" > "$TOPO"
 note "topology: $(cat "$TOPO")"
 
 # ---------------------------------------------------------------------------
-# 3. WorldService on the private bus (the same binary the activation file
-#    starts) plus a monitor recording every World1 method call.
+# Shared helpers.
 # ---------------------------------------------------------------------------
-timeout 60s "$STAGE/bin/galactic-chaos-worldservice" \
-    --topology "$TOPO" --seed 24301 --speed 1 > "$EV/worldservice.log" 2>&1 &
-SVC_PID=$!
 bus_has_owner() {
     gdbus call --session --dest org.freedesktop.DBus \
         --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.NameHasOwner \
         "$1" 2>/dev/null | grep -q true
 }
-svc_ready=0
-for _ in $(seq 1 60); do
-    bus_has_owner org.nachotek.GalacticChaos.WorldService && { svc_ready=1; break; }
-    sleep 0.1
-done
-record $([ "$svc_ready" = 1 ] && echo PASS || echo FAIL) "WorldService owns org.nachotek.GalacticChaos.WorldService on the private bus"
+
+wait_for_owner() { # wait_for_owner <bus-name> <tries>
+    local tries="${2:-60}"
+    for _ in $(seq 1 "$tries"); do
+        bus_has_owner "$1" && return 0
+        sleep 0.1
+    done
+    return 1
+}
+
+shell_eval() {
+    gdbus call --session --dest org.kde.plasmashell --object-path /PlasmaShell \
+        --method org.kde.PlasmaShell.evaluateScript "$1" 2>&1 | sed -n "s/^('\\(.*\\)',)$/\\1/p"
+}
+
+PLASMA_PID=""
+start_plasmashell() { # start_plasmashell <log-name>
+    start_group "$1" timeout 240s plasmashell --no-respawn
+    PLASMA_PID=$LAST_PID
+    local ok=0
+    for _ in $(seq 1 120); do
+        bus_has_owner org.kde.plasmashell && { ok=1; break; }
+        sleep 0.2
+    done
+    [ "$ok" = 1 ]
+}
+
+stop_plasmashell() {
+    stop_group "${PLASMA_PID:-}"
+    PLASMA_PID=""
+}
+
+select_wallpaper() { # select_wallpaper <log-name>
+    local log="$1"
+    shell_eval 'desktops().forEach(function(d){ d.wallpaperPlugin = "org.nachotek.galactic-chaos" }); print("selected")' > "$EV/$log.log" 2>&1
+    local selected=0 cur
+    for _ in $(seq 1 80); do
+        cur=$(gdbus call --session --dest org.kde.plasmashell --object-path /PlasmaShell \
+              --method org.kde.PlasmaShell.wallpaper 0 2>&1)
+        case "$cur" in *org.nachotek.galactic-chaos*) selected=1; break ;; esac
+        sleep 0.25
+    done
+    [ "$selected" = 1 ]
+}
+
+wait_for_snapshot() { # wait_for_snapshot <log-name> <tries>
+    local log="$1" tries="${2:-100}"
+    for _ in $(seq 1 "$tries"); do
+        grep -q 'member=Snapshot' "$EV/$log.log" && return 0
+        sleep 0.25
+    done
+    return 1
+}
+
+check_topology_log() { # check_topology_log <phase> <plasma-log>
+    local phase="$1" log="$2"
+    local matched
+    matched=$(grep -c "TOPOLOGY root screen=.* matched" "$EV/$log.log" 2>/dev/null || true)
+    if [ "${matched:-0}" -ge "$SCREEN_COUNT" ]; then
+        record PASS "$phase: every wallpaper root matched an authoritative output ($matched matched, $SCREEN_COUNT output(s))"
+    else
+        record FAIL "$phase: only ${matched:-0}/$SCREEN_COUNT roots logged a matched output view"
+    fi
+    if grep -q "TOPOLOGY MISMATCH" "$EV/$log.log" 2>/dev/null; then
+        record FAIL "$phase: root Screen.* values disagree with the authoritative output (TOPOLOGY MISMATCH)"
+        grep "TOPOLOGY MISMATCH" "$EV/$log.log" | sed -n '1,6p'
+    else
+        record PASS "$phase: root Screen.* values agree with the authoritative output view"
+    fi
+    if grep -q "has no matching output" "$EV/$log.log" 2>/dev/null; then
+        record FAIL "$phase: a wallpaper root had no matching output view (rendered nothing)"
+        grep "has no matching output" "$EV/$log.log" | sed -n '1,6p'
+    else
+        record PASS "$phase: no wallpaper root fell back to a missing view"
+    fi
+}
+
+grab_containments() { # grab_containments <prefix>
+    local prefix="$1" name w h dpr x y shot grab_ok
+    while read -r name w h dpr x y; do
+        shot="$EV/$prefix-$name.png"
+        grab_ok=0
+        for _ in $(seq 1 20); do
+            if gdbus call --session --dest org.kde.plasmashell \
+                --object-path /PlasmaShell --method org.kde.PlasmaShell.grabContainmentImage \
+                "$name" "$w" "$h" "$shot" 2>"$EV/grab-$prefix-$name.log" | grep -q true && [ -s "$shot" ]; then
+                grab_ok=1; break
+            fi
+            sleep 0.5
+        done
+        if [ "$grab_ok" = 1 ]; then
+            record PASS "$prefix containment image for $name: $(file -b "$shot")"
+        else
+            record FAIL "$prefix containment image capture failed for $name (see grab-$prefix-$name.log)"
+        fi
+    done < "$EV/views.txt"
+}
+
+# ---------------------------------------------------------------------------
+# 3. PROBE PHASE — deterministic objects, per-view slicing proof.
+# ---------------------------------------------------------------------------
+note ""
+note "== probe phase: known objects across the seam =="
+
+if [ "$SCREEN_COUNT" -ge 2 ]; then
+    PYVER=$(python3 -c 'import sys;print("python%d.%d" % sys.version_info[:2])')
+    PROBE_PYTHONPATH="/usr/lib/$PYVER/site-packages"
+    if python3 -c 'import dbus.service' >/dev/null 2>&1; then
+        :
+    elif [ -d "$PROBE_PYTHONPATH" ] && PYTHONPATH="$PROBE_PYTHONPATH" python3 -c 'import dbus.service' >/dev/null 2>&1; then
+        export PYTHONPATH="$PROBE_PYTHONPATH${PYTHONPATH:+:$PYTHONPATH}"
+    else
+        record FAIL "probe service needs python3 dbus/gi (see probe-worldservice.log)"
+    fi
+
+    start_group probe-worldservice python3 "$REPO/runtime/probe-worldservice.py"
+    PROBE_PID=$LAST_PID
+    if wait_for_owner org.nachotek.GalacticChaos.WorldService 80; then
+        record PASS "probe WorldService owns the bus name with fixed probe objects"
+    else
+        record FAIL "probe WorldService did not register (see probe-worldservice.log)"
+    fi
+
+    start_group probe-dbus-monitor timeout 120s dbus-monitor --session \
+        "type='method_call',interface='org.nachotek.GalacticChaos.World1'"
+    MON_PID=$LAST_PID
+    sleep 0.5
+
+    if start_plasmashell plasmashell-probe; then
+        record PASS "nested plasmashell started (probe phase)"
+    else
+        record FAIL "nested plasmashell failed to start (probe phase)"
+    fi
+
+    if select_wallpaper probe-select; then
+        record PASS "probe phase: Plasma reports org.nachotek.galactic-chaos as the wallpaper"
+    else
+        record FAIL "probe phase: wallpaper selection failed"
+    fi
+
+    if wait_for_snapshot probe-dbus-monitor 120; then
+        record PASS "probe phase: wallpaper root issued Snapshot() (package + QML module ran)"
+    else
+        record FAIL "probe phase: no Snapshot() from the wallpaper root"
+    fi
+
+    check_topology_log "probe phase" plasmashell-probe
+
+    sleep 2
+    grab_containments probe
+
+    left_name=$(sed -n 1p "$EV/views.txt" | awk '{print $1}')
+    right_name=$(sed -n 2p "$EV/views.txt" | awk '{print $1}')
+    seam_x=$(sed -n 2p "$EV/views.txt" | awk '{print $5}')
+    if [ -s "$EV/probe-$left_name.png" ] && [ -s "$EV/probe-$right_name.png" ]; then
+        if python3 "$REPO/runtime/check-slicing.py" \
+                "$EV/probe-$left_name.png" "$EV/probe-$right_name.png" \
+                --seam-x "$seam_x" --height "$HEIGHT" > "$EV/slicing.log" 2>&1; then
+            record PASS "per-view slicing: each containment renders only its own half-open World slice"
+        else
+            record FAIL "per-view slicing: coverage check failed (see slicing.log)"
+        fi
+        sed -n '1,24p' "$EV/slicing.log" | while read -r line; do note "  $line"; done
+    else
+        record FAIL "per-view slicing: probe containment images missing"
+    fi
+
+    stop_group "$MON_PID"
+    stop_plasmashell
+    stop_group "$PROBE_PID"
+else
+    note "only one output; skipping the two-view slicing proof"
+fi
+
+# ---------------------------------------------------------------------------
+# 4. REAL PHASE — package recognition, real service, topology, speed.
+# ---------------------------------------------------------------------------
+note ""
+note "== real phase: authoritative topology + speed =="
+
+kpackagetool6 --type=Plasma/Wallpaper --list > "$EV/kpackagetool-list.log" 2>&1
+if grep -q 'org.nachotek.galactic-chaos' "$EV/kpackagetool-list.log"; then
+    record PASS "kpackagetool6 --type=Plasma/Wallpaper --list recognises the package (isolated data dir)"
+else
+    record FAIL "kpackagetool6 --list does not list the package"
+fi
+
+start_group worldservice timeout 240s "$STAGE/bin/galactic-chaos-worldservice" \
+    --topology "$TOPO" --seed 24301 --speed 1
+SVC_PID=$LAST_PID
+if wait_for_owner org.nachotek.GalacticChaos.WorldService 80; then
+    record PASS "real WorldService owns org.nachotek.GalacticChaos.WorldService on the private bus"
+else
+    record FAIL "real WorldService did not register (see worldservice.log)"
+fi
 
 svc_prop() { # svc_prop <property>
     gdbus call --session --dest org.nachotek.GalacticChaos.WorldService \
@@ -212,31 +505,18 @@ svc_prop() { # svc_prop <property>
         | sed -n 's/.*<\(.*\)>.*/\1/p' | awk '{print $NF}'
 }
 
-timeout 60s dbus-monitor --session "type='method_call',interface='org.nachotek.GalacticChaos.World1'" \
-    > "$EV/dbus-monitor.log" 2>&1 &
-MON_PID=$!
+start_group dbus-monitor timeout 240s dbus-monitor --session \
+    "type='method_call',interface='org.nachotek.GalacticChaos.World1'"
+MON_PID=$LAST_PID
 sleep 0.5
 
-# ---------------------------------------------------------------------------
-# 4. plasmashell inside the private session.
-# ---------------------------------------------------------------------------
-timeout 60s plasmashell --no-respawn > "$EV/plasmashell.log" 2>&1 &
-PLASMA_PID=$!
-plasma_ready=0
-for _ in $(seq 1 100); do
-    bus_has_owner org.kde.plasmashell && { plasma_ready=1; break; }
-    sleep 0.2
-done
-record $([ "$plasma_ready" = 1 ] && echo PASS || echo FAIL) "nested plasmashell started on the private bus"
-if [ "$plasma_ready" != 1 ]; then
-    note "plasmashell.log:"; sed -n '1,60p' "$EV/plasmashell.log"
-    exit 1
+if start_plasmashell plasmashell; then
+    record PASS "nested plasmashell started on the private bus"
+else
+    record FAIL "nested plasmashell did not start (see plasmashell.log)"
+    summary_and_exit 1
 fi
 
-shell_eval() {
-    gdbus call --session --dest org.kde.plasmashell --object-path /PlasmaShell \
-        --method org.kde.PlasmaShell.evaluateScript "$1" 2>&1 | sed -n "s/^('\(.*\)',)$/\1/p"
-}
 desktop_count=0
 for _ in $(seq 1 80); do
     desktop_count=$(shell_eval 'print(desktops().length)')
@@ -251,53 +531,19 @@ fi
 shell_eval 'print(desktops().map(function(d){return String(d.screen)}).join(","))' > "$EV/containment-screens.txt" 2>&1
 note "containment screen indices: $(cat "$EV/containment-screens.txt")"
 
-# ---------------------------------------------------------------------------
-# 5. Package recognition in the isolated data dir.
-# ---------------------------------------------------------------------------
-kpackagetool6 --type=Plasma/Wallpaper --list > "$EV/kpackagetool-list.log" 2>&1
-if grep -q 'org.nachotek.galactic-chaos' "$EV/kpackagetool-list.log"; then
-    record PASS "kpackagetool6 --type=Plasma/Wallpaper --list recognises the package (isolated data dir)"
+if select_wallpaper select; then
+    record PASS "Plasma reports org.nachotek.galactic-chaos as the selected wallpaper"
 else
-    record FAIL "kpackagetool6 --list does not list the package"
+    record FAIL "Plasma did not select org.nachotek.galactic-chaos"
 fi
 
-# ---------------------------------------------------------------------------
-# 6. Baseline, then select the wallpaper through Plasma's scripting API.
-# ---------------------------------------------------------------------------
-world1_calls() { grep -c "member=\(Snapshot\|QueryDelta\|SetSpeed\)" "$EV/dbus-monitor.log" 2>/dev/null || true; }
-note "World1 method calls before selecting the wallpaper: $(world1_calls)"
-
-before=$(gdbus call --session --dest org.kde.plasmashell --object-path /PlasmaShell \
-         --method org.kde.PlasmaShell.wallpaper 0 2>&1)
-note "wallpaper before: $(printf '%s' "$before" | sed -n "s/.*wallpaperPlugin': <'\(.*\)'>.*/\1/p")"
-
-shell_eval 'desktops().forEach(function(d){ d.wallpaperPlugin = "org.nachotek.galactic-chaos" }); print("selected")' > "$EV/select.log" 2>&1
-selected=0
-for _ in $(seq 1 80); do
-    cur=$(gdbus call --session --dest org.kde.plasmashell --object-path /PlasmaShell \
-          --method org.kde.PlasmaShell.wallpaper 0 2>&1)
-    case "$cur" in *org.nachotek.galactic-chaos*) selected=1; break ;; esac
-    sleep 0.25
-done
-record $([ "$selected" = 1 ] && echo PASS || echo FAIL) "Plasma reports org.nachotek.galactic-chaos as the selected wallpaper"
-
-# The wallpaper root's WorldServiceClient calls Snapshot() as soon as it is
-# instantiated, so a Snapshot call from plasmashell proves both that the
-# package QML was instantiated and that the org.nachotek.galacticchaos QML
-# module (the C++ D-Bus client) was imported and ran.
-snapshot_seen=0
-for _ in $(seq 1 100); do
-    grep -q 'member=Snapshot' "$EV/dbus-monitor.log" && { snapshot_seen=1; break; }
-    sleep 0.25
-done
-if [ "$snapshot_seen" = 1 ]; then
+if wait_for_snapshot dbus-monitor 120; then
     sender=$(grep -m1 'member=Snapshot' "$EV/dbus-monitor.log" | sed -n 's/.*sender=\([^ ]*\).*/\1/p')
     record PASS "wallpaper root issued Snapshot() from the nested plasmashell (sender $sender): package instantiated and QML module imported"
 else
     record FAIL "no Snapshot() call from the wallpaper root: package/QML module did not run"
 fi
 
-# QML / module import noise on the shell log.
 if grep -qE 'org\.nachotek|is not a type|Cannot assign|Unable to assign|module .* is not installed' \
         "$EV/plasmashell.log" 2>/dev/null; then
     record FAIL "plasmashell log contains QML/module errors (see plasmashell.log)"
@@ -305,42 +551,83 @@ else
     record PASS "no QML/module errors in the plasmashell log"
 fi
 
-# ---------------------------------------------------------------------------
-# 7. One containment image per output.
-# ---------------------------------------------------------------------------
-while read -r name w h dpr x y; do
-    shot="$EV/containment-$name.png"
-    grab_ok=0
-    for _ in $(seq 1 20); do
-        if gdbus call --session --dest org.kde.plasmashell \
-            --object-path /PlasmaShell --method org.kde.PlasmaShell.grabContainmentImage \
-            "$name" "$w" "$h" "$shot" 2>"$EV/grab-$name.log" | grep -q true && [ -s "$shot" ]; then
-            grab_ok=1; break
-        fi
-        sleep 0.5
-    done
-    if [ "$grab_ok" = 1 ]; then
-        record PASS "containment image for $name: $(file -b "$shot")"
-    else
-        record FAIL "containment image capture failed for $name (see grab-$name.log)"
-    fi
-done < "$EV/views.txt"
+check_topology_log "real phase" plasmashell
 
-# Diagnostic: do the containments show *different* slices of the one World?
-# They only can if the wallpaper root resolves its view from a fed topology
-# source. Today main.qml leaves that source unfed, so both views draw the World
-# origin; this prints the measured overlap instead of hiding it.
+sleep 2
+grab_containments containment
+
+# Diagnostic + proof: the two real containment images must be disjoint slices
+# in World space. Comparing pixels at the same local coordinate is misleading
+# (two different objects can sit at the same local position in different
+# views), so map every bright pixel back to World coordinates and intersect
+# there. A correct pair of half-open views overlaps only in deliberate seam
+# glow.
 if [ "$SCREEN_COUNT" -ge 2 ] && command -v python3 >/dev/null 2>&1; then
-    first=$(cut -d' ' -f1 "$EV/views.txt" | head -1)
-    second=$(cut -d' ' -f1 "$EV/views.txt" | sed -n 2p)
+    first=$(sed -n 1p "$EV/views.txt" | awk '{print $1}')
+    second=$(sed -n 2p "$EV/views.txt" | awk '{print $1}')
+    first_x=$(sed -n 1p "$EV/views.txt" | awk '{print $5}')
+    second_x=$(sed -n 2p "$EV/views.txt" | awk '{print $5}')
     if [ -s "$EV/containment-$first.png" ] && [ -s "$EV/containment-$second.png" ]; then
-        note "per-view content overlap ($first vs $second): $(python3 "$REPO/runtime/image-overlap.py" \
+        note "same-local-image overlap (diagnostic only): $(python3 "$REPO/runtime/image-overlap.py" \
             "$EV/containment-$first.png" "$EV/containment-$second.png")"
+        world_overlap=$(python3 "$REPO/runtime/image-world-overlap.py" \
+            "$EV/containment-$first.png" "$EV/containment-$second.png" \
+            --shift-x "$((second_x - first_x))")
+        note "world-space content overlap ($first vs $second): $world_overlap"
+        world_pct=$(printf '%s\n' "$world_overlap" | sed -n 's/.*overlap=\([0-9.]*\)%.*/\1/p')
+        if awk -v p="${world_pct:-100}" 'BEGIN { exit !(p < 5.0) }'; then
+            record PASS "real phase: the two containment images occupy disjoint World regions (${world_pct}% overlap)"
+        else
+            record FAIL "real phase: containment images overlap in World space (${world_pct}%)"
+        fi
     fi
 fi
 
 # ---------------------------------------------------------------------------
-# 8. Speed: measure the pace, drive the settings page, measure it again.
+# 5. #22 — persisted speed applied once at shell startup, single writer.
+# ---------------------------------------------------------------------------
+speed_before=$(svc_prop speed)
+note "service speed before restart: ${speed_before:-?}x"
+
+# Write the persisted config through Plasma's own scripting API (private
+# XDG_CONFIG_HOME only), then restart the nested shell. A fresh shell must
+# read configuration.Speed and apply it to the service exactly once.
+shell_eval 'desktops().forEach(function(d){ d.currentConfigGroup = ["Wallpaper", "org.nachotek.galactic-chaos", "General"]; d.writeConfig("Speed", 4); }); print("wrote-speed")' > "$EV/write-config.log" 2>&1
+note "config write: $(cat "$EV/write-config.log")"
+sleep 0.5
+stop_plasmashell
+sleep 1
+if start_plasmashell plasmashell-restart; then
+    record PASS "nested plasmashell restarted for the startup-speed check"
+else
+    record FAIL "nested plasmashell failed to restart"
+fi
+select_wallpaper select-restart >/dev/null 2>&1 || true
+
+startup_speed=""
+for _ in $(seq 1 60); do
+    startup_speed=$(svc_prop speed)
+    awk -v s="${startup_speed:-0}" 'BEGIN { exit !(s > 3.5 && s < 4.5) }' && break
+    sleep 0.25
+done
+if awk -v s="${startup_speed:-0}" 'BEGIN { exit !(s > 3.5 && s < 4.5) }'; then
+    record PASS "#22 startup: persisted config speed (4x) reached the service without opening settings"
+else
+    record FAIL "#22 startup: persisted speed not applied on shell start (service ${startup_speed:-?}x)"
+fi
+
+applied_lines=$(grep -c "TOPOLOGY startup speed=4" "$EV/plasmashell-restart.log" 2>/dev/null || true)
+other_writer=$(grep -c "another containment is the writer" "$EV/plasmashell-restart.log" 2>/dev/null || true)
+if [ "${applied_lines:-0}" = 1 ]; then
+    record PASS "#22 single writer: exactly one containment applied the startup speed ($applied_lines applied, ${other_writer:-0} deferred)"
+else
+    record FAIL "#22 single writer: expected exactly one startup-speed application, got ${applied_lines:-0} (deferred ${other_writer:-0})"
+fi
+
+check_topology_log "restart phase" plasmashell-restart
+
+# ---------------------------------------------------------------------------
+# 6. Speed: measure the pace, drive the settings page, measure it again.
 # ---------------------------------------------------------------------------
 measure_pace() { # simulated seconds per wall second, over ~2 s
     local t0 t1 w0 w1
@@ -351,9 +638,8 @@ measure_pace() { # simulated seconds per wall second, over ~2 s
         'BEGIN { if (b <= a || wb <= wa) { print 0; exit } printf "%.2f", ((b-a)/1e6)/((wb-wa)/1e9) }'
 }
 
-speed_before=$(svc_prop speed)
 pace_before=$(measure_pace)
-note "service speed before settings: ${speed_before:-?}x; measured pace ${pace_before} sim-s per wall-s"
+note "service speed before settings: ${startup_speed:-?}x; measured pace ${pace_before} sim-s per wall-s"
 
 timeout 60s "$QMLTESTRUNNER" -input "$REPO/runtime/settings-probe.qml" \
     -platform wayland > "$EV/settings-probe.log" 2>&1
@@ -368,27 +654,22 @@ pace_after=$(measure_pace)
 note "service speed after settings: ${speed_after:-?}x; measured pace ${pace_after} sim-s per wall-s"
 
 if awk -v s="${speed_after:-0}" 'BEGIN { exit !(s > 10) }'; then
-    record PASS "service reports the settings-page multiplier (${speed_after}x, was ${speed_before:-?}x)"
+    record PASS "service reports the settings-page multiplier (${speed_after}x, was ${startup_speed:-?}x)"
 else
     record FAIL "service did not report the settings-page multiplier (got '${speed_after:-}')"
 fi
-if awk -v a="$pace_before" -v b="$pace_after" 'BEGIN { exit !(a > 0 && b > a * 4) }'; then
+if awk -v a="$pace_before" -v b="$pace_after" 'BEGIN { exit !(a > 0 && b > a * 2) }'; then
     record PASS "simulation pace changed with the setting (${pace_before} -> ${pace_after} sim-s per wall-s)"
 else
     record FAIL "simulation pace did not change as expected (before=${pace_before} after=${pace_after})"
 fi
 
-# ---------------------------------------------------------------------------
-# 9. Teardown + summary. Only our own children are signalled.
-# ---------------------------------------------------------------------------
-kill "$MON_PID" "$PLASMA_PID" "$SVC_PID" "$KWIN_PID" 2>/dev/null
-MON_PID=; PLASMA_PID=; SVC_PID=; KWIN_PID=
+# Explicit teardown (the EXIT trap repeats it idempotently).
+stop_group "$MON_PID"
+stop_plasmashell
+stop_group "$SVC_PID"
 
-note ""
-note "== summary =="
-for line in ${PASSED[@]+"${PASSED[@]}"}; do note "PASS  $line"; done
-for line in ${FAILED[@]+"${FAILED[@]}"}; do note "FAIL  $line"; done
-note "passed: ${#PASSED[@]}  failed: ${#FAILED[@]}"
-note "evidence kept in: $EV"
-
-[ "${#FAILED[@]}" -eq 0 ]
+if [ "${#FAILED[@]}" -eq 0 ]; then
+    summary_and_exit 0
+fi
+summary_and_exit 1

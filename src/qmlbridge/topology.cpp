@@ -7,8 +7,11 @@
 #include <QJsonValue>
 #include <QMetaObject>
 #include <QSet>
+#include <QGuiApplication>
+#include <QScreen>
 
 #include <algorithm>
+#include <atomic>
 
 namespace {
 
@@ -138,6 +141,163 @@ void JsonTopologySource::setOutputs(const QVariantList &outputs)
 {
     m_outputs = parseOutputs(outputs);
     Q_EMIT outputsChanged();
+}
+
+ScreenTopologySource::ScreenTopologySource(QObject *parent)
+    : TopologySource(parent)
+{
+    // Process-wide screen lifecycle. Every provider instance in this process
+    // (one per wallpaper root) learns about the same changes; each refreshes
+    // its own snapshot, but the computed view set is identical.
+    if (QGuiApplication *app = qobject_cast<QGuiApplication *>(QCoreApplication::instance())) {
+        connect(app, &QGuiApplication::screenAdded, this,
+                [this](QScreen *screen) { connectScreen(screen); refresh(); });
+        connect(app, &QGuiApplication::screenRemoved, this,
+                [this](QScreen *screen) {
+                    for (int i = m_screens.size() - 1; i >= 0; --i) {
+                        if (m_screens.at(i).data() == screen || m_screens.at(i).isNull()) {
+                            m_screens.removeAt(i);
+                        }
+                    }
+                    if (screen) {
+                        disconnect(screen, nullptr, this, nullptr);
+                    }
+                    refresh();
+                });
+        connect(app, &QGuiApplication::primaryScreenChanged, this, &ScreenTopologySource::refresh);
+    }
+    for (QScreen *screen : QGuiApplication::screens()) {
+        connectScreen(screen);
+    }
+    refresh();
+}
+
+ScreenTopologySource::~ScreenTopologySource()
+{
+    disconnectScreens();
+}
+
+void ScreenTopologySource::connectScreen(QScreen *screen)
+{
+    if (!screen) {
+        return;
+    }
+    for (const QPointer<QScreen> &known : m_screens) {
+        if (known.data() == screen) {
+            return;
+        }
+    }
+    m_screens.append(QPointer<QScreen>(screen));
+    // Geometry/DPR changes are the authoritative hotplug/rearrangement signal.
+    // Qt 6 has no QScreen::devicePixelRatioChanged; a scale change is reported
+    // through geometryChanged and the DPI/size notifications, so listen to
+    // those and re-read devicePixelRatio() on every refresh.
+    connect(screen, &QScreen::geometryChanged, this, &ScreenTopologySource::refresh);
+    connect(screen, &QScreen::logicalDotsPerInchChanged, this, &ScreenTopologySource::refresh);
+    connect(screen, &QScreen::physicalDotsPerInchChanged, this, &ScreenTopologySource::refresh);
+    connect(screen, &QScreen::physicalSizeChanged, this, &ScreenTopologySource::refresh);
+    connect(screen, &QScreen::orientationChanged, this, &ScreenTopologySource::refresh);
+}
+
+void ScreenTopologySource::disconnectScreens()
+{
+    for (const QPointer<QScreen> &screen : m_screens) {
+        if (screen) {
+            disconnect(screen.data(), nullptr, this, nullptr);
+        }
+    }
+    m_screens.clear();
+}
+
+void ScreenTopologySource::refresh()
+{
+    QList<OutputSnapshot> next;
+    const QList<QScreen *> screens = QGuiApplication::screens();
+    next.reserve(screens.size());
+    for (int index = 0; index < screens.size(); ++index) {
+        QScreen *screen = screens.at(index);
+        if (!screen) {
+            continue;
+        }
+        const QRect geometry = screen->geometry();
+        if (geometry.width() <= 0 || geometry.height() <= 0) {
+            continue;
+        }
+        QString id = screen->name();
+        if (id.isEmpty()) {
+            // An unnamed output (e.g. Qt's offscreen platform) still exists as
+            // a real rect. Give it a deterministic id so the view set stays
+            // complete; a wallpaper root whose own Screen.name is empty cannot
+            // match it and will log a missing view rather than draw the World
+            // origin.
+            id = QStringLiteral("screen-%1").arg(index);
+        }
+        OutputSnapshot snapshot;
+        snapshot.id = id;
+        snapshot.rect = QRectF(geometry);
+        snapshot.dpr = screen->devicePixelRatio() > 0.0 ? screen->devicePixelRatio() : 1.0;
+        snapshot.enabled = true;
+        next.append(snapshot);
+    }
+
+    std::sort(next.begin(), next.end(), [](const OutputSnapshot &a, const OutputSnapshot &b) {
+        return a.id < b.id;
+    });
+
+    bool same = next.size() == m_outputs.size();
+    if (same) {
+        for (int i = 0; i < next.size(); ++i) {
+            const OutputSnapshot &a = next.at(i);
+            const OutputSnapshot &b = m_outputs.at(i);
+            if (a.id != b.id || a.rect != b.rect || !qFuzzyCompare(a.dpr, b.dpr)
+                || a.enabled != b.enabled) {
+                same = false;
+                break;
+            }
+        }
+    }
+    if (same) {
+        return;
+    }
+    m_outputs = next;
+    Q_EMIT outputsChanged();
+}
+
+QList<OutputSnapshot> ScreenTopologySource::outputs() const
+{
+    return m_outputs;
+}
+
+QStringList ScreenTopologySource::screenNames() const
+{
+    QStringList names;
+    names.reserve(m_outputs.size());
+    for (const OutputSnapshot &output : m_outputs) {
+        names.append(output.id);
+    }
+    return names;
+}
+
+bool ScreenTopologySource::claimStartupSpeedWriter()
+{
+    // One election per process, regardless of how many containments load.
+    static std::atomic_bool claimed{false};
+    return !claimed.exchange(true);
+}
+
+QString ScreenTopologySource::describe() const
+{
+    QStringList parts;
+    for (const OutputSnapshot &output : m_outputs) {
+        parts << QStringLiteral("%1@%2,%3 %4x%5 dpr %6")
+                     .arg(output.id)
+                     .arg(output.rect.x())
+                     .arg(output.rect.y())
+                     .arg(output.rect.width())
+                     .arg(output.rect.height())
+                     .arg(output.dpr);
+    }
+    return parts.join(QStringLiteral("; "));
 }
 
 TopologyModel::TopologyModel(QObject *parent)

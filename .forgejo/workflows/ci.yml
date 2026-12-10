@@ -33,6 +33,7 @@ jobs:
           # Update this list when a test is added: a dropped test must fail CI.
           missing=0
           for t in world-coordinate worldservice-clients-cpp qmlbridge-topology \
+                   qmlbridge-screentopology \
                    worldservice-qml-bridge worldservice-benchmark worldservice-seam \
                    core-walking-skeleton core-world-sizing core-galaxy-swarm \
                    core-galaxy-anchors core-dust-cycle core-supernovae \

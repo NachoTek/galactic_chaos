@@ -10,6 +10,13 @@ import org.nachotek.galacticchaos 1.0
 // World space through the topology model. Otherwise the original static
 // placeholder is drawn unchanged.
 //
+// Topology (#14/#19): the authoritative view set comes from
+// ScreenTopologySource, read in-process from QGuiApplication::screens() in the
+// plasmashell process (name, logical geometry, DPR). Each root matches its own
+// output by Screen.name and draws only that half-open view rectangle. There
+// is deliberately NO fallback to the World origin: if this root has no
+// matching view, it renders nothing and logs why.
+//
 // Lifecycle (#24): the client drops objects the service tombstones
 // (`removed: true`), so a star that ends in a supernova and a black hole that
 // dissipates disappear from an already-connected wallpaper without waiting for
@@ -17,33 +24,101 @@ import org.nachotek.galacticchaos 1.0
 // object stream with `kind` `nebula` / `supernova-remnant` and is drawn behind
 // the stars through the same projection/clip path.
 //
-// Real compositor topology delivery is out of scope for this ticket: the
-// topology model is fed through its injectable source. With no matching view,
-// World coordinates are used directly for this containment.
-//
-// No settings UI is added in this slice.
+// Speed (#22): when the client reaches Ready, exactly one containment in this
+// process (the one that wins ScreenTopologySource::claimStartupSpeedWriter())
+// pushes the persisted `Speed` config to the service. The service owns session
+// speed; sibling containments must not race it.
 WallpaperItem {
     id: root
 
     property real elapsed: 0
+    property bool startupSpeedApplied: false
+    property bool missingViewLogged: false
 
     WorldServiceClient {
         id: world
         Component.onCompleted: start()
     }
 
-    // PROVISIONAL topology ingestion: no supported compositor topology provider
-    // is reachable from wallpaper QML (see src/qmlbridge/README.md). Nothing
-    // feeds this source by default; with no view the World is drawn in
-    // untranslated coordinates. A future slice can feed real KWin output
-    // rectangles through this same injectable interface.
-    JsonTopologySource {
+    // In-process authoritative topology: every output visible to plasmashell.
+    // One provider instance per root; all read the same QGuiApplication screen
+    // list, so every containment derives the same World view set.
+    ScreenTopologySource {
         id: topologySource
+        onOutputsChanged: {
+            root.checkView()
+            canvas.requestPaint()
+        }
     }
     TopologyModel {
         id: topology
         source: topologySource
     }
+
+    // Local half-open view for this containment's output, or an empty map.
+    function localView() {
+        if (!Screen.name)
+            return ({})
+        return topology.viewForScreen(Screen.name)
+    }
+
+    // Cross-check this root's own Screen.* values against the matching output
+    // and log any disagreement. Geometry is not inferred from the root; this
+    // is a diagnostic for the authoritative provider.
+    function checkView() {
+        var view = localView()
+        if (!view || !view.w || view.w <= 0) {
+            if (!missingViewLogged) {
+                missingViewLogged = true
+                console.warn("TOPOLOGY root screen='" + Screen.name + "' size="
+                             + Screen.width + "x" + Screen.height
+                             + " has no matching output; rendering nothing. views=["
+                             + topologySource.describe() + "]")
+            }
+            return
+        }
+        missingViewLogged = false
+        var problems = []
+        if (Math.abs(Number(view.w) - Number(Screen.width)) > 0.5
+                || Math.abs(Number(view.h) - Number(Screen.height)) > 0.5)
+            problems.push("size root=" + Screen.width + "x" + Screen.height
+                          + " view=" + view.w + "x" + view.h)
+        if (Math.abs(Number(view.x) - Number(Screen.virtualX)) > 0.5
+                || Math.abs(Number(view.y) - Number(Screen.virtualY)) > 0.5)
+            problems.push("origin root=" + Screen.virtualX + "," + Screen.virtualY
+                          + " view=" + view.x + "," + view.y)
+        if (Math.abs(Number(view.dpr) - Number(Screen.devicePixelRatio)) > 0.01)
+            problems.push("dpr root=" + Screen.devicePixelRatio + " view=" + view.dpr)
+        if (problems.length > 0)
+            console.warn("TOPOLOGY MISMATCH root screen='" + Screen.name + "': "
+                         + problems.join("; ") + "; views=[" + topologySource.describe() + "]")
+        else
+            console.log("TOPOLOGY root screen='" + Screen.name + "' view=" + view.id
+                        + " rect=" + view.x + "," + view.y + " " + view.w + "x" + view.h
+                        + " dpr=" + view.dpr + " matched")
+    }
+
+    // #22: apply the persisted pace once, from a single elected writer in this
+    // process. Called when the service becomes Ready.
+    function applyStartupSpeed() {
+        if (startupSpeedApplied || world.status !== WorldServiceClient.Ready)
+            return
+        startupSpeedApplied = true
+        if (!topologySource.claimStartupSpeedWriter()) {
+            console.log("TOPOLOGY startup speed: another containment is the writer")
+            return
+        }
+        var persisted = 1
+        if (root.configuration && root.configuration.Speed !== undefined)
+            persisted = Number(root.configuration.Speed)
+        if (!isFinite(persisted) || persisted <= 0)
+            persisted = 1
+        world.setSpeed(persisted)
+        console.log("TOPOLOGY startup speed=" + persisted + " applied by screen='"
+                    + Screen.name + "'")
+    }
+
+    Component.onCompleted: checkView()
 
     Timer {
         interval: 33
@@ -57,7 +132,13 @@ WallpaperItem {
 
     Connections {
         target: world
-        function onStatusChanged() { canvas.requestPaint() }
+        function onStatusChanged() {
+            if (world.status === WorldServiceClient.Ready) {
+                root.checkView()
+                root.applyStartupSpeed()
+            }
+            canvas.requestPaint()
+        }
         function onObjectsChanged() { canvas.requestPaint() }
         function onTickChanged() {
             if (world.status === WorldServiceClient.Ready)
@@ -115,12 +196,14 @@ WallpaperItem {
 
             c.reset(); c.fillStyle = "#05070d"; c.fillRect(0, 0, w, h)
 
-            // Pick this containment's output view by Screen.name; if the
-            // provisional topology has no matching view, World coordinates are
-            // used directly (origin 0,0).
-            var view = topology.viewForScreen(Screen.name)
-            var ox = (view && view.w > 0) ? view.x : 0
-            var oy = (view && view.h > 0) ? view.y : 0
+            // Pick this containment's half-open output view by Screen.name.
+            // No matching view means the authoritative topology did not
+            // describe this output: render nothing (never the World origin).
+            var view = localView()
+            if (!view || !(view.w > 0) || !(view.h > 0))
+                return
+            var ox = view.x
+            var oy = view.y
 
             var objects = world.objects
             var i = 0
@@ -132,9 +215,14 @@ WallpaperItem {
                 if (!isCloud(cloud.kind))
                     continue
                 var clx = cloud.x - ox, cly = cloud.y - oy
-                if (clx < 0 || cly < 0 || clx >= w || cly >= h)
-                    continue
                 var cradius = cloud.radius !== undefined ? cloud.radius : 20
+                // Draw when the glow circle intersects this half-open view.
+                // Canvas clips at the view edge, so an object straddling the
+                // seam is rendered (clipped) on both sides: deliberate seam
+                // continuity, never a duplicate object.
+                var cextent = Math.max(cradius, 4) + 34
+                if (clx + cextent < 0 || cly + cextent < 0 || clx - cextent >= w || cly - cextent >= h)
+                    continue
                 var cbrightness = cloud.brightness !== undefined ? cloud.brightness : 0.5
                 c.beginPath()
                 c.fillStyle = objectColor(cloud)
@@ -151,13 +239,16 @@ WallpaperItem {
                 if (isCloud(o.kind))
                     continue
                 var lx = o.x - ox, ly = o.y - oy
-                // Half-open per-view clip: only draw inside this view.
-                if (lx < 0 || ly < 0 || lx >= w || ly >= h)
-                    continue
                 var radius = o.radius !== undefined ? o.radius : 3
                 var brightness = o.brightness !== undefined ? o.brightness : 1
                 var central = o.kind === "central"
                 var hole = o.kind === "blackhole"
+                // Draw when the glow circle intersects this half-open view;
+                // the Canvas clips at the view edge (deliberate seam
+                // continuity for an object straddling two outputs).
+                var extent = Math.max(radius, central || hole ? 4 : radius) + 30
+                if (lx + extent < 0 || ly + extent < 0 || lx - extent >= w || ly - extent >= h)
+                    continue
                 c.beginPath()
                 c.fillStyle = objectColor(o)
                 if (hole) {

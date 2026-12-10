@@ -25,6 +25,7 @@ public:
             uri, 1, 0, "TopologySource",
             QStringLiteral("TopologySource is an injectable ingestion interface"));
         qmlRegisterType<JsonTopologySource>(uri, 1, 0, "JsonTopologySource");
+        qmlRegisterType<ScreenTopologySource>(uri, 1, 0, "ScreenTopologySource");
         qmlRegisterType<TopologyModel>(uri, 1, 0, "TopologyModel");
     }
 };

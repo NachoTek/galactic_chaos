@@ -26,27 +26,38 @@ is therefore not available.
 - `TopologySource` (abstract) — explicit, injectable output-topology ingestion
   interface; `outputs()` returns a complete view set and `outputsChanged()`
   signals a change.
-- `JsonTopologySource` — **provisional** provider fed from QML/JSON. Not
-  authoritative compositor topology; see below.
+- `JsonTopologySource` — JSON/QML-settable provider used for tests and fixtures
+  (not authoritative compositor topology).
+- `ScreenTopologySource` — in-process authoritative provider for the
+  `plasmashell` process (#14/#19): reads `QGuiApplication::screens()` (name,
+  logical geometry, DPR) and refreshes atomically on screen add/remove,
+  geometry, DPI/size and orientation changes. It also exposes the single-writer
+  election used for the persisted startup speed (#22).
 - `TopologyModel` — output snapshots → union world bounds (gaps preserved),
   World↔local transforms, half-open per-view clips, and atomic updates (one
   `viewsChanged()`/`boundsChanged()` pair per change). Object coordinates are
   World-space values owned by `WorldServiceClient`; topology changes never
   mutate them.
 
-## Topology provider status: provisional
+## Topology provider: in-process QScreen
 
-The Ticket 2 verdict selects KWin's `KWin::Output` as authority. That API is
-not reachable from wallpaper QML, and this package has no supported injection
-hook. KScreen C++ headers *are* installed here (`/usr/include/KF6/KScreen`,
-CMake package `KF6Screen`), but KScreen is a configuration-snapshot API
-(`KScreen::GetConfigOperation`), which the Ticket 2 verdict explicitly rejected
-as runtime authority, and it cannot be exercised headlessly in this
-environment. Implementing it would ship an unverified, second-class geometry
-source behind a false claim.
+The Ticket 2 verdict selected KWin's `KWin::Output` as the ideal authority, but
+that API is not reachable from wallpaper QML and this package has no supported
+injection hook. The practical authority available *inside the shell process* is
+Qt's own screen model: `plasmashell` is a Wayland client, and
+`QGuiApplication::screens()` reports every compositor output with the same
+logical geometry and DPR Qt Quick uses to lay out the containment. The wallpaper
+roots therefore derive their view set from `ScreenTopologySource`; each root
+matches its own output by `Screen.name` and draws only that half-open rect.
 
-Therefore **only the JSON/QML-settable provider ships**, clearly marked
-provisional in code. It accepts:
+This is deliberately not a fallback to the World origin: if no output matches,
+the root renders nothing and logs `TOPOLOGY ... has no matching output`. The
+containment's own `Screen.name`/`width`/`height`/`devicePixelRatio` are
+cross-checked against the matching snapshot and any disagreement is logged as
+`TOPOLOGY MISMATCH`.
+
+`JsonTopologySource` remains for unit tests, fixtures and any future bridge that
+implements `TopologySource` without changing `TopologyModel` or the wallpaper.
 
 ```json
 [{ "id": "DP-1", "x": 0, "y": 0, "width": 1920, "height": 1080, "dpr": 1.0 }]
