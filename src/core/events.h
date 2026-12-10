@@ -6,10 +6,11 @@
 namespace galactic {
 
 enum class EventKind : std::uint8_t {
-    TickAdvanced = 0,   // one fixed timestep completed
-    StarSupernova = 1,  // a massive star reached the end of its life
-    StarFormed = 2,     // dust-gated star formation produced a new star
-    NebulaDepleted = 3, // a nebula's dust reservoir reached zero
+    TickAdvanced = 0,       // one fixed timestep completed
+    StarSupernova = 1,      // a massive star reached the end of its life
+    StarFormed = 2,         // dust-gated star formation produced a new star
+    SupernovaDustCloud = 3, // visual dust cloud emitted by a supernova
+    NebulaDepleted = 4,     // a nebula's dust reservoir reached zero
 };
 
 struct Event {
@@ -20,6 +21,7 @@ struct Event {
     double x = 0.0;
     double y = 0.0;
     double mass = 0.0;
+    double radius = 0.0;
 };
 
 } // namespace galactic

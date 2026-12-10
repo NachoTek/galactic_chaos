@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -158,6 +159,16 @@ double sampleSwarmAngle(GalaxyMorphology morphology, double radiusFraction, doub
     const double armCenter = armBase + armWidth * 0.5;
     const double spread = armWidth * 0.55;
     return armCenter + (uJitter - 0.5) * spread + twist * 0.15;
+}
+
+double computeStarLifespan(double mass, const WorldConfig &config)
+{
+    if (mass < config.massiveStarMassThreshold || mass <= 0.0) {
+        return 0.0;
+    }
+    // More massive stars burn out sooner. Tasked at the threshold lifespan.
+    const double life = config.massiveStarLifespan * (config.massiveStarMassThreshold / mass);
+    return std::max(life, 1e-3);
 }
 
 // Allocate an integer star budget across galaxies by weight, honouring a
@@ -409,6 +420,7 @@ World World::generate(const Topology &topology, std::uint64_t seed, const WorldC
 
             star.mass = rng.range(config.minStarMass, config.maxStarMass);
             star.age = rng.range(0.0, config.massiveStarLifespan * 0.5);
+            star.lifeExpectancy = computeStarLifespan(star.mass, config);
 
             galaxy.stars.push_back(star);
         }
@@ -521,6 +533,7 @@ void World::tryFormStar(double /*dtSeconds*/)
     star.position = nebula.position + radial * offset;
     star.mass = mass;
     star.age = 0.0;
+    star.lifeExpectancy = computeStarLifespan(mass, config_);
 
     const double distance = std::max((star.position - galaxy.center).length(), 1e-9);
     const double circular = std::sqrt(kGravitationalConstant * galaxy.central.mass / distance);
@@ -531,12 +544,13 @@ void World::tryFormStar(double /*dtSeconds*/)
     galaxy.stars.push_back(star);
     ++starsFormed_;
 
-    Event formed{EventKind::StarFormed, tick_, star.id, star.position.x, star.position.y, star.mass};
+    Event formed{EventKind::StarFormed, tick_, star.id, star.position.x, star.position.y, star.mass, 0.0};
     events_.push_back(formed);
 
     if (nebula.dust <= 1e-9 && !nebula.depletedReported) {
         nebula.depletedReported = true;
-        events_.push_back(Event{EventKind::NebulaDepleted, tick_, nebula.id, nebula.position.x, nebula.position.y, 0.0});
+        events_.push_back(Event{EventKind::NebulaDepleted, tick_, nebula.id, nebula.position.x, nebula.position.y, 0.0,
+                                nebula.radius});
     }
 }
 
@@ -555,6 +569,15 @@ void World::step(double dtSeconds)
     elapsed_ += dtSeconds;
 
     for (Galaxy &galaxy : galaxies_) {
+        // Fade supernova dust clouds; they never add dust back.
+        for (SupernovaRemnant &remnant : galaxy.remnants) {
+            remnant.age += dtSeconds;
+        }
+        galaxy.remnants.erase(
+            std::remove_if(galaxy.remnants.begin(), galaxy.remnants.end(),
+                           [](const SupernovaRemnant &r) { return !r.alive(); }),
+            galaxy.remnants.end());
+
         const Vec2 center = galaxy.central.position;
         const double gm = kGravitationalConstant * galaxy.central.mass;
         // Finite-size core: softening removes the 1/r^2 singularity so a star
@@ -574,13 +597,75 @@ void World::step(double dtSeconds)
             }
             star.position += star.velocity * dtSeconds;
             star.age += dtSeconds;
+        }
 
-            if (!star.supernovaEmitted && star.mass >= config_.massiveStarMassThreshold
-                && star.age >= config_.massiveStarLifespan) {
-                star.supernovaEmitted = true;
-                events_.push_back(Event{EventKind::StarSupernova, tick_, star.id});
+        // Stellar evolution: age AND size decide, never a schedule.
+        std::vector<std::size_t> doomed;
+        for (std::size_t i = 0; i < galaxy.stars.size(); ++i) {
+            const Star &star = galaxy.stars[i];
+            if (star.lifeExpectancy > 0.0 && star.mass >= config_.massiveStarMassThreshold
+                && star.age >= star.lifeExpectancy) {
+                doomed.push_back(i);
             }
         }
+        if (doomed.empty()) {
+            continue;
+        }
+
+        std::vector<char> doomedFlag(galaxy.stars.size(), 0);
+        for (std::size_t idx : doomed) {
+            doomedFlag[idx] = 1;
+        }
+
+        const double blastRadius = std::max(galaxy.radius * config_.supernovaBlastRadiusFactor, 1.0);
+
+        // Blow nearby stars away with an outward impulse.
+        for (std::size_t idx : doomed) {
+            const Vec2 origin = galaxy.stars[idx].position;
+            for (std::size_t i = 0; i < galaxy.stars.size(); ++i) {
+                if (doomedFlag[i]) {
+                    continue;
+                }
+                Star &star = galaxy.stars[i];
+                const Vec2 away = star.position - origin;
+                const double distance = away.length();
+                if (distance <= 1e-9 || distance > blastRadius) {
+                    continue;
+                }
+                const double falloff = 1.0 - distance / blastRadius;
+                const double kick = config_.supernovaImpulse * (0.35 + 0.65 * falloff);
+                star.velocity += away.normalized() * kick;
+            }
+        }
+
+        // Real state transition: the massive star is gone, a fading visual dust
+        // cloud takes its place, and events describe both.
+        for (std::size_t idx : doomed) {
+            const Star &star = galaxy.stars[idx];
+
+            SupernovaRemnant remnant;
+            remnant.id = nextObjectId_++;
+            remnant.position = star.position;
+            remnant.radius = blastRadius * 0.5;
+            remnant.age = 0.0;
+            remnant.lifetime = config_.supernovaRemnantLifetime;
+            galaxy.remnants.push_back(remnant);
+
+            events_.push_back(Event{EventKind::StarSupernova, tick_, star.id, star.position.x, star.position.y,
+                                    star.mass, blastRadius});
+            events_.push_back(Event{EventKind::SupernovaDustCloud, tick_, remnant.id, star.position.x, star.position.y,
+                                    star.mass, remnant.radius});
+            ++supernovaCount_;
+        }
+
+        std::vector<Star> survivors;
+        survivors.reserve(galaxy.stars.size() - doomed.size());
+        for (std::size_t i = 0; i < galaxy.stars.size(); ++i) {
+            if (!doomedFlag[i]) {
+                survivors.push_back(galaxy.stars[i]);
+            }
+        }
+        galaxy.stars.swap(survivors);
     }
 
     // Dust-gated star formation: rare, and impossible without dust (#6).
@@ -602,6 +687,15 @@ double World::dustRemaining() const
         total += nebula.dust;
     }
     return total;
+}
+
+std::size_t World::remnantCount() const
+{
+    std::size_t count = 0;
+    for (const Galaxy &galaxy : galaxies_) {
+        count += galaxy.remnants.size();
+    }
+    return count;
 }
 
 std::uint64_t World::starCount() const
@@ -626,6 +720,7 @@ std::uint64_t World::stateDigest() const
     hash = fnvMixDouble(hash, elapsed_);
     hash = fnvMixU64(hash, nextObjectId_);
     hash = fnvMixU64(hash, starsFormed_);
+    hash = fnvMixU64(hash, supernovaCount_);
     hash = fnvMixDouble(hash, initialDust_);
 
     for (const Galaxy &galaxy : galaxies_) {
@@ -653,6 +748,16 @@ std::uint64_t World::stateDigest() const
             hash = fnvMixDouble(hash, star.velocity.x);
             hash = fnvMixDouble(hash, star.velocity.y);
             hash = fnvMixU64(hash, star.supernovaEmitted ? 1u : 0u);
+            hash = fnvMixDouble(hash, star.lifeExpectancy);
+        }
+
+        for (const SupernovaRemnant &remnant : galaxy.remnants) {
+            hash = fnvMixU64(hash, remnant.id);
+            hash = fnvMixDouble(hash, remnant.position.x);
+            hash = fnvMixDouble(hash, remnant.position.y);
+            hash = fnvMixDouble(hash, remnant.radius);
+            hash = fnvMixDouble(hash, remnant.age);
+            hash = fnvMixDouble(hash, remnant.lifetime);
         }
     }
 

@@ -57,6 +57,24 @@ void appendGalaxy(RenderFrame &frame, const Galaxy &galaxy, bool clip)
         body.blue = cb;
         frame.objects.push_back(body);
     }
+
+    // Supernova dust clouds fade over their lifetime and never restore dust.
+    for (const SupernovaRemnant &remnant : galaxy.remnants) {
+        if (!remnant.alive() || !inside(remnant.position.x, remnant.position.y)) {
+            continue;
+        }
+        RenderObject cloud;
+        cloud.id = remnant.id;
+        cloud.kind = RenderKind::SupernovaRemnant;
+        cloud.x = remnant.position.x;
+        cloud.y = remnant.position.y;
+        cloud.radius = remnant.radius * (1.0 + 0.6 * (remnant.age / std::max(remnant.lifetime, 1e-9)));
+        cloud.brightness = std::clamp(remnant.brightness(), 0.0, 1.0);
+        cloud.red = 1.0;
+        cloud.green = 0.55;
+        cloud.blue = 0.4;
+        frame.clouds.push_back(cloud);
+    }
 }
 
 void appendNebulae(RenderFrame &frame, const World &world, bool clip)

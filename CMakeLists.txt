@@ -84,3 +84,9 @@ add_executable(core-dust-cycle tests/core/test_dust_cycle.cpp)
 target_link_libraries(core-dust-cycle PRIVATE galactic-core)
 target_compile_features(core-dust-cycle PRIVATE cxx_std_17)
 add_test(NAME core-dust-cycle COMMAND core-dust-cycle)
+
+# --- Ticket #7: supernovae and stellar evolution ---------------------------
+add_executable(core-supernovae tests/core/test_supernovae.cpp)
+target_link_libraries(core-supernovae PRIVATE galactic-core)
+target_compile_features(core-supernovae PRIVATE cxx_std_17)
+add_test(NAME core-supernovae COMMAND core-supernovae)

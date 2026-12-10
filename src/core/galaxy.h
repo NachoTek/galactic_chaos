@@ -57,6 +57,10 @@ struct Star {
     Vec2 position;
     Vec2 velocity;
     bool supernovaEmitted = false;
+    // Age at which a massive star ends its life. 0 means the star is not
+    // massive enough ever to go supernova. Derived from mass, so the trigger
+    // depends on both age and size.
+    double lifeExpectancy = 0.0;
 };
 
 struct CentralMass {
@@ -64,6 +68,26 @@ struct CentralMass {
     CentralMassType type = CentralMassType::DenseCore;
     double mass = 0.0;
     Vec2 position;
+};
+
+// A visual dust cloud left by a supernova. It fades out over its lifetime and
+// never adds anything back to the finite cosmic-dust budget.
+struct SupernovaRemnant {
+    std::uint64_t id = 0;
+    Vec2 position;
+    double radius = 0.0;   // current visual radius in logical pixels
+    double age = 0.0;      // seconds since the supernova
+    double lifetime = 0.0; // seconds until it fades away
+
+    bool alive() const { return age < lifetime; }
+    double brightness() const
+    {
+        if (lifetime <= 0.0) {
+            return 0.0;
+        }
+        const double t = age / lifetime;
+        return t >= 1.0 ? 0.0 : 1.0 - t;
+    }
 };
 
 struct Galaxy {
@@ -79,6 +103,8 @@ struct Galaxy {
     GalaxyColor color = GalaxyColor::White;
     // True when this galaxy was placed from the curated anchor catalog.
     bool anchor = false;
+    // Supernova dust clouds currently fading inside this galaxy.
+    std::vector<SupernovaRemnant> remnants;
 };
 
 } // namespace galactic

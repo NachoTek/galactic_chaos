@@ -15,6 +15,7 @@ enum class RenderKind : std::uint8_t {
     Star = 0,
     CentralMass = 1,
     Nebula = 2,
+    SupernovaRemnant = 3,
 };
 
 // One drawable body in World (signed logical) coordinates.
@@ -44,7 +45,7 @@ struct RenderFrame {
     double devicePixelRatio = 1.0;
     // Stars and central masses (the original object stream).
     std::vector<RenderObject> objects;
-    // Faint visual matter drawn separately: nebulae.
+    // Faint visual matter drawn separately: nebulae and supernova dust clouds.
     std::vector<RenderObject> clouds;
     // Finite cosmic-dust budget snapshot (#6).
     double dustRemaining = 0.0;

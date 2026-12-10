@@ -29,7 +29,9 @@ struct WorldConfig {
     DustConfig dust;
     // Stars with at least this mass become supernovae at the end of their life.
     double massiveStarMassThreshold = 8.0;
-    // Lifetime of a massive star, in simulation seconds.
+    // Lifetime of a star exactly at the mass threshold, in simulation seconds.
+    // More massive stars live proportionally shorter; lower-mass stars never
+    // go supernova.
     double massiveStarLifespan = 900.0;
     // Star mass range.
     double minStarMass = 0.2;
@@ -37,6 +39,12 @@ struct WorldConfig {
     // Central mass range (varied per galaxy).
     double minCentralMass = 1200.0;
     double maxCentralMass = 4800.0;
+    // Supernova blast: radius as a fraction of the host galaxy radius, and the
+    // peak outward impulse in logical pixels per second.
+    double supernovaBlastRadiusFactor = 0.55;
+    double supernovaImpulse = 120.0;
+    // How long the visual dust cloud lives, in simulation seconds.
+    double supernovaRemnantLifetime = 18.0;
     // Place the curated real anchors before procedural fillers (#5).
     bool includeAnchors = true;
 };
@@ -74,6 +82,10 @@ public:
     double dustConsumed() const { return initialDust_ - dustRemaining(); }
     std::uint64_t starsFormed() const { return starsFormed_; }
 
+    // --- Supernovae (#7) --------------------------------------------------
+    std::uint64_t supernovaCount() const { return supernovaCount_; }
+    std::size_t remnantCount() const;
+
     std::uint64_t starCount() const;
     std::size_t centralMassCount() const; // one per galaxy by construction
     std::uint64_t nextObjectId() const { return nextObjectId_; }
@@ -99,6 +111,7 @@ private:
     Rng rng_{0};
     double initialDust_ = 0.0;
     std::uint64_t starsFormed_ = 0;
+    std::uint64_t supernovaCount_ = 0;
 };
 
 } // namespace galactic
