@@ -1,0 +1,126 @@
+// Ticket #2: walking skeleton — deterministic headless run, events, and the
+// render adapter seam exercised with a fake renderer.
+#include "core/viewmodel.h"
+#include "core/world.h"
+#include "test_support.h"
+
+#include <cmath>
+#include <set>
+#include <vector>
+
+using namespace galactic;
+
+namespace {
+
+Topology oneDisplay()
+{
+    return Topology({DisplayRect{"DP-1", 0.0, 0.0, 1920.0, 1080.0, 1.0}});
+}
+
+// A fake renderer: consumes RenderFrames exactly like a real Qt Quick renderer
+// would, but only records them. This proves the adapter seam without Qt.
+class FakeRenderer {
+public:
+    void submit(const RenderFrame &frame) { frames_.push_back(frame); }
+    const std::vector<RenderFrame> &frames() const { return frames_; }
+    std::size_t frameCount() const { return frames_.size(); }
+
+private:
+    std::vector<RenderFrame> frames_;
+};
+
+} // namespace
+
+int main()
+{
+    const Topology topology = oneDisplay();
+    const WorldConfig config;
+
+    // A seeded World generates objects sized from the topology.
+    World world = World::generate(topology, 42, config);
+    CHECK(world.seed() == 42);
+    CHECK(world.galaxies().size() > 0);
+    CHECK(world.starCount() == world.sizing().expectedStars);
+    CHECK(world.starCount() > 0);
+    CHECK(world.tick() == 0);
+
+    // Fixed-timestep run advances state and emits events.
+    world.clearEvents();
+    const std::uint64_t beforeTick = world.tick();
+    for (int i = 0; i < 240; ++i) {
+        world.step();
+    }
+    CHECK(world.tick() == beforeTick + 240);
+    CHECK_NEAR(world.elapsedSeconds(), 240.0 * kFixedTimestepSeconds, 1e-9);
+    CHECK(!world.events().empty());
+    CHECK(world.events().back().kind == EventKind::TickAdvanced);
+    CHECK(world.events().back().tick == world.tick());
+    // One tick event per step.
+    std::size_t tickEvents = 0;
+    for (const Event &e : world.events()) {
+        if (e.kind == EventKind::TickAdvanced) {
+            ++tickEvents;
+        }
+    }
+    CHECK(tickEvents == 240);
+
+    // Determinism: same seed and same steps => identical state and events.
+    World a = World::generate(topology, 1234, config);
+    World b = World::generate(topology, 1234, config);
+    CHECK(a.stateDigest() == b.stateDigest());
+    a.clearEvents();
+    b.clearEvents();
+    for (int i = 0; i < 500; ++i) {
+        a.step();
+        b.step();
+    }
+    CHECK(a.stateDigest() == b.stateDigest());
+    CHECK(a.tick() == b.tick());
+    CHECK(a.events().size() == b.events().size());
+    bool eventsMatch = a.events().size() == b.events().size();
+    for (std::size_t i = 0; eventsMatch && i < a.events().size(); ++i) {
+        eventsMatch = a.events()[i].kind == b.events()[i].kind && a.events()[i].tick == b.events()[i].tick
+            && a.events()[i].objectId == b.events()[i].objectId;
+    }
+    CHECK(eventsMatch);
+
+    // A different seed produces a different World.
+    World other = World::generate(topology, 9999, config);
+    CHECK(other.stateDigest() != a.stateDigest() || other.stateDigest() != b.stateDigest());
+
+    // The adapter maps core state to a render-ready view model.
+    const RenderFrame whole = buildViewModel(world);
+    CHECK(whole.tick == world.tick());
+    CHECK_NEAR(whole.elapsedSeconds, world.elapsedSeconds(), 1e-12);
+    CHECK(whole.objects.size() == world.starCount() + world.centralMassCount());
+    for (const RenderObject &o : whole.objects) {
+        CHECK(std::isfinite(o.x) && std::isfinite(o.y));
+        CHECK(o.radius > 0.0);
+        CHECK(o.brightness > 0.0 && o.brightness <= 1.0);
+    }
+    std::size_t centralMasses = 0;
+    for (const RenderObject &o : whole.objects) {
+        if (o.kind == RenderKind::CentralMass) {
+            ++centralMasses;
+        }
+    }
+    CHECK(centralMasses == world.centralMassCount());
+
+    // The fake renderer consumes frames; the tick advances between frames.
+    FakeRenderer renderer;
+    renderer.submit(buildViewModel(world));
+    world.step();
+    renderer.submit(buildViewModel(world));
+    CHECK(renderer.frameCount() == 2);
+    CHECK(renderer.frames()[1].tick == renderer.frames()[0].tick + 1);
+
+    // Per-display clipping: every object in the frame lies inside the view.
+    const RenderFrame view = buildViewModel(world, 0);
+    CHECK(view.devicePixelRatio == 1.0);
+    for (const RenderObject &o : view.objects) {
+        CHECK(o.x >= view.viewX && o.x < view.viewX + view.viewWidth);
+        CHECK(o.y >= view.viewY && o.y < view.viewY + view.viewHeight);
+    }
+
+    return gctest::report("core-walking-skeleton");
+}
