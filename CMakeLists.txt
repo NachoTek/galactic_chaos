@@ -110,3 +110,9 @@ add_executable(core-supernovae tests/core/test_supernovae.cpp)
 target_link_libraries(core-supernovae PRIVATE galactic-core)
 target_compile_features(core-supernovae PRIVATE cxx_std_17)
 add_test(NAME core-supernovae COMMAND core-supernovae)
+
+# --- Ticket #8: black hole formation and star consumption ------------------
+add_executable(core-black-holes tests/core/test_black_holes.cpp)
+target_link_libraries(core-black-holes PRIVATE galactic-core)
+target_compile_features(core-black-holes PRIVATE cxx_std_17)
+add_test(NAME core-black-holes COMMAND core-black-holes)

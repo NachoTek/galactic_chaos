@@ -11,6 +11,13 @@ enum class EventKind : std::uint8_t {
     StarFormed = 2,         // dust-gated star formation produced a new star
     SupernovaDustCloud = 3, // visual dust cloud emitted by a supernova
     NebulaDepleted = 4,     // a nebula's dust reservoir reached zero
+    BlackHoleFormed = 5,    // a massive star or a central mass collapsed
+    StarConsumed = 6,       // a black hole captured and absorbed a star
+    GalaxyConsumed = 7,     // a black hole swallowed a whole galaxy
+    BlackHoleDissipated = 8, // an unfed black hole shrank away
+    GalaxyCollision = 9,    // two galaxies entered each other's encounter zone
+    GalaxyMerged = 10,      // two central masses merged into one galaxy
+    StarFlung = 11,         // an encounter unbound a star from its swarm
 };
 
 struct Event {

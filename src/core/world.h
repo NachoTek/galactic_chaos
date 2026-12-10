@@ -5,6 +5,7 @@
 // This header and its implementation depend only on the C++ standard library.
 #pragma once
 
+#include "core/black_hole.h"
 #include "core/events.h"
 #include "core/galaxy.h"
 #include "core/nebula.h"
@@ -13,6 +14,7 @@
 #include "core/world_sizing.h"
 
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace galactic {
@@ -47,7 +49,71 @@ struct WorldConfig {
     double supernovaRemnantLifetime = 18.0;
     // Place the curated real anchors before procedural fillers (#5).
     bool includeAnchors = true;
+
+    // --- Black holes (#8, #9) -------------------------------------------
+    // Form black holes at all. Off is a pure gravity/supernova World.
+    bool enableBlackHoles = true;
+    // A star at or above this mass leaves a black hole when it collapses. The
+    // default sits above the default star-mass ceiling, so a default World only
+    // forms holes from central-mass collapse; raise maxStarMass to seed them.
+    double blackHoleStarMassThreshold = 18.0;
+    // Fraction of the progenitor's mass retained by the hole at formation.
+    double blackHoleSeedMassFactor = 0.5;
+    // Scaled capture radius: captureScale * cbrt(mass), clamped below.
+    double blackHoleCaptureScale = 6.0;
+    double blackHoleCaptureRadiusMin = 3.0;
+    // Growth is deliberately capped: a few meals can never create an absurd
+    // singularity. Mass added per meal is min(mass * gain, per-meal cap).
+    double blackHoleFeedGain = 0.08;
+    double blackHoleMaxGainPerMeal = 0.5;
+    double blackHoleMaxGainPerGalaxy = 4.0;
+    double blackHoleMaxMass = 2.0e5;
+    // Idle shrinkage: after the grace period the hole bleeds mass at a fixed
+    // rate, never below the floor, and dissipates after a long fast.
+    double blackHoleIdleSeconds = 120.0;
+    double blackHoleShrinkPerSecond = 0.02;
+    double blackHoleMinMass = 1.0;
+    double blackHoleDissipateIdleSeconds = 900.0;
+    // Handed to a freshly formed hole, so newly made holes wander.
+    double blackHoleInitialDriftSpeed = 4.0;
+    double blackHoleMaxSpeed = 300.0;
+    // Gravity multiplier for a hole moving through the World.
+    double blackHoleGalaxyPull = 1.0;
+    // A hole inside a galaxy's swarm grows until it swallows the galaxy once
+    // it reaches this fraction of the galaxy radius (relative to its center).
+    double blackHoleGalaxySwallowFactor = 0.35;
+    // Upper bound on objects so a pathological World cannot explode.
+    std::uint64_t maxBlackHoles = 64;
+    // Central-mass collapse: after this much simulated time a galaxy whose
+    // central mass is a black hole collapses part of that mass into a roaming
+    // hole. Negative disables it. Existing scenarios stay clear of it.
+    double blackHoleCentralCollapseSeconds = 3600.0;
+    double blackHoleCentralCollapseMassFraction = 0.75;
+    bool blackHoleCentralCollapseRequiresBlackHoleType = true;
+
+    // --- Galaxy motion, encounters and merges (#10) ----------------------
+    bool enableGalaxyDynamics = true;
+    // Seeded bulk speed handed to each galaxy at generation. Zero leaves the
+    // initial population exactly as generated; mutual gravity still sets the
+    // galaxies moving, so collisions happen without an extra random draw.
+    double galaxyInitialSpeedMax = 0.0;
+    double galaxyMaxSpeed = 8.0;
+    // Galaxies interact when their centres are closer than this multiple of
+    // the sum of their radii.
+    double galaxyEncounterRadiusFactor = 1.0;
+    // Strength of the tidal velocity kick an encounter applies to stars.
+    double galaxyEncounterBoost = 8.0;
+    // Two galaxies merge when their centres are closer than this multiple of
+    // the sum of their radii. 0 disables merging (they pass through).
+    double galaxyMergeRadiusFactor = 0.3;
+    // Outward impulse stars receive when their galaxy is absorbed by a merge.
+    double galaxyMergeFlingImpulse = 30.0;
 };
+
+// Scaled capture radius of a black hole: grows with the cube root of mass, so
+// doubling mass does not double reach, and never falls below the configured
+// floor.
+double blackHoleCaptureRadius(const BlackHole &blackHole, const WorldConfig &config);
 
 class World {
 public:
@@ -86,6 +152,17 @@ public:
     std::uint64_t supernovaCount() const { return supernovaCount_; }
     std::size_t remnantCount() const;
 
+    // --- Black holes (#8, #9) --------------------------------------------
+    const std::vector<BlackHole> &blackHoles() const { return blackHoles_; }
+    std::size_t blackHoleCount() const { return blackHoles_.size(); }
+    std::uint64_t blackHolesFormed() const { return blackHolesFormed_; }
+    std::uint64_t starsConsumed() const { return starsConsumed_; }
+    std::uint64_t galaxiesConsumed() const { return galaxiesConsumed_; }
+
+    // --- Galaxy encounters (#10) -----------------------------------------
+    std::uint64_t galaxyMerges() const { return galaxyMerges_; }
+    std::size_t activeEncounterCount() const { return activeEncounters_.size(); }
+
     std::uint64_t starCount() const;
     std::size_t centralMassCount() const; // one per galaxy by construction
     std::uint64_t nextObjectId() const { return nextObjectId_; }
@@ -97,6 +174,21 @@ public:
 private:
     void placeNebulae();
     void tryFormStar(double dtSeconds);
+    // #7: fade supernova dust clouds.
+    void stepRemnants(double dtSeconds);
+    // #10: galaxy bulk motion, encounter tides and merges.
+    void stepGalaxyDynamics(double dtSeconds);
+    // #7/#8: integrate every swarm and run stellar evolution.
+    void stepSwarms(double dtSeconds);
+    // #8/#9: drift, feeding, shrinkage, galaxy consumption.
+    void stepBlackHoles(double dtSeconds);
+    // #9: a galaxy's black-hole central mass collapses into a roaming hole.
+    void collapseCentralMasses();
+    void updateBlackHoleHosts();
+    void compactRemovedGalaxies(const std::vector<char> &removed);
+    BlackHole *spawnBlackHole(const Star &progenitor, const Galaxy &galaxy);
+    void feedBlackHole(BlackHole &blackHole, double mass, double gainCap);
+    void absorbGalaxy(BlackHole &blackHole, Galaxy &galaxy, std::size_t galaxyIndex);
 
     std::uint64_t seed_ = 0;
     std::uint64_t tick_ = 0;
@@ -106,12 +198,20 @@ private:
     Topology topology_;
     std::vector<Galaxy> galaxies_;
     std::vector<Nebula> nebulae_;
+    std::vector<BlackHole> blackHoles_;
+    // Ordered pairs of galaxy ids currently inside each other's encounter
+    // zone, so a crossing is reported once rather than every step.
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> activeEncounters_;
     std::vector<Event> events_;
     WorldConfig config_;
     Rng rng_{0};
     double initialDust_ = 0.0;
     std::uint64_t starsFormed_ = 0;
     std::uint64_t supernovaCount_ = 0;
+    std::uint64_t blackHolesFormed_ = 0;
+    std::uint64_t starsConsumed_ = 0;
+    std::uint64_t galaxiesConsumed_ = 0;
+    std::uint64_t galaxyMerges_ = 0;
 };
 
 } // namespace galactic

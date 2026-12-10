@@ -16,6 +16,7 @@ enum class RenderKind : std::uint8_t {
     CentralMass = 1,
     Nebula = 2,
     SupernovaRemnant = 3,
+    BlackHole = 4,
 };
 
 // One drawable body in World (signed logical) coordinates.

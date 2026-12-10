@@ -77,6 +77,28 @@ void appendGalaxy(RenderFrame &frame, const Galaxy &galaxy, bool clip)
     }
 }
 
+// Black holes are objects, not clouds: a compact dark body with a hot rim.
+void appendBlackHoles(RenderFrame &frame, const World &world, bool clip)
+{
+    for (const BlackHole &hole : world.blackHoles()) {
+        if (!insideView(frame, clip, hole.position.x, hole.position.y)) {
+            continue;
+        }
+        RenderObject body;
+        body.id = hole.id;
+        body.kind = RenderKind::BlackHole;
+        body.x = hole.position.x;
+        body.y = hole.position.y;
+        body.radius = 1.8 + std::cbrt(std::max(hole.mass, 0.0)) * 1.6;
+        body.brightness = 1.0;
+        // Violet rim so a hole reads as an absence of light, not a star.
+        body.red = 0.55;
+        body.green = 0.35;
+        body.blue = 0.95;
+        frame.objects.push_back(body);
+    }
+}
+
 void appendNebulae(RenderFrame &frame, const World &world, bool clip)
 {
     for (const Nebula &nebula : world.nebulae()) {
@@ -125,6 +147,7 @@ RenderFrame buildViewModel(const World &world)
     for (const Galaxy &galaxy : world.galaxies()) {
         appendGalaxy(frame, galaxy, false);
     }
+    appendBlackHoles(frame, world, false);
     appendNebulae(frame, world, false);
     appendDustBudget(frame, world);
     return frame;
@@ -149,6 +172,7 @@ RenderFrame buildViewModel(const World &world, std::size_t displayIndex)
     for (const Galaxy &galaxy : world.galaxies()) {
         appendGalaxy(frame, galaxy, true);
     }
+    appendBlackHoles(frame, world, true);
     appendNebulae(frame, world, true);
     appendDustBudget(frame, world);
     return frame;
