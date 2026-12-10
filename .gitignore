@@ -1,4 +1,5 @@
 build/
 stage/
+runtime/evidence/
 
 dbus/*.service

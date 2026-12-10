@@ -177,3 +177,33 @@ During the `Collapse` phase that precedes the restart, every star is pulled dete
 
 
 
+
+## Tickets #14 / #22 — nested Plasma runtime lane (implementation)
+
+`runtime/nested-plasma-check.sh` verifies the package **inside a real
+`plasmashell`** without touching the live session: it re-execs under
+`dbus-run-session`, uses private `XDG_RUNTIME_DIR` (0700) / `XDG_CONFIG_HOME` /
+`XDG_DATA_HOME` / `XDG_CACHE_HOME` / `HOME`, starts
+`kwin_wayland --virtual --socket <private>` (each process wrapped in
+`timeout 60s`), starts the real `galactic-chaos-worldservice` on the private bus
+with the probed output rectangles as its topology, then starts
+`plasmashell --no-respawn` and selects the wallpaper through
+`org.kde.PlasmaShell.evaluateScript`. It never uses `plasmashell --replace`,
+never signals the user's processes, and never writes to the real config/data
+trees.
+
+**Proven (2 outputs, 17/17 checks, `docs/runtime-verification.md`):** the
+package is recognised by `kpackagetool6` in the isolated data dir; Plasma
+reports it as the selected wallpaper plugin; the wallpaper root issues
+`Snapshot()` from the nested shell (package instantiated and the
+`org.nachotek.galacticchaos` module imported); no QML/module errors; one
+containment image per output (1280x800 each); and the new settings page
+(`contents/ui/configGeneral.qml` + `contents/config/main.xml`) drives
+`SetSpeed` on the live service, changing the measured pace from 1.01 to 20.10
+simulated seconds per wall second at 20x.
+
+**Not proven:** per-view projection slicing the World (both containments render
+World origin because `main.qml`'s topology source is unfed — the remaining #14
+wiring), DPR > 1 (KWin's virtual backend scales the logical output instead of
+raising DPR), and hotplug/preview/teardown semantics. Applying the persisted
+speed on shell startup likewise needs one line in `main.qml`.

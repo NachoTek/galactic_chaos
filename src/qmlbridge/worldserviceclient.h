@@ -30,6 +30,10 @@ class WorldServiceClient : public QObject
     Q_PROPERTY(qulonglong cursor READ cursor NOTIFY cursorChanged)
     Q_PROPERTY(QString lastError READ lastError NOTIFY lastErrorChanged)
     Q_PROPERTY(QString serviceName READ serviceName CONSTANT)
+    // Debug pace multiplier as reported by the service (#11). Additive method
+    // on the frozen v1 interface; a client that never calls setSpeed() leaves
+    // the service at whatever it was started with (1x by default).
+    Q_PROPERTY(double speed READ speed NOTIFY speedChanged)
 
 public:
     enum Status {
@@ -51,6 +55,7 @@ public:
     qulonglong cursor() const { return m_cursor; }
     QString lastError() const { return m_lastError; }
     QString serviceName() const;
+    double speed() const { return m_speed; }
 
     // Connects to the session bus, subscribes to Delta and watches the bus
     // name. Fetches a Snapshot if the service is already running.
@@ -62,6 +67,11 @@ public:
     // Fetches QueryDelta(cursor) and applies the returned deltas. If the
     // service epoch no longer matches the cursor a full Snapshot is fetched.
     Q_INVOKABLE void catchUp();
+    // Sets the debug pace multiplier on the service (0.01x-1000x; the service
+    // rejects anything outside its bounds). Does not require start().
+    Q_INVOKABLE void setSpeed(double speed);
+    // Reads the service's current multiplier back into the speed property.
+    Q_INVOKABLE void refreshSpeed();
 
 Q_SIGNALS:
     void statusChanged();
@@ -71,6 +81,7 @@ Q_SIGNALS:
     void objectsChanged();
     void cursorChanged();
     void lastErrorChanged();
+    void speedChanged();
 
 private Q_SLOTS:
     void onServiceOwnerChanged(const QString &service, const QString &oldOwner, const QString &newOwner);
@@ -79,10 +90,15 @@ private Q_SLOTS:
     void onSnapshotError(const QDBusError &error, const QDBusMessage &message);
     void onDeltaReply(const QDBusMessage &message);
     void onDeltaError(const QDBusError &error, const QDBusMessage &message);
+    void onSetSpeedReply(const QDBusMessage &message);
+    void onSetSpeedError(const QDBusError &error, const QDBusMessage &message);
+    void onSpeedReply(const QDBusMessage &message);
+    void onSpeedError(const QDBusError &error, const QDBusMessage &message);
 
 private:
     void setStatus(Status status);
     void setError(const QString &error);
+    void setSpeedValue(double speed);
     void applySnapshot(const QVariantMap &snapshot);
     void applyDelta(qulonglong tick, qulonglong elapsedUsec, const QVariantList &changes);
     void setCursor(qulonglong cursor);
@@ -97,4 +113,6 @@ private:
     QString m_lastError;
     QDBusServiceWatcher *m_watcher = nullptr;
     bool m_started = false;
+    double m_speed = 1.0;
+    double m_pendingSpeed = 1.0;
 };
