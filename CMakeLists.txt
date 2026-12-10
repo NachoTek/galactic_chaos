@@ -21,6 +21,16 @@ find_package(Qt6 REQUIRED COMPONENTS Test)
 
 enable_testing()
 add_test(NAME world-coordinate COMMAND /usr/lib/qt6/bin/qmltestrunner -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/world-coordinate-harness.qml -platform offscreen)
+
+# --- Tickets #15/#16: stylized render components and frame meter (QML) -----
+# Each component is instantiated in isolation with fixture object lists; the
+# tests assert load, per-layer item counts, view clipping and the quality knob.
+foreach(_render_test starlayer nebulalayer centralmasslayer backgroundlayer framemeter composition)
+    add_test(NAME render-${_render_test}
+             COMMAND /usr/lib/qt6/bin/qmltestrunner
+                     -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml-components/tst_${_render_test}.qml
+                     -platform offscreen)
+endforeach()
 # Documentation only: QtDBus QML module is unavailable on supported host.
 # add_test(NAME worldservice-client-qml COMMAND ...)
 add_executable(worldservice-client-cpp tests/worldservice-client-cpp.cpp)

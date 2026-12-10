@@ -1,0 +1,162 @@
+import QtQuick
+
+// StarLayer — additive soft-glow sprites for RenderKind::Star objects.
+//
+// Ticket #15. Draws only `star` objects; central masses / black holes are the
+// CentralMassLayer's job and nebulae are the NebulaLayer's. Keeping the layers
+// separate lets each one pick the cheapest correct technique and lets the
+// topology agent compose them without touching this file.
+//
+// Performance contract (see docs/render-performance.md):
+//  - one Canvas paint per published frame, never per animation tick;
+//  - no per-star gradient objects: the glow is a small number of concentric
+//    additive discs, whose colour strings are memoised in `_palette`;
+//  - `globalCompositeOperation = "lighter"` gives the additive glow;
+//  - the paint loop allocates nothing except bounded palette entries.
+//
+// Quality knob: `qualityLevel` 0 (full) .. 2 (cheapest) drives `glowPasses`
+// and `effectiveScale`. The integrator wires FrameMeter.qualityLevel into it.
+Item {
+    id: layer
+
+    // RenderObject-shaped dictionaries: {kind, x, y, radius, brightness, r,g,b}
+    property var objects: []
+    property int qualityLevel: 0
+    // World -> view offset (subtracted from object x/y), half-open clip.
+    property real viewX: 0
+    property real viewY: 0
+    // Additional global sprite scaling for wallpaper readability. Simulation
+    // radii are logical world units and can be sub-pixel; a boost keeps the
+    // swarm legible without changing the model.
+    property real spriteScale: 1.8
+    // Test seam: skip the Canvas paint while still computing drawnCount.
+    property bool paintEnabled: true
+
+    readonly property int glowPasses: qualityLevel <= 0 ? 2 : (qualityLevel === 1 ? 1 : 0)
+    readonly property real effectiveScale: spriteScale
+                                           * (qualityLevel <= 0 ? 1.0
+                                              : qualityLevel === 1 ? 0.85 : 0.7)
+    // Number of stars that survived the per-view clip. Recomputed off the
+    // paint path so tests can assert it without rendering.
+    readonly property int drawnCount: _drawnCount
+    property int _drawnCount: 0
+
+    // Bounded memo table keyed by quantised colour + alpha bucket.
+    property var _palette: ({})
+    property int _paletteEntries: 0
+
+    signal painted()
+    // Paints performed; lets tests prove the Canvas paint path executed.
+    property int paintCount: 0
+
+    function isStarLike(kind) {
+        return kind === undefined || kind === null || kind === "" || kind === "star"
+    }
+
+    function baseColor(o) {
+        if (o.r !== undefined && o.g !== undefined && o.b !== undefined)
+            return { r: o.r, g: o.g, b: o.b }
+        return { r: 0.62, g: 0.9, b: 1.0 } // cool blue-white default
+    }
+
+    // Quantise to 16 steps per channel and 8 alpha steps; the palette is
+    // bounded (<= a few hundred entries) and created once per colour/alpha.
+    function tint(r, g, b, a) {
+        var qr = Math.round(r * 15), qg = Math.round(g * 15), qb = Math.round(b * 15)
+        var qa = Math.round(a * 7)
+        var key = qr + "," + qg + "," + qb + "," + qa
+        var s = _palette[key]
+        if (s === undefined) {
+            s = Qt.rgba(qr / 15, qg / 15, qb / 15, qa / 8)
+            _palette[key] = s
+            ++_paletteEntries
+        }
+        return s
+    }
+
+    function recompute() {
+        var n = 0
+        var w = width, h = height
+        for (var i = 0; i < objects.length; ++i) {
+            var o = objects[i]
+            if (!isStarLike(o.kind))
+                continue
+            var lx = o.x - viewX, ly = o.y - viewY
+            if (lx < 0 || ly < 0 || lx >= w || ly >= h)
+                continue
+            ++n
+        }
+        _drawnCount = n
+    }
+
+    onObjectsChanged: recompute()
+    onQualityLevelChanged: recompute()
+    onViewXChanged: recompute()
+    onViewYChanged: recompute()
+    onWidthChanged: { recompute(); canvas.requestPaint() }
+    onHeightChanged: { recompute(); canvas.requestPaint() }
+    Component.onCompleted: recompute()
+
+    function refresh() {
+        recompute()
+        canvas.requestPaint()
+    }
+
+    Canvas {
+        id: canvas
+        anchors.fill: parent
+        visible: layer.paintEnabled
+        // Cooperative is the default and avoids blocking the render thread.
+        renderStrategy: Canvas.Cooperative
+
+        onPaint: {
+            if (!layer.paintEnabled)
+                return
+            var c = getContext("2d")
+            c.reset()
+            c.globalCompositeOperation = "lighter"
+
+            var w = width, h = height
+            var scale = layer.effectiveScale
+            var passes = layer.glowPasses
+
+            for (var i = 0; i < layer.objects.length; ++i) {
+                var o = layer.objects[i]
+                if (!layer.isStarLike(o.kind))
+                    continue
+                var lx = o.x - layer.viewX, ly = o.y - layer.viewY
+                if (lx < 0 || ly < 0 || lx >= w || ly >= h)
+                    continue
+
+                var r = o.radius !== undefined ? o.radius : 0.8
+                var core = Math.max(r * scale, 0.7)
+                var brightness = o.brightness !== undefined ? o.brightness : 1
+                brightness = Math.max(0.12, Math.min(1, brightness))
+                var col = layer.baseColor(o)
+
+                // Outer glow: concentric additive discs, largest/faintest first.
+                for (var p = passes; p >= 1; --p) {
+                    var glowR = core * (2.2 + 1.6 * p)
+                    c.globalAlpha = 1
+                    c.fillStyle = layer.tint(col.r, col.g, col.b,
+                                             Math.min(0.5, 0.16 * brightness / p))
+                    c.beginPath()
+                    c.arc(lx, ly, glowR, 0, Math.PI * 2)
+                    c.fill()
+                }
+
+                // Bright core (also the fallback at the cheapest quality).
+                c.fillStyle = layer.tint(col.r, col.g, col.b,
+                                         Math.min(1, 0.55 + 0.45 * brightness))
+                c.beginPath()
+                c.arc(lx, ly, core, 0, Math.PI * 2)
+                c.fill()
+            }
+
+            c.globalAlpha = 1
+            c.globalCompositeOperation = "source-over"
+            ++layer.paintCount
+            layer.painted()
+        }
+    }
+}
