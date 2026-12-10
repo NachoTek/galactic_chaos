@@ -152,5 +152,50 @@ int main()
                    0.0);
     }
 
+    // --- #23: density derives from covered display area, not bounds --------
+    {
+        const Topology adjacent({display("DP-1", 0, 0, 1920, 1080), display("DP-2", 1920, 0, 1920, 1080)});
+        // Same two displays separated by a full 1920x1080 gap.
+        const Topology gapped({display("DP-1", 0, 0, 1920, 1080), display("DP-2", 3840, 0, 1920, 1080)});
+
+        CHECK_NEAR(adjacent.coveredArea(), 2.0 * hd, 1e-6);
+        CHECK_NEAR(gapped.coveredArea(), 2.0 * hd, 1e-6);
+        // The World bounds still include the gap.
+        CHECK_NEAR(adjacent.bounds().area(), 2.0 * hd, 1e-6);
+        CHECK_NEAR(gapped.bounds().area(), 3.0 * hd, 1e-6);
+        CHECK_NEAR(gapped.bounds().width(), 5760.0, 1e-9);
+
+        const WorldSizing sideBySide = computeWorldSizing(adjacent, density);
+        const WorldSizing withGap = computeWorldSizing(gapped, density);
+        CHECK(sideBySide.expectedStars == withGap.expectedStars);
+        CHECK(sideBySide.expectedGalaxies == withGap.expectedGalaxies);
+        CHECK(sideBySide.expectedStars == static_cast<std::uint64_t>(expectedStarsForArea(2.0 * hd, density)));
+        CHECK(withGap.expectedStars != static_cast<std::uint64_t>(expectedStarsForArea(3.0 * hd, density)));
+
+        const WorldConfig config;
+        const World adjacentWorld = World::generate(adjacent, 4242, config);
+        const World gappedWorld = World::generate(gapped, 4242, config);
+        CHECK_NEAR(adjacentWorld.initialDust(), gappedWorld.initialDust(), 0.0);
+        CHECK(adjacentWorld.starCount() == gappedWorld.starCount());
+        CHECK(adjacentWorld.galaxies().size() == gappedWorld.galaxies().size());
+        // Different bounds still hold the two universes apart.
+        CHECK(adjacentWorld.topology().bounds().width() != gappedWorld.topology().bounds().width());
+    }
+
+    // --- #23: overlapping (cloned) outputs are not double-counted ----------
+    {
+        const Topology overlapped({display("DP-1", 0, 0, 1920, 1080), display("DP-2", 960, 0, 1920, 1080)});
+        CHECK_NEAR(overlapped.totalDisplayArea(), 2.0 * hd, 1e-6);
+        CHECK_NEAR(overlapped.coveredArea(), 1.5 * hd, 1e-6);
+        const WorldSizing s = computeWorldSizing(overlapped, density);
+        CHECK(s.expectedStars == static_cast<std::uint64_t>(expectedStarsForArea(1.5 * hd, density)));
+
+        // A mirrored clone exactly on top of the original adds no area.
+        const Topology clone({display("DP-1", 0, 0, 1920, 1080), display("DP-2", 0, 0, 1920, 1080)});
+        CHECK_NEAR(clone.coveredArea(), hd, 1e-6);
+        const WorldSizing cloned = computeWorldSizing(clone, density);
+        CHECK(cloned.expectedStars == static_cast<std::uint64_t>(expectedStarsForArea(hd, density)));
+    }
+
     return gctest::report("core-world-sizing");
 }

@@ -26,6 +26,10 @@ struct DensityConfig {
 // The World extents plus the object counts implied by them.
 struct WorldSizing {
     WorldBounds bounds;
+    // Union area of the enabled display rectangles, gaps excluded and overlaps
+    // counted once. Object counts derive from this, so the same screens carry
+    // the same population however they are arranged (#23).
+    double coveredArea = 0.0;
     double density = 0.0;          // stars per logical pixel squared
     std::uint64_t expectedStars = 0;
     std::uint64_t expectedGalaxies = 0;
@@ -33,7 +37,8 @@ struct WorldSizing {
 };
 
 // Compute World sizing from a topology at constant density. Extents are the
-// union bounding rectangle; the star count is proportional to its area.
+// union bounding rectangle (gaps preserved); the star count is proportional to
+// the covered display area, not to the bounding rectangle.
 WorldSizing computeWorldSizing(const Topology &topology, const DensityConfig &config = {});
 
 } // namespace galactic

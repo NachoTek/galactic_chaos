@@ -16,7 +16,11 @@ WorldSizing computeWorldSizing(const Topology &topology, const DensityConfig &co
     sizing.bounds = topology.bounds();
     sizing.density = config.starsPerLogicalPixelSquared;
 
-    const double area = sizing.bounds.area();
+    // Population scales with the display area a user actually sees. The World
+    // extents stay the bounding rectangle (gaps preserved for traversal), but
+    // a gap must not inflate the expected object count (#23).
+    const double area = topology.coveredArea();
+    sizing.coveredArea = area;
     if (area <= 0.0) {
         return sizing;
     }

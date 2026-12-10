@@ -65,8 +65,15 @@ public:
     // Union bounding rectangle of all enabled display rectangles. Gaps are not
     // compressed: the World includes the empty space between displays.
     WorldBounds bounds() const;
-    // Sum of the individual display areas, excluding gaps.
+    // Sum of the individual display areas. Overlapping (cloned/mirrored)
+    // outputs are counted once per output, so this is not the covered area.
     double totalDisplayArea() const;
+    // Area of the union of the display rectangles: every point covered by at
+    // least one enabled output counts exactly once. Gaps are excluded and
+    // overlapping outputs are not double-counted. This is the density basis
+    // (#23): population scales with the screen area a user actually sees, not
+    // with the gap-inflated bounding rectangle.
+    double coveredArea() const;
 
     // Index of the display whose rectangle contains the World point, or -1.
     int displayContaining(double wx, double wy) const;

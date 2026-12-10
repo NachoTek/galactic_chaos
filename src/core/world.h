@@ -74,7 +74,7 @@ public:
 
     // --- Finite cosmic dust (#6) -----------------------------------------
     const std::vector<Nebula> &nebulae() const { return nebulae_; }
-    // Total dust seeded at World generation from the World area.
+    // Total dust seeded at World generation from the covered display area.
     double initialDust() const { return initialDust_; }
     // Dust still held by nebulae. Never increases.
     double dustRemaining() const;

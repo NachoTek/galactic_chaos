@@ -435,7 +435,9 @@ World World::generate(const Topology &topology, std::uint64_t seed, const WorldC
 void World::placeNebulae()
 {
     const WorldBounds bounds = sizing_.bounds;
-    const double area = bounds.area();
+    // The dust budget follows the covered display area, like the population
+    // (#23): gaps in the arrangement never inflate the reservoir.
+    const double area = sizing_.coveredArea;
     if (area <= 0.0 || config_.dust.dustPerLogicalPixelSquared <= 0.0) {
         initialDust_ = 0.0;
         return;
