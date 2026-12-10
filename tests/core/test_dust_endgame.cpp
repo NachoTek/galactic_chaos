@@ -136,6 +136,25 @@ int main()
 {
     const Topology topology = oneDisplay();
 
+    // --- #26: the safety horizon reports a stall; it never ends the cycle ----
+    // DK ruled that the dust quantity is the trigger. Crossing the safety
+    // horizon with dust still above the threshold must leave the cycle running
+    // and raise CycleStatus::stalled, not fabricate a collapse.
+    {
+        WorldConfig wc;
+        World w = World::generate(topology, 4242, wc);
+        CycleConfig cc;
+        cc.endgameDustFraction = 0.0;      // unreachable while any dust remains
+        cc.endgameSafetyHorizonSeconds = 1.0;
+        Cycle cycle(cc);
+        cycle.advance(1.5, w);
+        const CycleStatus st = cycle.status(w);
+        CHECK(!cycle.endgameReached());
+        CHECK(st.stalled);
+        CHECK(st.phase != CyclePhase::Collapse);
+        CHECK(st.dustFraction > cc.endgameDustFraction);
+    }
+
     // --- Star-star mergers collapse the pair into a black hole (#27) ------
     {
         WorldConfig config;
@@ -253,6 +272,13 @@ int main()
             CHECK(row.dustFractionAtEnd <= config.cycle.endgameDustFraction + 1e-9);
             CHECK(row.mergers <= 9); // single-digit per hour at defaults
             CHECK(row.galaxiesFormed >= 1); // galaxies form during the run
+            // Central collapse is gated on the black-hole epoch (2520 s), not
+            // on the nominal horizon: a central-mass first hole near 3600 s
+            // would mean residual horizon dependence (#26/#27).
+            if (row.firstHoleSeconds > 0.0 && !row.firstHoleFromMerger) {
+                CHECK(row.firstHoleSeconds >= 2000.0);
+                CHECK(row.firstHoleSeconds <= 3000.0);
+            }
         }
 
         // Determinism of the whole arc for one seed.

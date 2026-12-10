@@ -83,6 +83,10 @@ struct CycleStatus {
     // central masses to call the scene black-hole dominated.
     bool blackHolesDominate = false;
     bool endgame = false;
+    // The safety horizon was crossed while dust is still above the endgame
+    // fraction: the World is not converging. Reported for diagnostics; it does
+    // not start the collapse (the dust condition owns the endgame, #26).
+    bool stalled = false;
 };
 
 class Cycle {

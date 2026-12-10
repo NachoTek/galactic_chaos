@@ -101,8 +101,8 @@ int main()
         config.cycle.collapseDurationSeconds = 0.5;
         config.dust.starFormationMeanIntervalSeconds = 0.0; // no dust consumed
         config.cycle.blackHoleDominanceFraction = 1.0;      // condition cannot fire
-        // No dust consumption means the drain never triggers; use the safety
-        // fallback to exercise the documented backup path in compressed time.
+        // No dust consumption here: the compressed run exercises the phase
+        // timeline, and the safety horizon must report a stall, not end it.
         config.cycle.endgameSafetyHorizonSeconds = 4.0;
 
         World world = World::generate(topology, seed, config);
@@ -125,28 +125,23 @@ int main()
                 times.push_back(event.radius);
             }
         }
-        CHECK(sequence.size() == 4);
-        if (sequence.size() == 4) {
+        CHECK(sequence.size() == 3);
+        if (sequence.size() == 3) {
             CHECK(sequence[0] == CyclePhase::Formation);
             CHECK(sequence[1] == CyclePhase::Depletion);
             CHECK(sequence[2] == CyclePhase::BlackHoleDominance);
-            CHECK(sequence[3] == CyclePhase::Collapse);
             CHECK_NEAR(times[0], 1.0, 0.02); // 0.25 * 4 s
             CHECK_NEAR(times[1], 2.0, 0.02); // 0.50 * 4 s
             CHECK_NEAR(times[2], 3.0, 0.02); // 0.75 * 4 s
-            CHECK_NEAR(times[3], 4.0, 0.02); // horizon
         }
 
-        // No dust consumption => no depletion signal; the horizon ends it.
+        // No dust consumption: the safety horizon is diagnostic only (#26). It
+        // must not fabricate a collapse while dust is above the threshold.
         CHECK(recorder.count(EventKind::DustDepleted) == 0);
-        CHECK(recorder.count(EventKind::EndgameReached) == 1);
-        const Event *endgame = recorder.first(EventKind::EndgameReached);
-        CHECK(endgame != nullptr);
-        if (endgame) {
-            CHECK_NEAR(endgame->mass, 4.0, 0.02);
-        }
-        CHECK(world.cyclePhase() == CyclePhase::Collapse);
-        CHECK(world.cycle().endgameReached());
+        CHECK(recorder.count(EventKind::EndgameReached) == 0);
+        CHECK(!world.cycle().endgameReached());
+        CHECK(world.cyclePhase() != CyclePhase::Collapse);
+        CHECK(world.cycle().status(world).stalled);
         CHECK(!world.cycle().status(world).dustDepleted);
     }
 

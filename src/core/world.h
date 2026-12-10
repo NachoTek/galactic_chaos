@@ -90,7 +90,11 @@ struct WorldConfig {
     // Central-mass collapse: after this much simulated time a galaxy whose
     // central mass is a black hole collapses part of that mass into a roaming
     // hole. Negative disables it. Existing scenarios stay clear of it.
-    double blackHoleCentralCollapseSeconds = 3600.0;
+    // When a galaxy's central mass collapses into a black hole. Kept at the
+    // black-hole epoch (blackHoleStartFraction 0.70 x the default 3600 s
+    // calibration) rather than the nominal horizon, so late holes are not
+    // gated on cycleDurationSeconds (#26/#27). 0 disables central collapse.
+    double blackHoleCentralCollapseSeconds = 2520.0;
     double blackHoleCentralCollapseMassFraction = 0.75;
     bool blackHoleCentralCollapseRequiresBlackHoleType = true;
 

@@ -127,6 +127,9 @@ CycleStatus Cycle::status(const World &world) const
     status.blackHolesDominate = status.blackHoleCount > 0
         && static_cast<double>(status.blackHoleCount) >= required;
     status.endgame = endgameReached_;
+    status.stalled = config_.endgameSafetyHorizonSeconds > 0.0
+        && elapsedInCycle_ >= config_.endgameSafetyHorizonSeconds
+        && !status.dustDepleted;
     return status;
 }
 
@@ -160,10 +163,12 @@ bool Cycle::advance(double dtSeconds, World &world)
         // fallback for a World that cannot deplete its dust (e.g. formation
         // disabled); it is deliberately not the normal trigger.
         const bool dustCondition = world.initialDust() > 0.0 && status.dustDepleted;
-        const bool safetyFallback = config_.endgameSafetyHorizonSeconds > 0.0
-            && elapsedInCycle_ >= config_.endgameSafetyHorizonSeconds;
-
-        if (dustCondition || safetyFallback) {
+        // The safety horizon is diagnostic only: crossing it above the dust
+        // threshold sets CycleStatus::stalled and keeps the cycle running. It
+        // must never start the collapse — DK ruled that the dust quantity is
+        // the trigger (#26). A truly stuck World stays observable instead of
+        // being given a fabricated ending.
+        if (dustCondition) {
             endgameReached_ = true;
             collapseStarted_ = true;
             collapseElapsed_ = 0.0;

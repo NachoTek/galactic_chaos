@@ -62,7 +62,8 @@ WorldConfig compressedConfig()
     config.cycle.depletionStartFraction = 0.50;
     config.cycle.blackHoleStartFraction = 0.75;
     config.cycle.collapseDurationSeconds = 0.5;
-    // No dust is consumed here, so the endgame comes from the safety fallback.
+    // No dust is consumed here: this config exercises the phase timeline and
+    // the dust-triggered endgame contract (#26); it never ends by the horizon.
     config.dust.starFormationMeanIntervalSeconds = 0.0;
     config.cycle.endgameSafetyHorizonSeconds = 4.0;
     // No galaxy is guaranteed to be a black hole; require all of them so the
@@ -148,12 +149,11 @@ int main()
                 sequence.push_back(phase);
             }
         }
-        CHECK(sequence.size() == 4);
-        if (sequence.size() == 4) {
+        CHECK(sequence.size() == 3);
+        if (sequence.size() == 3) {
             CHECK(sequence[0] == CyclePhase::Formation);
             CHECK(sequence[1] == CyclePhase::Depletion);
             CHECK(sequence[2] == CyclePhase::BlackHoleDominance);
-            CHECK(sequence[3] == CyclePhase::Collapse);
         }
 
         // Phases land on the configured fractions of the compressed cycle.
@@ -163,30 +163,39 @@ int main()
                 phaseTimes.push_back(event.radius); // cycle time at the change
             }
         }
-        CHECK(phaseTimes.size() == 4);
-        if (phaseTimes.size() == 4) {
+        CHECK(phaseTimes.size() == 3);
+        if (phaseTimes.size() == 3) {
             CHECK_NEAR(phaseTimes[0], 0.25 * 4.0, 0.02); // Formation
             CHECK_NEAR(phaseTimes[1], 0.50 * 4.0, 0.02); // Depletion
             CHECK_NEAR(phaseTimes[2], 0.75 * 4.0, 0.02); // BlackHoleDominance
-            CHECK_NEAR(phaseTimes[3], 4.0, 0.02);        // Collapse at the horizon
         }
 
-        // No dust change => no depletion signal; the horizon ends the cycle.
+        // No dust change: crossing the safety horizon reports a stall and does
+        // not end the cycle (#26, DK ruling). No BigBang, same universe.
         CHECK(recorder.count(EventKind::DustDepleted) == 0);
+        CHECK(recorder.count(EventKind::EndgameReached) == 0);
+        CHECK(recorder.count(EventKind::BigBang) == 0);
+        CHECK(!world.cycle().endgameReached());
+        CHECK(world.cycle().status(world).stalled);
+        CHECK(world.cycleIndex() == 0);
+    }
+
+    // --- Restart when dust depletes ---------------------------------------
+    {
+        WorldConfig config = compressedConfig();
+        config.cycle.endgameDustFraction = 1.0; // any remaining dust is spent
+        config.cycle.collapseDurationSeconds = 0.5;
+        World world = World::generate(topology, seed, config);
+        Recorder recorder;
+        for (int i = 0; i < 600 && recorder.count(EventKind::BigBang) == 0; ++i) {
+            world.step();
+            recorder.pump(world);
+        }
         CHECK(recorder.count(EventKind::EndgameReached) == 1);
         CHECK(recorder.count(EventKind::BigBang) == 1);
-        const Event *endgame = recorder.first(EventKind::EndgameReached);
-        CHECK(endgame != nullptr);
-        if (endgame) {
-            CHECK_NEAR(endgame->mass, 4.0, 0.02); // triggered at the horizon
-        }
-
-        // Restart: fresh universe, dust-filled, next cycle index, time resets.
         CHECK(world.cycleIndex() == 1);
         CHECK(world.seed() == deriveCycleSeed(seed, 1));
         CHECK(world.cyclePhase() == CyclePhase::DustFilled);
-        CHECK(world.cycle().elapsedInCycle()
-              < world.cycle().config().formationStartFraction * world.cycle().config().cycleDurationSeconds);
         CHECK(world.initialDust() > 0.0);
         CHECK_NEAR(world.dustRemaining(), world.initialDust(), 1e-9);
         CHECK(world.starCount() > 0);

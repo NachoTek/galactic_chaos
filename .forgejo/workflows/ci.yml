@@ -97,6 +97,7 @@ jobs:
                    worldservice-lifecycle-live \
                    worldservice-topology-defer worldservice-activation \
                    worldservice-owner-rejection runtime-harness-selftest \
+                   worldservice-resume \
                    render-starlayer render-nebulalayer render-centralmasslayer \
                    render-backgroundlayer render-framemeter render-composition \
                    render-composedrenderer; do
