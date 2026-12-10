@@ -13,6 +13,10 @@ target_link_libraries(galactic-chaos-worldservice PRIVATE Qt6::Core Qt6::DBus)
 install(TARGETS galactic-chaos-worldservice RUNTIME DESTINATION ${KDE_INSTALL_BINDIR})
 configure_file(dbus/org.nachotek.GalacticChaos.WorldService.service.in ${CMAKE_CURRENT_BINARY_DIR}/org.nachotek.GalacticChaos.WorldService.service @ONLY)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/org.nachotek.GalacticChaos.WorldService.service DESTINATION ${CMAKE_INSTALL_DATADIR}/dbus-1/services)
+# Project-owned QML extension module (WorldService D-Bus bridge + topology).
+add_subdirectory(src/qmlbridge)
+find_package(Qt6 REQUIRED COMPONENTS Test)
+
 enable_testing()
 add_test(NAME world-coordinate COMMAND /usr/lib/qt6/bin/qmltestrunner -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/world-coordinate-harness.qml -platform offscreen)
 # Documentation only: QtDBus QML module is unavailable on supported host.
@@ -20,6 +24,22 @@ add_test(NAME world-coordinate COMMAND /usr/lib/qt6/bin/qmltestrunner -input ${C
 add_executable(worldservice-client-cpp tests/worldservice-client-cpp.cpp)
 target_link_libraries(worldservice-client-cpp PRIVATE Qt6::Core Qt6::DBus)
 add_test(NAME worldservice-clients-cpp COMMAND dbus-run-session -- ${CMAKE_COMMAND} -E env WORLDSERVICE=$<TARGET_FILE:galactic-chaos-worldservice> CLIENT=$<TARGET_FILE:worldservice-client-cpp> bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/run-worldservice-clients.sh)
+
+# Ticket #19 slice 2: topology math unit test (C++ Qt Test).
+add_executable(galacticchaos-topology-test tests/tst_topology.cpp)
+target_link_libraries(galacticchaos-topology-test PRIVATE galacticchaos-qmlbridge Qt6::Test)
+add_test(NAME qmlbridge-topology COMMAND galacticchaos-topology-test)
+
+# Ticket #19 slice 2: live D-Bus integration test importing the built QML
+# module from the build tree and driving the real WorldService binary.
+add_test(NAME worldservice-qml-bridge COMMAND dbus-run-session -- ${CMAKE_COMMAND} -E env
+    WORLDSERVICE=$<TARGET_FILE:galactic-chaos-worldservice>
+    QMLTESTRUNNER=/usr/lib/qt6/bin/qmltestrunner
+    TESTFILE=${CMAKE_CURRENT_SOURCE_DIR}/tests/qml-bridge-integration.qml
+    "QML_IMPORT_PATH=${CMAKE_BINARY_DIR}/qml"
+    "QML2_IMPORT_PATH=${CMAKE_BINARY_DIR}/qml"
+    bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/run-qml-bridge.sh)
+
 find_package(KF6Package REQUIRED)
 
 install(DIRECTORY package/ DESTINATION ${KDE_INSTALL_DATADIR}/plasma/wallpapers/org.nachotek.galactic-chaos)

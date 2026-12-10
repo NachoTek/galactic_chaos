@@ -113,4 +113,18 @@ Slice 2 owns a project C++ QtDBus bridge module (the host has Qt6DBus C++ but no
 
 **Current evidence / limitation:** C++ helper builds and installs successfully under stage/. Two independent C++ clients are exercised against one service on a disposable `dbus-run-session` bus by CTest. `tests/worldservice-client.qml` remains documentation, explicitly blocked on the missing QtDBus QML module and excluded from CTest. Slice 2 therefore requires a project-owned C++ bridge module; no live session is touched.
 
+## Ticket 3 — Brokered WorldService Slice 2 (implementation)
 
+Slice 2 adds the project-owned QML extension module and wires the wallpaper package to it. It does **not** touch the frozen service, `src/core/`, or the user's session.
+
+**Module.** `org.nachotek.galacticchaos` 1.0, built from `src/qmlbridge/` and installed to `${KDE_INSTALL_QMLDIR}/org/nachotek/galacticchaos` (package data stays under `${KDE_INSTALL_DATADIR}/plasma/wallpapers/...`, per the Ticket 1 verdict). Types: `WorldServiceClient`, `JsonTopologySource`, `TopologyModel`, and the abstract `TopologySource` ingestion interface. The plugin is a thin `QQmlExtensionPlugin` over a static bridge library, so the same code is linked into the tests.
+
+**Client.** `WorldServiceClient` connects to the session bus, fetches `Snapshot()` on start, applies `Delta` signals, decodes nested `a{sv}`/`av` payloads explicitly (the pattern proven in `tests/worldservice-client-cpp.cpp`, now in `dbusdecode.cpp`), exposes `status`/`tick`/`elapsedUsec`/`revision`/`objects`/`cursor`, and supports `catchUp()` (`QueryDelta` from the cursor, falling back to a full Snapshot on an epoch mismatch). A `QDBusServiceWatcher` resets the cursor and clears state when the owner disappears, and refetches a Snapshot when a new owner appears.
+
+**Topology.** Ingestion is an explicit, injectable interface (`TopologySource`). The only shipping provider is `JsonTopologySource`, fed from QML/JSON, and it is **provisional**: KScreen C++ headers are installed here, but KScreen is a configuration-snapshot API (`KScreen::GetConfigOperation`) that the Ticket 2 verdict rejected as runtime authority, and KWin's `KWin::Output` is not reachable from wallpaper QML. No KWin integration is claimed. `TopologyModel` derives union world bounds (gaps preserved), World↔local transforms, and half-open per-view clips, applying every change atomically. Object coordinates are World-space values held by the client and are never mutated by a topology change.
+
+**Wallpaper wiring.** `package/contents/ui/main.qml` imports the module and draws the service's objects as glowing points when the client is `Ready`, projected through `TopologyModel` and clipped per view (matched by `Screen.name`); otherwise it draws the previous static placeholder. No settings UI is added.
+
+**Proven by CTest:** `qmlbridge-topology` (C++ Qt Test: negative origins, gap, mixed DPR, half-open seam clipping, atomic hotplug with coordinate preservation, invalid-input rejection, JSON provider) and `worldservice-qml-bridge` (dbus-run-session, real `galactic-chaos-worldservice` binary, QML module imported from the build tree: Ready state, object receipt, delta tick advance, QueryDelta catch-up, snapshot refresh, topology/seam math, atomic hotplug). All tests are discovered and run.
+
+**Not proven / not done:** live Plasma wallpaper loading (no disposable Plasma runtime; `plasmashell --replace` is forbidden), real compositor topology delivery, multi-process World continuity beyond the shared bus, and any simulation behavior — the service's `star-1` remains fixture state. Visual polish is a separate ticket.
