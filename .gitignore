@@ -6,3 +6,5 @@ runtime/evidence/
 
 dbus/*.service
 __pycache__/
+
+runtime/measure-build/

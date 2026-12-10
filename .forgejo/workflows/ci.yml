@@ -46,7 +46,8 @@ jobs:
                    core-cycle-restart worldservice-lifecycle \
                    worldservice-lifecycle-live qmlbridge-screentopology \
                    render-starlayer render-nebulalayer render-centralmasslayer \
-                   render-backgroundlayer render-framemeter render-composition; do
+                   render-backgroundlayer render-framemeter render-composition \
+                   render-composedrenderer render-mainload; do
             if ! grep -qE "Test +#[0-9]+: ${t}\$" /tmp/tests.txt; then
               echo "MISSING TEST: $t"
               missing=1
