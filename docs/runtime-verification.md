@@ -1,7 +1,7 @@
 # Runtime verification — nested Plasma lane (#14, #19, #22)
 
 Status: harness repaired and executed on this host (Plasma 6.8.4 / KWin 6.8.4 /
-Qt 6.12.1). All **51 checks pass** on two virtual outputs, including per-view
+Qt 6.12.1). All **55 checks pass** on two virtual outputs, including per-view
 World slicing with deterministic probe objects, disjoint World-space content in
 the real render, authoritative topology ingestion, the ordinary bus-activation
 path, and persisted-speed application at shell startup. The live desktop session
@@ -9,10 +9,13 @@ was never touched: no `plasmashell --replace`, no signals to the user's plasma o
 kwin processes, no writes to the real `~/.config`, `~/.local/share` or
 `/run/user/<uid>`.
 
-Latest recorded run: **2026-12-10, commit `4782ca0`**, `--outputs 2`, exit 0,
-51 passed / 0 failed, bounded teardown 50 s. (This document previously said 37
-checks in one place and 51 in another; 51 is the current harness inventory, and
-the 51-line block below is the real output of the recorded run.)
+Latest recorded run: **2026-12-10, commit `c50b05b`** (wave 9), `--outputs 2`,
+exit 0, 55 passed / 0 failed / 0 skipped, bounded teardown 71 s, evidence
+`runtime/evidence/20261210T210410Z`. The same head runs **39/39** host CTest
+(38 before wave 9 plus `core-dust-pacing`) and 37 names in the runner guard.
+(This document previously said 37 checks in one place and 51 in another; 55 is
+the current harness inventory, and the 55-line block below is the real output of
+a recorded run.)
 
 ## How it runs
 
@@ -363,6 +366,17 @@ TERM then KILL, bus-activated services are killed by pid, and the run records
 (`d79ef4e`) exited 0 with 55 checks, 0 failed and a 58 s bounded teardown (an
 earlier revision said 87 s / 37 checks, from a smaller harness; the proof lane's
 standalone run on `6928a21` also recorded 55/55).
+
+The wave-9 merged-head run (`c50b05b`, evidence `20261210T210410Z`, 2026-12-10)
+reproduced `RESULT: PASS 55/55`, 0 skipped, with a 71 s bounded teardown. The
+real-seam body moved from tick 16252 to **16253** because the harness's
+2×1280×800 virtual outputs sit below the pacing reference area (2×1920×1080), so
+the formation interval scales by ~2.02 there (#28); per-topology determinism is
+intact and the seam assertions (same body, x=1280, same y ±2 px) still pass. The
+3600-tick benchmark's deterministic fields were unchanged on this head (81
+objects, 850 publishes, 28.33 Δ/s, 78.00 objects/Δ, 145,753 B/s); CPU-per-step is
+host-load-sensitive — 42.8 µs at `ce9b1d7`, 43.9 µs on the lane, 58.2 µs on this
+run — and is not a like-for-like comparison across machines.
 
 ## Residual limits
 

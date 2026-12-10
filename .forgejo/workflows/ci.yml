@@ -90,6 +90,7 @@ jobs:
                    worldservice-benchmark-3600 worldservice-seam \
                    core-walking-skeleton core-world-sizing core-galaxy-swarm \
                    core-galaxy-anchors core-dust-cycle core-dust-endgame \
+                   core-dust-pacing \
                    core-supernovae \
                    core-black-holes core-black-hole-growth core-galaxy-collisions \
                    core-speed-control worldservice-speed core-cycle-phases \
