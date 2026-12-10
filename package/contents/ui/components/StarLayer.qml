@@ -74,6 +74,13 @@ Item {
         return s
     }
 
+    function clipExtent(o) {
+        // Bounds overlap, not centre-in-view: an object straddling the seam of
+        // two half-open views must draw on both sides, each clipped by its own
+        // Canvas. Extent covers the glow (<= 5.4x radius at the richest level).
+        return Math.max((o.radius !== undefined ? o.radius : 0.8) * 6, 2)
+    }
+
     function recompute() {
         var n = 0
         var w = width, h = height
@@ -82,7 +89,8 @@ Item {
             if (!isStarLike(o.kind))
                 continue
             var lx = o.x - viewX, ly = o.y - viewY
-            if (lx < 0 || ly < 0 || lx >= w || ly >= h)
+            var m = clipExtent(o)
+            if (lx + m <= 0 || ly + m <= 0 || lx - m >= w || ly - m >= h)
                 continue
             ++n
         }
@@ -125,7 +133,8 @@ Item {
                 if (!layer.isStarLike(o.kind))
                     continue
                 var lx = o.x - layer.viewX, ly = o.y - layer.viewY
-                if (lx < 0 || ly < 0 || lx >= w || ly >= h)
+                var m = layer.clipExtent(o)
+                if (lx + m <= 0 || ly + m <= 0 || lx - m >= w || ly - m >= h)
                     continue
 
                 var r = o.radius !== undefined ? o.radius : 0.8

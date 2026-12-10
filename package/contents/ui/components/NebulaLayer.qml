@@ -44,6 +44,13 @@ Item {
                 : { r: 0.55, g: 0.45, b: 0.85 }
     }
 
+    function clipExtent(o) {
+        // Bounds overlap, not centre-in-view: a cloud straddling the seam of
+        // two half-open views must draw on both sides, each Canvas clipping.
+        var r = (o.radius !== undefined ? o.radius : 20) * spread
+        return r < 4 ? 4 : r
+    }
+
     function recompute() {
         var n = 0, w = width, h = height
         for (var i = 0; i < objects.length; ++i) {
@@ -51,7 +58,8 @@ Item {
             if (!isCloud(o.kind))
                 continue
             var lx = o.x - viewX, ly = o.y - viewY
-            if (lx < 0 || ly < 0 || lx >= w || ly >= h)
+            var m = clipExtent(o)
+            if (lx + m <= 0 || ly + m <= 0 || lx - m >= w || ly - m >= h)
                 continue
             ++n
         }
@@ -89,7 +97,8 @@ Item {
                 if (!layer.isCloud(o.kind))
                     continue
                 var lx = o.x - layer.viewX, ly = o.y - layer.viewY
-                if (lx < 0 || ly < 0 || lx >= w || ly >= h)
+                var m = layer.clipExtent(o)
+                if (lx + m <= 0 || ly + m <= 0 || lx - m >= w || ly - m >= h)
                     continue
 
                 var radius = (o.radius !== undefined ? o.radius : 20) * layer.spread

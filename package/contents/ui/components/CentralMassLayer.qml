@@ -46,6 +46,13 @@ Item {
         return fallback
     }
 
+    function clipExtent(o) {
+        // Bounds overlap, not centre-in-view: a mass straddling the seam of
+        // two half-open views must draw on both sides, each Canvas clipping.
+        var r = (o.radius !== undefined ? o.radius : 1) * 2
+        return r < 2 ? 2 : r
+    }
+
     function recompute() {
         var n = 0, central = 0, holes = 0, w = width, h = height
         for (var i = 0; i < objects.length; ++i) {
@@ -53,7 +60,8 @@ Item {
             if (!isCentral(o.kind) && !isHole(o.kind))
                 continue
             var lx = o.x - viewX, ly = o.y - viewY
-            if (lx < 0 || ly < 0 || lx >= w || ly >= h)
+            var m = clipExtent(o)
+            if (lx + m <= 0 || ly + m <= 0 || lx - m >= w || ly - m >= h)
                 continue
             ++n
             if (isHole(o.kind)) ++holes; else ++central

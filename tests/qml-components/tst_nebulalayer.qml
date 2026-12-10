@@ -29,7 +29,10 @@ TestCase {
 
     function test_03_clips_outside_view() {
         layer.objects = Fx.clouds()
-        compare(layer.drawnCount, 2) // two of four are outside
+        // Bounds overlap: the cloud at x=-20 with radius 40 still reaches 20 px
+        // into the view (its centre is outside, its edge is not); the cloud at
+        // y=300 is fully below the 240 px view. Three of four draw.
+        compare(layer.drawnCount, 3)
     }
 
     function test_04_quality_technique() {
@@ -40,6 +43,6 @@ TestCase {
         verify(layer.usesGradients)
         layer.qualityLevel = 2
         verify(!layer.usesGradients)
-        compare(layer.drawnCount, 2) // still both clouds, cheaper paint
+        compare(layer.drawnCount, 3) // same three clouds, cheaper paint
     }
 }
