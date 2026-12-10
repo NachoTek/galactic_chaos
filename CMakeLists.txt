@@ -42,8 +42,6 @@ add_test(NAME worldservice-qml-bridge COMMAND dbus-run-session -- ${CMAKE_COMMAN
     "QML2_IMPORT_PATH=${CMAKE_BINARY_DIR}/qml"
     bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/run-qml-bridge.sh)
 
-find_package(KF6Package REQUIRED)
-
 install(DIRECTORY package/ DESTINATION ${KDE_INSTALL_DATADIR}/plasma/wallpapers/org.nachotek.galactic-chaos)
 
 # --- Headless simulation core (tickets #2-#4) ------------------------------

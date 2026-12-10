@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential cmake extra-cmake-modules \
+            qt6-base-dev qt6-declarative-dev qt6-tools-dev qt6-declarative-dev-tools \
+            qml6-module-qtquick qml6-module-qtqml \
+            qml6-module-qtqml-workerscript qml6-module-qtquick-window \
+            dbus dbus-x11
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
+
+      - name: Build
+        run: cmake --build build -j"$(nproc)"
+
+      - name: Verify test inventory
+        run: |
+          ctest --test-dir build -N > /tmp/tests.txt
+          missing=0
+          for t in world-coordinate worldservice-clients-cpp qmlbridge-topology \
+                   worldservice-qml-bridge worldservice-benchmark worldservice-seam \
+                   core-walking-skeleton core-world-sizing core-galaxy-swarm \
+                   core-galaxy-anchors core-dust-cycle core-supernovae; do
+            if ! grep -qE "Test +#[0-9]+: ${t}\$" /tmp/tests.txt; then
+              echo "MISSING TEST: $t"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
