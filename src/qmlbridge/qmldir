@@ -1,0 +1,3 @@
+module org.nachotek.galacticchaos
+plugin galacticchaosplugin
+classname GalacticChaosPlugin
