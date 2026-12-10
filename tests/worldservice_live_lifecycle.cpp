@@ -398,16 +398,24 @@ int runBigBang()
     galactic::WorldConfig config;
     config.cycle.cycleDurationSeconds = 30.0;
     config.cycle.collapseDurationSeconds = 2.0;
+    // The endgame is dust-triggered (#26), so compress the dust economy too:
+    // a tiny reservoir drained by a fast formation cadence restarts the
+    // universe within tens of simulated seconds (well under one wall second at
+    // --speed 60), letting the client hold a pre-restart snapshot.
+    config.dust.dustPerLogicalPixelSquared = 6.0e-5;
+    config.dust.starFormationMeanIntervalSeconds = 10.0;
     ReferenceWorld reference(config, 7);
 
     QByteArray log;
-    // A short but not instantaneous cycle: the client connects and holds a
+    // A short but not instantaneous universe: the client connects and holds a
     // pre-restart snapshot, then the universe restarts underneath it.
     QProcess *service = startService({QStringLiteral("--speed"), QStringLiteral("60"),
                                       QStringLiteral("--publish-hz"), QStringLiteral("60"),
                                       QStringLiteral("--seed"), QStringLiteral("7"),
                                       QStringLiteral("--world-config"),
-                                      QStringLiteral("cycle-seconds=30,collapse-seconds=2")},
+                                      QStringLiteral("cycle-seconds=30,collapse-seconds=2,"
+                                                     "dust-per-pixel=0.00006,"
+                                                     "star-formation-interval=10")},
                                      &log);
 
     WorldServiceClient client;

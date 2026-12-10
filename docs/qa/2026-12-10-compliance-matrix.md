@@ -48,13 +48,13 @@ touched.
 | US-02 | One continuous space across all monitors; objects drift between displays | partially met | Broker one World; per-view half-open clips; 0.0 % World overlap; synthetic seam body on both sides | Real simulation bodies never observed crossing the seam; single-process/session only |
 | US-03 | World scales with total screen area at constant density | met | `core-world-sizing`; `#23` fix (covered area); gap-equivalence test `test_world_sizing.cpp:158-180` | — |
 | US-04 | Opens with a dusty mist across the screen | partially met | `BackgroundLayer` dust band + initial nebulae (`world.cpp:444-503`) | No full-screen mist/dust rendering; the "mist" is a static gradient plus faint clouds |
-| US-05 | Stars **and galaxies** form from dust over time | partially met | Stars: `core-dust-cycle`, `StarFormed`; galaxies: only generated in `World::generate` (`world.cpp:397`) | No new galaxy is created after generation; the glossary "Nebula … can lead to new galaxies" is not implemented |
+| US-05 | Stars **and galaxies** form from dust over time | met | Stars: `core-dust-cycle`, `StarFormed`; galaxies: `core-dust-endgame` galaxy-condensation case, `GalaxyFormed` (#27) | Condensation galaxies are seeded only from large nebulae; mechanism is emergent, not authored |
 | US-06 | Star formation rare and dust-gated | met | `core-dust-cycle` (zero dust ⇒ zero formation forever); `world.cpp:510-567` | — |
 | US-07 | Stars carry mass and age | met | `core-supernovae`; `src/core/galaxy.h` | — |
 | US-08 | Only the most massive stars go supernova | met | `core-supernovae` | — |
 | US-09 | Supernovae triggered by age and size | met | `core-supernovae`; `world.cpp` stellar evolution | — |
 | US-10 | Supernova produces a visual dust cloud, never refills the budget | met | `worldservice-lifecycle` (remnant at star position); clouds published; `world.cpp:600` "never add dust back" | Visual cloud subtlety is #15 |
-| US-11 | Nebulae are finite dust reservoirs that deplete and fade | partially met | `core-dust-cycle` monotone non-increasing dust; `NebulaDepleted` | Default dust floors at 6.0 % and never empties (open #26) |
+| US-11 | Nebulae are finite dust reservoirs that deplete and fade | met | `core-dust-cycle` drains to exactly zero (partial final star, galaxy sink); `DustDepleted`; five-seed probe dust 0.000 at end | Visual fade depth is #15 |
 | US-12 | Galaxies are star swarms with central masses | met | `core-galaxy-swarm` | — |
 | US-13 | Central masses vary in type | met | `src/core/galaxy_catalog.cpp`; `core-black-holes` | — |
 | US-14 | Real galaxy shapes, types and centres where possible | partially met | `galaxy_catalog.cpp` archetypes; morphology drives star distribution/colour (`world.cpp:131-160,416-418`) | No real shapes/textures; sky positions/orientations deliberately not preserved (issue body) |
@@ -66,8 +66,8 @@ touched.
 | US-20 | Black holes consume, grow, shrink, drift | met | `core-black-hole-growth` | — |
 | US-21 | Black holes collide with and consume galaxies | met | `core-black-hole-growth`; `GalaxyMerged` events in #25 evidence | — |
 | US-22 | Growth scaled and capped | met | `core-black-hole-growth` | — |
-| US-23 | Default cycle about one hour | met | #25 five-seed run: 3600 s + 45 s collapse = 3645 s | Horizon-driven, not condition-driven (see US-24) |
-| US-24 | Cycle ends when dust is depleted **and** black holes dominate, last structure collapses | not met | `cycle.cpp:161-170`; #25 evidence (dust .060 at 3600 s); open #26 | Default dust floors at 6 %, so `endgameDustFraction=0.01` is dead code; endgame fires on the 3600 s horizon regardless |
+| US-23 | Default cycle about one hour | met | `core-dust-endgame` five seeds: 2636–4313 s dust end + 45 s collapse; variable by design (#26) | Ends earlier/later than 3600 s depending on seed; 3600 s is a calibration target |
+| US-24 | Cycle ends when dust is depleted **and** black holes dominate, last structure collapses | met | `core-dust-endgame` (all five seeds end on the dust threshold, not the safety horizon); `core-cycle-phases` (clock above threshold does not collapse) | Dominance is reported as a desired consequence, not a gate (#26 ruling) |
 | US-25 | Big bang restarts with a fresh dust-filled universe | met | `core-cycle-restart`; `worldservice-lifecycle-live` bigbang scenario | — |
 | US-26 | Fresh universe at each Plasma login | met | No persistence; `World::generate` per service lifetime (`spec L181`); `core-cycle-restart` fresh-World case | Actual logout/login not exercised; a still-running service survives a plasmashell restart (same login) |
 | US-27 | Debug speed control at runtime | met | `core-speed-control`; `worldservice-speed`; `configGeneral.qml`; nested settings probe | — |
@@ -95,7 +95,7 @@ touched.
 | A-22.4 | Packaging/install/uninstall guidance | not met | Root `README.md` is 17 bytes; no package README/docs | #17/#22 closed without install/uninstall docs |
 | A-22.5 | Bounded CPU/GPU use | partially met | CPU: benchmark + speed invariant; 2-output 45 µs/step | No GPU bound or live CPU measurement; no pause path |
 | A-25 | Default-cycle pacing measured against the one-hour spec | met | #25 comment: five seeds, 3645 s, full phase timeline | Notes the dust floor but does not fix it |
-| A-26 | Endgame dust condition reachable at default tuning | not met | Open issue #26; `cycle.cpp:124`; #25 dust 6.0 % | Requirement unresolved; blocks story 24 and ADR 0004's narrative |
+| A-26 | Endgame dust condition reachable at default tuning | met | `core-dust-endgame`: five seeds, all reach 1 % and fire EndgameReached on the condition; dust ends at 0.0000 | Resolved by draining the sub-cost residue and adding the galaxy sink; see ADR 0004 amendment |
 
 ## 1. Contradictions and stale claims
 

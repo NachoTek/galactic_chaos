@@ -20,13 +20,37 @@ struct DustConfig {
     double nebulaePerLogicalPixelSquared = 1.0 / 1200000.0;
     std::uint64_t minNebulae = 1;
     std::uint64_t maxNebulae = 32;
-    // Dust spent to form one star.
+    // Dust spent to form one star. When a nebula holds less than this, its
+    // remaining dust still forms one last (lighter) star, so no dust is
+    // stranded below the formation cost.
     double starFormationDustCost = 50.0;
-    // Mean wall-clock interval between star-formation attempts, in simulation
-    // seconds. Larger is rarer. <= 0 disables star formation.
-    double starFormationMeanIntervalSeconds = 30.0;
+    // Mean wall-clock interval between formation attempts, in simulation
+    // seconds. Larger is rarer. <= 0 disables star formation. This is the
+    // pacing knob for the ~1 h dust-extinction target (#26); it is calibrated
+    // on the built-in two-output default topology (~80 objects).
+    double starFormationMeanIntervalSeconds = 85.0;
     // Nebula visual radius as a fraction of the World's shorter side.
     double nebulaRadiusFactor = 0.12;
+
+    // --- Galaxy formation during the run (#27) ---------------------------
+    // A sufficiently massive nebula condenses into a new galaxy once its
+    // remaining dust falls to this share of its initial dust. It seeds once.
+    double galaxyFormationDustFraction = 0.55;
+    // Dust consumed by the condensation (central mass + starter swarm). This
+    // is a competing sink with star formation, so galaxies forming helps the
+    // finite budget deplete (#26).
+    double galaxyFormationDustCost = 40.0;
+    // Only nebulae that began with at least this much dust can seed a galaxy.
+    double galaxyFormationMinInitialDust = 200.0;
+    // Small central mass for a condensation-formed galaxy (below the
+    // generation-time minCentralMass, so it reads as a dwarf).
+    double galaxyFormationCentralMass = 520.0;
+    // Central-mass growth per unit of dust condensed.
+    double galaxyFormationCentralMassPerDust = 1.0;
+    // Swarm seeded around the new central mass.
+    std::uint64_t galaxyFormationStarterStars = 5;
+    // New galaxy radius as a fraction of the nominal galaxy radius.
+    double galaxyFormationRadiusFactor = 0.38;
 };
 
 struct Nebula {
@@ -36,6 +60,8 @@ struct Nebula {
     double dust = 0.0;        // remaining dust, always >= 0
     double initialDust = 0.0; // dust at World generation, > 0
     bool depletedReported = false;
+    // This nebula already condensed into a new galaxy (#27).
+    bool galaxySeeded = false;
 
     // 0..1 fade driven by how much dust is left.
     double brightness() const

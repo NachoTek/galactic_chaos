@@ -6,7 +6,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace galactic {
@@ -507,14 +509,17 @@ void World::placeNebulae()
 
 void World::tryFormStar(double /*dtSeconds*/)
 {
-    if (config_.dust.starFormationDustCost <= 0.0 || nebulae_.empty() || galaxies_.empty()) {
+    if (config_.dust.starFormationDustCost <= 0.0 || nebulae_.empty()) {
         return;
     }
 
+    // Any nebula that still holds dust is a candidate: a reservoir below one
+    // star's cost forms a final lighter star instead of stranding its dust.
+    // That is the root fix for the old ~6 % floor (#26).
     std::vector<std::size_t> candidates;
     candidates.reserve(nebulae_.size());
     for (std::size_t i = 0; i < nebulae_.size(); ++i) {
-        if (nebulae_[i].dust + 1e-9 >= config_.dust.starFormationDustCost) {
+        if (nebulae_[i].dust > 1e-9) {
             candidates.push_back(i);
         }
     }
@@ -522,7 +527,33 @@ void World::tryFormStar(double /*dtSeconds*/)
         return;
     }
 
-    Nebula &nebula = nebulae_[candidates[static_cast<std::size_t>(rng_.nextBounded(candidates.size()))]];
+    const std::size_t chosen = candidates[static_cast<std::size_t>(rng_.nextBounded(candidates.size()))];
+    Nebula &nebula = nebulae_[chosen];
+
+    // A massive nebula that has spent a good share of its dust condenses into
+    // a new dwarf galaxy (#27). This consumes dust, so it composes with the
+    // finite-budget endgame rather than competing with it. If every galaxy has
+    // been consumed, a dust-bearing nebula is forced to condense so the
+    // remaining budget can still be spent and depletion stays reachable.
+    const bool noGalaxies = galaxies_.empty();
+    const bool massiveEnough = nebula.initialDust >= config_.dust.galaxyFormationMinInitialDust || noGalaxies;
+    const bool readyToCondense = noGalaxies
+        || (!nebula.galaxySeeded
+            && nebula.dust <= config_.dust.galaxyFormationDustFraction * nebula.initialDust);
+    if (massiveEnough && readyToCondense && nebula.dust > 1e-9) {
+        if (noGalaxies) {
+            nebula.galaxySeeded = false; // re-condense a host for the dust
+        }
+        if (spawnGalaxyFromNebula(chosen)) {
+            return;
+        }
+    }
+
+    // No swarm to join and no condensation this attempt: the dust stays until
+    // another nebula condenses into a galaxy.
+    if (galaxies_.empty()) {
+        return;
+    }
 
     // Attach the new star to the nearest galaxy so it joins a swarm.
     std::size_t host = 0;
@@ -536,10 +567,20 @@ void World::tryFormStar(double /*dtSeconds*/)
     }
     Galaxy &galaxy = galaxies_[host];
 
+    // Spend what the nebula has, not more: the last star can cost less than a
+    // full unit and is correspondingly lighter.
+    const double cost = config_.dust.starFormationDustCost;
+    const double spend = std::min(cost, nebula.dust);
+    if (spend <= 1e-9) {
+        return;
+    }
+    const double massFraction = std::clamp(spend / cost, 0.25, 1.0);
+
     // Mostly low-mass stars, as in a real initial mass function.
     const double massU = rng_.nextDouble();
-    const double mass = config_.minStarMass
+    const double fullMass = config_.minStarMass
         + (config_.maxStarMass - config_.minStarMass) * massU * massU;
+    const double mass = std::max(config_.minStarMass * 0.5, fullMass * massFraction);
 
     const double angle = rng_.range(0.0, kTwoPi);
     const double offset = rng_.range(0.0, nebula.radius * 0.4);
@@ -557,7 +598,7 @@ void World::tryFormStar(double /*dtSeconds*/)
     star.velocity = radial.perpendicular() * (circular * rng_.range(0.85, 1.0))
         + radial * (circular * rng_.range(-0.05, 0.05));
 
-    nebula.dust = std::max(nebula.dust - config_.dust.starFormationDustCost, 0.0);
+    nebula.dust = std::max(nebula.dust - spend, 0.0);
     galaxy.stars.push_back(star);
     ++starsFormed_;
 
@@ -569,6 +610,101 @@ void World::tryFormStar(double /*dtSeconds*/)
         events_.push_back(Event{EventKind::NebulaDepleted, tick_, nebula.id, nebula.position.x, nebula.position.y, 0.0,
                                 nebula.radius});
     }
+}
+
+bool World::spawnGalaxyFromNebula(std::size_t nebulaIndex)
+{
+    if (nebulaIndex >= nebulae_.size()) {
+        return false;
+    }
+    Nebula &nebula = nebulae_[nebulaIndex];
+    if (nebula.galaxySeeded) {
+        return false;
+    }
+    const double spend = std::min(config_.dust.galaxyFormationDustCost, nebula.dust);
+    if (spend <= 1e-9) {
+        return false;
+    }
+
+    nebula.dust = std::max(nebula.dust - spend, 0.0);
+    nebula.galaxySeeded = true;
+    if (nebula.dust <= 1e-9 && !nebula.depletedReported) {
+        nebula.depletedReported = true;
+        events_.push_back(Event{EventKind::NebulaDepleted, tick_, nebula.id, nebula.position.x, nebula.position.y,
+                                0.0, nebula.radius});
+    }
+
+    Galaxy galaxy;
+    galaxy.id = nextObjectId_++;
+    galaxy.center = nebula.position;
+    const WorldBounds bounds = sizing_.bounds;
+    galaxy.center.x = std::clamp(galaxy.center.x, bounds.minX, bounds.maxX);
+    galaxy.center.y = std::clamp(galaxy.center.y, bounds.minY, bounds.maxY);
+    galaxy.radius = std::max(sizing_.galaxyRadius * config_.dust.galaxyFormationRadiusFactor, 1.0);
+    galaxy.morphology = GalaxyMorphology::Dwarf;
+    galaxy.color = GalaxyColor::BlueWhite;
+    galaxy.anchor = false;
+    galaxy.name = "Condensate-" + std::to_string(galaxiesFormedDuringRun_);
+
+    // Inherit the bulk motion of the nearest galaxy so the new body moves with
+    // its neighbourhood instead of standing still.
+    {
+        double best = std::numeric_limits<double>::infinity();
+        const Galaxy *host = nullptr;
+        for (const Galaxy &existing : galaxies_) {
+            const double d = (existing.center - galaxy.center).lengthSquared();
+            if (d < best) {
+                best = d;
+                host = &existing;
+            }
+        }
+        if (host != nullptr) {
+            galaxy.velocity = host->velocity;
+        }
+    }
+
+    galaxy.central.id = nextObjectId_++;
+    galaxy.central.type = CentralMassType::DenseCore;
+    galaxy.central.mass = std::max(
+        config_.dust.galaxyFormationCentralMass,
+        spend * config_.dust.galaxyFormationCentralMassPerDust);
+    galaxy.central.position = galaxy.center;
+
+    const double escape = std::sqrt(2.0 * kGravitationalConstant * galaxy.central.mass / galaxy.radius);
+    const std::uint64_t starterStars = config_.dust.galaxyFormationStarterStars;
+    galaxy.stars.reserve(static_cast<std::size_t>(starterStars));
+    for (std::uint64_t s = 0; s < starterStars; ++s) {
+        Star star;
+        star.id = nextObjectId_++;
+        const double radiusFraction = std::sqrt(rng_.nextDouble());
+        const double r = std::max(galaxy.radius * radiusFraction, 0.01 * galaxy.radius);
+        const Vec2 radial = unitFromAngle(rng_.range(0.0, kTwoPi));
+        star.position = galaxy.center + radial * r;
+
+        const double circular = std::sqrt(kGravitationalConstant * galaxy.central.mass / r);
+        star.velocity = radial.perpendicular() * (circular * rng_.range(0.85, 1.0))
+            + radial * (circular * rng_.range(-0.05, 0.05));
+        const double speed = star.velocity.length();
+        if (speed >= escape && speed > 0.0) {
+            star.velocity = star.velocity * (0.9 * escape / speed);
+        }
+
+        const double massU = rng_.nextDouble();
+        star.mass = config_.minStarMass
+            + (config_.maxStarMass - config_.minStarMass) * massU * massU;
+        star.age = 0.0;
+        star.lifeExpectancy = computeStarLifespan(star.mass, config_);
+        galaxy.stars.push_back(star);
+    }
+
+    const Vec2 center = galaxy.center;
+    const double mass = galaxy.central.mass;
+    const double radius = galaxy.radius;
+    galaxies_.push_back(std::move(galaxy));
+    ++galaxiesFormedDuringRun_;
+
+    events_.push_back(Event{EventKind::GalaxyFormed, tick_, galaxies_.back().id, center.x, center.y, mass, radius});
+    return true;
 }
 
 namespace {
@@ -754,16 +890,15 @@ void World::compactRemovedGalaxies(const std::vector<char> &removed)
     updateBlackHoleHosts();
 }
 
-BlackHole *World::spawnBlackHole(const Star &progenitor, const Galaxy &galaxy)
+BlackHole *World::spawnBlackHoleAtMass(double mass, const Vec2 &position, const Galaxy &galaxy)
 {
     if (!config_.enableBlackHoles || blackHoles_.size() >= config_.maxBlackHoles) {
         return nullptr;
     }
     BlackHole hole;
     hole.id = nextObjectId_++;
-    hole.mass = std::clamp(progenitor.mass * config_.blackHoleSeedMassFactor, config_.blackHoleMinMass,
-                           config_.blackHoleMaxMass);
-    hole.position = progenitor.position;
+    hole.mass = std::clamp(mass, config_.blackHoleMinMass, config_.blackHoleMaxMass);
+    hole.position = position;
     hole.velocity = galaxy.velocity
         + unitFromAngle(rng_.range(0.0, kTwoPi)) * config_.blackHoleInitialDriftSpeed;
     hole.hostGalaxyId = galaxy.id;
@@ -773,6 +908,11 @@ BlackHole *World::spawnBlackHole(const Star &progenitor, const Galaxy &galaxy)
     events_.push_back(Event{EventKind::BlackHoleFormed, tick_, hole.id, hole.position.x, hole.position.y,
                             hole.mass, blackHoleCaptureRadius(hole, config_)});
     return &blackHoles_.back();
+}
+
+BlackHole *World::spawnBlackHole(const Star &progenitor, const Galaxy &galaxy)
+{
+    return spawnBlackHoleAtMass(progenitor.mass * config_.blackHoleSeedMassFactor, progenitor.position, galaxy);
 }
 
 void World::feedBlackHole(BlackHole &blackHole, double mass, double gainCap)
@@ -1089,6 +1229,141 @@ void World::stepSwarms(double dtSeconds)
     }
 }
 
+void World::stepStarMergers(double dtSeconds)
+{
+    if (!config_.enableStarMergers || !config_.enableBlackHoles || cycle_.endgameReached()) {
+        return;
+    }
+    // Defer the whole route so the first hole never appears in the opening
+    // minutes (#27). This is per-universe cycle time, not lifetime time.
+    if (cycle_.elapsedInCycle() < config_.starMergerStartSeconds) {
+        return;
+    }
+    if (blackHoles_.size() >= config_.maxBlackHoles) {
+        return;
+    }
+
+    for (Galaxy &galaxy : galaxies_) {
+        if (galaxy.stars.size() < 2) {
+            continue;
+        }
+        const double reach = std::max(config_.starMergerRadiusFactor * galaxy.radius,
+                                      config_.starMergerRadiusMin);
+        if (!(reach > 0.0)) {
+            continue;
+        }
+        const double reachSquared = reach * reach;
+        const double inspiralReach = std::max(reach, config_.starMergerInspiralRadiusFactor * galaxy.radius);
+        const double inspiralReachSquared = inspiralReach * inspiralReach;
+
+        // Only massive, evolved stars can merge, so the candidate set is
+        // already small; bucket it spatially so the scan is neighbourhood
+        // bound, never a global O(n^2) pass.
+        std::vector<std::size_t> candidates;
+        candidates.reserve(galaxy.stars.size());
+        for (std::size_t i = 0; i < galaxy.stars.size(); ++i) {
+            const Star &star = galaxy.stars[i];
+            if (star.mass >= config_.starMergerMinMass
+                && star.age >= config_.starMergerMinAgeSeconds) {
+                candidates.push_back(i);
+            }
+        }
+        if (candidates.size() < 2) {
+            continue;
+        }
+
+        const auto cellKey = [](long long cx, long long cy) {
+            return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(static_cast<std::uint64_t>(cx))) << 32)
+                | static_cast<std::uint64_t>(static_cast<std::uint32_t>(static_cast<std::uint64_t>(cy)));
+        };
+        const auto cellOf = [inspiralReach](double value) {
+            return static_cast<long long>(std::floor(value / inspiralReach));
+        };
+
+        std::unordered_map<std::uint64_t, std::vector<std::size_t>> buckets;
+        for (std::size_t idx : candidates) {
+            const Star &star = galaxy.stars[idx];
+            buckets[cellKey(cellOf(star.position.x), cellOf(star.position.y))].push_back(idx);
+        }
+
+        std::vector<char> merged(galaxy.stars.size(), 0);
+        bool anyMerged = false;
+        const double settle = std::clamp(dtSeconds / std::max(config_.starMergerInspiralSeconds, 1e-6),
+                                         0.0, 0.5);
+
+        for (std::size_t idx : candidates) {
+            if (merged[idx]) {
+                continue;
+            }
+            const long long cx = cellOf(galaxy.stars[idx].position.x);
+            const long long cy = cellOf(galaxy.stars[idx].position.y);
+            bool mergedThis = false;
+            for (int dy = -1; dy <= 1 && !mergedThis; ++dy) {
+                for (int dx = -1; dx <= 1 && !mergedThis; ++dx) {
+                    const auto it = buckets.find(cellKey(cx + dx, cy + dy));
+                    if (it == buckets.end()) {
+                        continue;
+                    }
+                    for (std::size_t j : it->second) {
+                        if (j <= idx || merged[j]) {
+                            continue;
+                        }
+                        Star &a = galaxy.stars[idx];
+                        Star &b = galaxy.stars[j];
+                        if (b.mass < config_.starMergerMinMass) {
+                            continue;
+                        }
+                        const Vec2 delta = b.position - a.position;
+                        const double separationSquared = delta.lengthSquared();
+                        if (separationSquared > inspiralReachSquared) {
+                            continue;
+                        }
+                        const double combinedMass = a.mass + b.mass;
+                        if (combinedMass < config_.blackHoleStarMassThreshold) {
+                            continue;
+                        }
+
+                        if (separationSquared > reachSquared) {
+                            // Dynamical friction: the pair sinks together until
+                            // it crosses the capture reach. This is what makes
+                            // a mid-run first hole possible with a small,
+                            // physical capture radius.
+                            const Vec2 mid = a.position + delta * 0.5;
+                            a.position += (mid - a.position) * settle;
+                            b.position += (mid - b.position) * settle;
+                            continue;
+                        }
+
+                        merged[idx] = 1;
+                        merged[j] = 1;
+                        mergedThis = true;
+                        anyMerged = true;
+                        const Vec2 position = a.position + delta * 0.5;
+                        ++starMergers_;
+                        events_.push_back(Event{EventKind::StarMerged, tick_, a.id, position.x, position.y,
+                                                combinedMass, std::sqrt(separationSquared)});
+                        // The merged pair collapses straight into a hole: the
+                        // combined mass crossing the threshold is the birth.
+                        spawnBlackHoleAtMass(combinedMass * config_.blackHoleSeedMassFactor, position, galaxy);
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (anyMerged) {
+            std::vector<Star> survivors;
+            survivors.reserve(galaxy.stars.size());
+            for (std::size_t i = 0; i < galaxy.stars.size(); ++i) {
+                if (!merged[i]) {
+                    survivors.push_back(galaxy.stars[i]);
+                }
+            }
+            galaxy.stars.swap(survivors);
+        }
+    }
+}
+
 void World::step()
 {
     step(kFixedTimestepSeconds);
@@ -1116,6 +1391,9 @@ void World::step(double dtSeconds)
         }
     }
     stepSwarms(dtSeconds);
+    if (config_.enableStarMergers) {
+        stepStarMergers(dtSeconds);
+    }
     if (config_.enableBlackHoles) {
         stepBlackHoles(dtSeconds);
     }
@@ -1213,6 +1491,8 @@ std::uint64_t World::stateDigest() const
     hash = fnvMixU64(hash, starsConsumed_);
     hash = fnvMixU64(hash, galaxiesConsumed_);
     hash = fnvMixU64(hash, galaxyMerges_);
+    hash = fnvMixU64(hash, galaxiesFormedDuringRun_);
+    hash = fnvMixU64(hash, starMergers_);
     hash = fnvMixDouble(hash, initialDust_);
 
     for (const Galaxy &galaxy : galaxies_) {
@@ -1265,6 +1545,7 @@ std::uint64_t World::stateDigest() const
         hash = fnvMixDouble(hash, nebula.dust);
         hash = fnvMixDouble(hash, nebula.initialDust);
         hash = fnvMixU64(hash, nebula.depletedReported ? 1u : 0u);
+        hash = fnvMixU64(hash, nebula.galaxySeeded ? 1u : 0u);
     }
 
     for (const BlackHole &hole : blackHoles_) {

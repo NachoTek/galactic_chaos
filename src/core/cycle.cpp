@@ -153,15 +153,17 @@ bool Cycle::advance(double dtSeconds, World &world)
                  elapsedInCycle_);
         }
 
-        // Endgame: the black-hole epoch must have begun, dust must be gone and
-        // black holes must dominate. The cycle horizon is a hard ceiling so a
-        // one-hour cycle always terminates even if the scene has not converged.
-        const bool blackHoleEpoch =
-            elapsedInCycle_ >= config_.blackHoleStartFraction * config_.cycleDurationSeconds;
-        const bool condition = blackHoleEpoch && status.dustDepleted && status.blackHolesDominate;
-        const bool horizon = elapsedInCycle_ >= config_.cycleDurationSeconds;
+        // Endgame is condition-triggered by the finite dust budget (#26). The
+        // threshold is endgameDustFraction of the initial reservoir. Black-hole
+        // dominance is a desired consequence, not a gate: it is reported in the
+        // status but never required to end the cycle. The safety horizon is a
+        // fallback for a World that cannot deplete its dust (e.g. formation
+        // disabled); it is deliberately not the normal trigger.
+        const bool dustCondition = world.initialDust() > 0.0 && status.dustDepleted;
+        const bool safetyFallback = config_.endgameSafetyHorizonSeconds > 0.0
+            && elapsedInCycle_ >= config_.endgameSafetyHorizonSeconds;
 
-        if (condition || horizon) {
+        if (dustCondition || safetyFallback) {
             endgameReached_ = true;
             collapseStarted_ = true;
             collapseElapsed_ = 0.0;
