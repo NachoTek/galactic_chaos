@@ -190,6 +190,14 @@ target_link_libraries(worldservice-speed PRIVATE galactic-core Qt6::Core)
 target_compile_features(worldservice-speed PRIVATE cxx_std_17)
 add_test(NAME worldservice-speed COMMAND worldservice-speed)
 
+# Ticket #22: a system suspend/resume clock gap must not flood the World with
+# catch-up ticks or leap the one-hour cycle; the backlog clamp bounds it.
+add_executable(worldservice-resume tests/simhost_resume.cpp src/worldservice/simhost.cpp)
+target_include_directories(worldservice-resume PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/core)
+target_link_libraries(worldservice-resume PRIVATE galactic-core Qt6::Core)
+target_compile_features(worldservice-resume PRIVATE cxx_std_17)
+add_test(NAME worldservice-resume COMMAND worldservice-resume)
+
 # --- Tickets #12: cycle timing and endgame detection -----------------------
 add_executable(core-cycle-phases tests/core/test_cycle_phases.cpp)
 target_link_libraries(core-cycle-phases PRIVATE galactic-core)
