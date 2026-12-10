@@ -35,10 +35,16 @@
 #
 # Usage:
 #   runtime/nested-plasma-check.sh [--width N] [--height N] [--scale F]
-#                                  [--outputs N] [--no-build]
+#                                  [--outputs N] [--no-build] [--self-test]
 #
-# Exit status: 0 when every check passed, 1 otherwise. Evidence is written to
+# Exit status: 0 when every check passed, 1 otherwise (the verdict is also
+# written to $EV/summary.txt and printed last on stdout as
+# `RESULT: PASS|FAIL n/m`). Evidence is written to
 # runtime/evidence/<UTC timestamp>/ (git-ignored) and its path is printed.
+#
+# --self-test injects one passing and one failing check and exits before the
+# build/compositor, so the zero/non-zero contract itself is testable without a
+# Plasma session (runtime/self-test.sh).
 set -uo pipefail
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -69,6 +75,7 @@ HEIGHT=800
 SCALE=1
 OUTPUTS=1
 DO_BUILD=1
+SELF_TEST=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --width)    WIDTH="$2"; shift 2 ;;
@@ -76,7 +83,8 @@ while [ $# -gt 0 ]; do
         --scale)    SCALE="$2"; shift 2 ;;
         --outputs)  OUTPUTS="$2"; shift 2 ;;
         --no-build) DO_BUILD=0; shift ;;
-        -h|--help)  sed -n '2,35p' "$0"; exit 0 ;;
+        --self-test) SELF_TEST=1; shift ;;
+        -h|--help)  sed -n '2,47p' "$0"; exit 0 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
 done
@@ -90,21 +98,80 @@ mkdir -p "$EV"
 
 PASSED=()
 FAILED=()
+SKIPPED=()
+PHASE_TIMES=()
+CUR_PHASE=""
+PHASE_STARTED=0
+RESULT_SEEN=""
 note() { printf '%s\n' "$*"; }
 record() { # record PASS|FAIL <message>
     if [ "$1" = PASS ]; then PASSED+=("$2"); note "PASS  $2"
     else FAILED+=("$2"); note "FAIL  $2"; fi
 }
+record_skip() { # record_skip <message> — bounded window produced nothing to assert
+    SKIPPED+=("$1"); note "SKIP  $1"
+}
+
+# Phase timing: every `== phase ==` heading closes the previous phase. The
+# per-phase seconds land in summary.txt so a slow run is diagnosable without
+# re-reading logs.
+phase() { # phase <name>
+    local now=$SECONDS
+    if [ -n "$CUR_PHASE" ]; then
+        PHASE_TIMES+=("$CUR_PHASE: $((now - PHASE_STARTED))s")
+    fi
+    CUR_PHASE="$1"
+    PHASE_STARTED=$now
+    note ""
+    note "== $1 =="
+}
+
+# Durable verdict. Wave 5 shipped a green run whose summary was unrecoverable:
+# the result existed only on stdout, and a killed caller discarded it. Every
+# CHECK line, the counts, the per-phase seconds and the exit code are written
+# here, and the last line is the same `RESULT:` line printed to stdout.
+write_summary() { # write_summary <exit-code>
+    local code="$1"
+    local total=$(( ${#PASSED[@]} + ${#FAILED[@]} ))
+    local verdict=PASS
+    [ "$code" -ne 0 ] && verdict=FAIL
+    {
+        echo "Galactic Chaos nested Plasma check — summary"
+        echo "generated: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        echo "evidence: $EV"
+        echo "geometry: ${WIDTH}x${HEIGHT} scale=${SCALE} outputs=${OUTPUTS}"
+        echo ""
+        echo "phases:"
+        for entry in ${PHASE_TIMES[@]+"${PHASE_TIMES[@]}"}; do echo "  $entry"; done
+        if [ -n "$CUR_PHASE" ]; then
+            echo "  $CUR_PHASE: $((SECONDS - PHASE_STARTED))s (final)"
+        fi
+        echo ""
+        echo "checks:"
+        for line in ${PASSED[@]+"${PASSED[@]}"}; do echo "PASS  $line"; done
+        for line in ${FAILED[@]+"${FAILED[@]}"}; do echo "FAIL  $line"; done
+        for line in ${SKIPPED[@]+"${SKIPPED[@]}"}; do echo "SKIP  $line"; done
+        echo ""
+        echo "passed: ${#PASSED[@]}  failed: ${#FAILED[@]}  skipped: ${#SKIPPED[@]}"
+        echo "exit code: $code"
+        echo "RESULT: $verdict ${#PASSED[@]}/$total"
+    } > "$EV/summary.txt"
+    RESULT_SEEN=1
+    note ""
+    note "passed: ${#PASSED[@]}  failed: ${#FAILED[@]}  skipped: ${#SKIPPED[@]}"
+    note "evidence kept in: $EV"
+    note "summary written to: $EV/summary.txt"
+    note "RESULT: $verdict ${#PASSED[@]}/$total"
+}
 
 summary_and_exit() { # summary_and_exit <status>
+    local code="${1:-1}"
     teardown
-    note ""
-    note "== summary =="
-    for line in ${PASSED[@]+"${PASSED[@]}"}; do note "PASS  $line"; done
-    for line in ${FAILED[@]+"${FAILED[@]}"}; do note "FAIL  $line"; done
-    note "passed: ${#PASSED[@]}  failed: ${#FAILED[@]}"
-    note "evidence kept in: $EV"
-    exit "$1"
+    # The process status is the verdict, never the wrapper's status: any failed
+    # check makes this non-zero.
+    [ "${#FAILED[@]}" -ne 0 ] && code=1
+    write_summary "$code"
+    exit "$code"
 }
 
 # ---------------------------------------------------------------------------
@@ -134,6 +201,17 @@ note "== Galactic Chaos nested Plasma check =="
 note "evidence: $EV"
 note "private root: $NEST"
 note "build: $BUILD  stage: $STAGE"
+
+# --self-test: prove the verdict contract without a compositor. One synthetic
+# pass and one synthetic failure must produce a non-zero exit status and a
+# `RESULT: FAIL 1/2` line in both summary.txt and stdout. A caller that trusts
+# `$?` must see the failure, not a zero from a wrapper.
+if [ "$SELF_TEST" = 1 ]; then
+    phase "self-test (synthetic verdict)"
+    record PASS "self-test: synthetic passing check"
+    record FAIL "self-test: synthetic failing check (deliberate)"
+    summary_and_exit 1
+fi
 
 # ---------------------------------------------------------------------------
 # Process-group helpers. Every nested process is its own session/group leader,
@@ -229,7 +307,21 @@ teardown() {
     fi
     rm -rf "$NEST" 2>/dev/null
 }
-trap teardown EXIT INT TERM
+
+# Fallback: if the script dies without reaching summary_and_exit (set -u error,
+# a signal, an unexpected exit), the verdict is still written to disk with a
+# non-zero status. A green-looking run is never left without a summary.
+unexpected_exit() {
+    local code=$?
+    teardown
+    if [ -z "$RESULT_SEEN" ]; then
+        [ "$code" -eq 0 ] && code=1
+        note "FAIL  harness exited before its summary (status $code)"
+        FAILED+=("harness exited before its summary (status $code)")
+        write_summary "$code"
+    fi
+}
+trap unexpected_exit EXIT INT TERM
 
 
 remaining_private_processes() {
@@ -471,8 +563,7 @@ grab_containments() { # grab_containments <prefix>
 # ---------------------------------------------------------------------------
 # 3. PROBE PHASE — deterministic objects, per-view slicing proof.
 # ---------------------------------------------------------------------------
-note ""
-note "== probe phase: known objects across the seam =="
+phase "probe phase: known objects across the seam"
 
 if [ "$SCREEN_COUNT" -ge 2 ]; then
     PYVER=$(python3 -c 'import sys;print("python%d.%d" % sys.version_info[:2])')
@@ -552,8 +643,7 @@ fi
 #     it and gives it the real output union. The service's reported World
 #     extent must equal the nested compositor's outputs.
 # ---------------------------------------------------------------------------
-note ""
-note "== activation phase: bus-activated WorldService, no --topology, no env =="
+phase "activation phase: bus-activated WorldService, no --topology, no env"
 
 # Make sure no service owns the name going into the phase.
 if bus_has_owner org.nachotek.GalacticChaos.WorldService; then
@@ -646,8 +736,7 @@ sleep 0.5
 # ---------------------------------------------------------------------------
 # 4. REAL PHASE — package recognition, real service, topology, speed.
 # ---------------------------------------------------------------------------
-note ""
-note "== real phase: authoritative topology + speed =="
+phase "real phase: authoritative topology + speed"
 
 kpackagetool6 --type=Plasma/Wallpaper --list > "$EV/kpackagetool-list.log" 2>&1
 if grep -q 'org.nachotek.galactic-chaos' "$EV/kpackagetool-list.log"; then
@@ -749,6 +838,77 @@ if [ "$SCREEN_COUNT" -ge 2 ] && command -v python3 >/dev/null 2>&1; then
             record FAIL "real phase: containment images overlap in World space (${world_pct}%)"
         fi
     fi
+fi
+
+# ---------------------------------------------------------------------------
+# 4b. Seam crossing by a REAL simulation body — acceptance evidence.
+#     The probe phase used synthetic fixture objects: fast, but not the shipped
+#     World. Here the live, seeded World is fast-forwarded with the service's
+#     own SetSpeed control (the same method the debug settings page uses) until
+#     one of its bodies straddles the seam. Both containments are grabbed at
+#     that frozen tick and asserted by pixels: the same body, the same y, on
+#     both sides of one seam. When no body enters the band inside the bounded
+#     simulated window the check says so and skips; it never invents a pass.
+# ---------------------------------------------------------------------------
+svc_set_speed() { # svc_set_speed <multiplier>
+    gdbus call --session --dest org.nachotek.GalacticChaos.WorldService \
+        --object-path /org/nachotek/GalacticChaos/World \
+        --method org.nachotek.GalacticChaos.World1.SetSpeed "$1" >/dev/null 2>&1
+}
+
+if [ "$SCREEN_COUNT" -lt 2 ]; then
+    record_skip "real seam crossing needs two outputs (got $SCREEN_COUNT)"
+elif ! command -v python3 >/dev/null 2>&1; then
+    record_skip "real seam crossing needs python3"
+else
+    phase "real seam crossing: a simulated body spans both views"
+    seam_world=$(sed -n 2p "$EV/views.txt" | awk '{print $5}')
+    view_h=$(sed -n 2p "$EV/views.txt" | awk '{print $3}')
+    left_name=$(sed -n 1p "$EV/views.txt" | awk '{print $1}')
+    right_name=$(sed -n 2p "$EV/views.txt" | awk '{print $1}')
+    left_origin=$(sed -n 1p "$EV/views.txt" | awk '{print $5}')
+
+    timeout 180s python3 "$REPO/runtime/real-seam-crossing.py" \
+        --seam-x "$seam_world" --height "$view_h" --sim-budget 300 --fast 16 \
+        > "$EV/real-seam.txt" 2> "$EV/real-seam.log"
+    seam_status=$?
+    sed -n '1,12p' "$EV/real-seam.log" | while read -r line; do note "  $line"; done
+
+    if [ "$seam_status" -eq 0 ]; then
+        obj_id=$(sed -n 's/^ID //p' "$EV/real-seam.txt")
+        obj_kind=$(sed -n 's/^KIND //p' "$EV/real-seam.txt")
+        obj_tick=$(sed -n 's/^TICK //p' "$EV/real-seam.txt")
+        obj_sim=$(sed -n 's/^SIM_SECONDS //p' "$EV/real-seam.txt")
+        obj_x=$(sed -n 's/^WORLD_X //p' "$EV/real-seam.txt")
+        obj_y=$(sed -n 's/^WORLD_Y //p' "$EV/real-seam.txt")
+        obj_offset=$(sed -n 's/^OFFSET_X //p' "$EV/real-seam.txt")
+        obj_freeze=$(sed -n 's/^FREEZE_SPEED //p' "$EV/real-seam.txt")
+        record PASS "real seam crossing: simulation object '${obj_id}' (${obj_kind}) straddles seam x=${seam_world} at tick ${obj_tick} (t=${obj_sim}s, world ${obj_x},${obj_y}, offset ${obj_offset}px; held at ${obj_freeze}x)"
+
+        grab_containments real-seam
+        if [ -s "$EV/real-seam-$left_name.png" ] && [ -s "$EV/real-seam-$right_name.png" ]; then
+            if python3 "$REPO/runtime/check-real-seam.py" \
+                    "$EV/real-seam-$left_name.png" "$EV/real-seam-$right_name.png" \
+                    --seam-x "$seam_world" --world-x "$obj_x" --world-y "$obj_y" \
+                    --left-origin-x "$left_origin" --object-id "$obj_id" \
+                    > "$EV/real-seam-pixels.log" 2>&1; then
+                record PASS "real seam crossing: the same body is visible in both containments at the same y (pixels; see real-seam-pixels.log)"
+            else
+                record FAIL "real seam crossing: pixel assertion failed (see real-seam-pixels.log)"
+            fi
+            sed -n '1,24p' "$EV/real-seam-pixels.log" | while read -r line; do note "  $line"; done
+        else
+            record FAIL "real seam crossing: containment grabs for the frozen tick are missing"
+        fi
+    elif [ "$seam_status" -eq 2 ]; then
+        record_skip "$(sed -n 's/^SKIP //p' "$EV/real-seam.txt")"
+    else
+        record FAIL "real seam crossing: probe failed with status $seam_status (see real-seam.log)"
+    fi
+
+    # Restore the service to real time before the #22 speed checks.
+    svc_set_speed 1.0
+    sleep 0.5
 fi
 
 # ---------------------------------------------------------------------------

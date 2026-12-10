@@ -54,11 +54,23 @@ with another prefix). `KDE_INSTALL_QMLDIR=lib/qml` and
 `KDE_INSTALL_DATADIR=share` are installed **relative to the stage prefix**, so
 nothing can land in `/usr`.
 
-Exit status is 0 only when every check passed. Evidence lands in
-`runtime/evidence/<UTC timestamp>/` (git-ignored):
+Exit status is 0 only when every check passed — the process status *is* the
+verdict, not the status of whatever wrapper invoked the script. Every run also
+writes `$EV/summary.txt`: every `PASS`/`FAIL`/`SKIP` line, the counts, the
+per-phase seconds, the exit code and a final `RESULT: PASS|FAIL n/m` line. The
+same `RESULT:` line is printed last on stdout. If the script dies before its
+summary (signal, `set -u` error), the exit trap still writes a `FAIL` summary,
+so a green-looking run can never be left without a verdict on disk.
+
+`runtime/self-test.sh` (registered as the `runtime-harness-selftest` CTest)
+injects one deliberate failure via `--self-test` and asserts the non-zero exit
+plus the matching `RESULT: FAIL` line in `summary.txt`. It runs without Plasma.
+
+Evidence lands in `runtime/evidence/<UTC timestamp>/` (git-ignored):
 
 | file | contents |
 | --- | --- |
+| `summary.txt` | **the verdict**: every check line, counts, per-phase seconds, exit code, `RESULT:` |
 | `configure.log`, `build.log`, `install.log` | isolated build/install |
 | `kwin.log` | nested compositor |
 | `output-probe.log`, `outputs.txt`, `views.txt` | screens Qt saw, with logical size, DPR and origin |
@@ -73,6 +85,9 @@ Exit status is 0 only when every check passed. Evidence lands in
 | `dbus-monitor.log` | every `World1` method call (Snapshot, QueryDelta, SetSpeed) |
 | `kpackagetool-list.log` | `kpackagetool6 --type=Plasma/Wallpaper --list` in the isolated data dir |
 | `containment-<screen>.png` | real containment images, grabbed by Plasma itself |
+| `real-seam.txt`, `real-seam.log` | the real simulated body chosen for the seam crossing: id, kind, tick, world x/y, offset, held speed |
+| `real-seam-<screen>.png` | the two real containment images captured at that frozen tick |
+| `real-seam-pixels.log` | per-side pixel counts, peaks, centroids and the same-y assertion |
 | `settings-probe.log` | the settings-page test run |
 
 ## What each check means
@@ -106,6 +121,21 @@ Exit status is 0 only when every check passed. Evidence lands in
   intersects there. Correct views occupy disjoint World regions (0 % overlap);
   comparing at the same *local* pixel would be misleading because different
   objects can sit at the same local position in different views.
+- **real-body seam crossing (acceptance evidence)** — the probe-phase slicing
+  proof uses *fixture* objects. `real-seam-crossing.py` instead fast-forwards
+  the live, seeded World with the service's own `SetSpeed` (the same additive
+  method the debug settings page uses) until a real simulation body — a star,
+  central mass or black hole published by the one World — is closing on the
+  seam and within a few pixels of it. It drops the speed to a near-freeze, and
+  the harness grabs both containment images at that tick.
+  `check-real-seam.py` then asserts by pixels that the body's sliver is drawn
+  at the right edge of the left view and at the left edge of the right view, at
+  the same y, matching the World y the service reported. The seam is crossed by
+  *bounds overlap*: the star layer draws anything whose glow extent overlaps a
+  view, each Canvas clipping to its own half-open rectangle, so the two slivers
+  are two halves of one body. The search window is bounded in *simulated*
+  seconds; if no body enters the band the check records `SKIP` with the reason
+  and never invents a pass.
 - **startup speed (#22)** — the persisted `Speed` config is written through
   Plasma's scripting API (private config only), the nested shell is restarted,
   and the service's `speed` property must equal the persisted value without
@@ -131,6 +161,13 @@ Exit status is 0 only when every check passed. Evidence lands in
   slicing judgement).
 - `image-world-overlap.py` — World-space intersection of two containment
   images; the real-phase slicing judgement.
+- `real-seam-crossing.py` — fast-forwards the live seeded World with
+  `SetSpeed` until a real published body straddles the seam, freezes it, and
+  prints the chosen object's id/tick/world coordinates as key=value evidence.
+- `check-real-seam.py` — pixel assertion that the same real body appears in
+  both containment images at the same y.
+- `self-test.sh` — negative test for the durable-verdict contract: one injected
+  failure must produce a non-zero exit and `RESULT: FAIL` in `summary.txt`.
 - `measure-paced-frames.sh` — #16 frame-pacing lane: builds
   `galactic-chaos-frame-probe` from `frameprobe.cpp`, starts a private nested
   compositor per size, and measures `QQuickWindow::frameSwapped` intervals of

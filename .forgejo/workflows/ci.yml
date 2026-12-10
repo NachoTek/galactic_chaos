@@ -23,13 +23,61 @@ jobs:
             qt6-base-dev qt6-declarative-dev qt6-tools-dev qt6-declarative-dev-tools \
             qml6-module-qtquick qml6-module-qtqml \
             qml6-module-qtqml-workerscript qml6-module-qtquick-window \
-            dbus dbus-x11
+            dbus dbus-x11 libglib2.0-bin psmisc
 
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
 
       - name: Build
         run: cmake --build build -j"$(nproc)"
+
+      # Install scope is a mechanical property, not a documentary claim: with a
+      # throwaway prefix, cmake --install must write nothing outside it. The
+      # install manifest, the install log and the filesystem are all checked,
+      # so an absolute destination (e.g. KDE_INSTALL_QMLDIR resolving under
+      # /usr) fails the job instead of landing on the runner.
+      - name: Install-scope guard
+        run: |
+          set -euo pipefail
+          stage=$(mktemp -d /tmp/gc-install-XXXXXX)
+          marker=$(mktemp /tmp/gc-install-marker-XXXXXX)
+          sleep 1
+          cmake --install build --prefix "$stage" 2>&1 | tee /tmp/gc-install.log
+
+          echo "stage: $stage"
+          if [ ! -x "$stage/bin/galactic-chaos-worldservice" ]; then
+            echo "INSTALL GUARD: the service binary did not land under the prefix"
+            exit 1
+          fi
+
+          bad=""
+          if [ -f build/install_manifest.txt ]; then
+            bad=$(awk -v p="$stage/" 'index($0, p) != 1 { print }' build/install_manifest.txt)
+          else
+            echo "INSTALL GUARD: build/install_manifest.txt is missing"
+            exit 1
+          fi
+          if [ -n "$bad" ]; then
+            echo "INSTALL GUARD: manifest entries outside $stage:"
+            echo "$bad"
+            exit 1
+          fi
+
+          escaped=$(printf '%s\n' "$(cat /tmp/gc-install.log)" \
+                     | awk -v p="$stage/" '/-- Installing:/ && index($0, p) == 0 { print }')
+          if [ -n "$escaped" ]; then
+            echo "INSTALL GUARD: install log wrote outside $stage:"
+            echo "$escaped"
+            exit 1
+          fi
+
+          outside=$(find /usr /usr/local -xdev -newer "$marker" -type f 2>/dev/null || true)
+          if [ -n "$outside" ]; then
+            echo "INSTALL GUARD: files appeared outside the prefix during install:"
+            echo "$outside"
+            exit 1
+          fi
+          echo "INSTALL GUARD: every installed file is under $stage"
 
       - name: Verify test inventory
         run: |
@@ -38,7 +86,8 @@ jobs:
           missing=0
           for t in world-coordinate worldservice-clients-cpp qmlbridge-topology \
                    qmlbridge-screentopology \
-                   worldservice-qml-bridge worldservice-benchmark worldservice-seam \
+                   worldservice-qml-bridge worldservice-benchmark \
+                   worldservice-benchmark-3600 worldservice-seam \
                    core-walking-skeleton core-world-sizing core-galaxy-swarm \
                    core-galaxy-anchors core-dust-cycle core-supernovae \
                    core-black-holes core-black-hole-growth core-galaxy-collisions \
@@ -46,6 +95,7 @@ jobs:
                    core-cycle-restart worldservice-lifecycle \
                    worldservice-lifecycle-live \
                    worldservice-topology-defer worldservice-activation \
+                   worldservice-owner-rejection runtime-harness-selftest \
                    render-starlayer render-nebulalayer render-centralmasslayer \
                    render-backgroundlayer render-framemeter render-composition \
                    render-composedrenderer; do
