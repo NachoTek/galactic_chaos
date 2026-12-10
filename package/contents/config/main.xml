@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<kcfg xmlns="http://www.kde.org/standards/kcfg/1.0"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="http://www.kde.org/standards/kcfg/1.0
+      http://www.kde.org/standards/kcfg/1.0/kcfg.xsd">
+  <kcfgfile name=""/>
+
+  <group name="General">
+    <!-- Debug pace multiplier (#11/#22). It scales how many fixed 1/120 s
+         logical steps run per second of real time; the logical step sequence
+         (and therefore the World state at a given tick) is unchanged. -->
+    <entry name="Speed" type="Double">
+      <label>Simulation speed</label>
+      <tooltip>Paces the fixed 1/120 s simulation. The logical step sequence
+      is identical at every speed, so this only changes how fast the same
+      World plays back.</tooltip>
+      <default>1</default>
+      <min>0.25</min>
+      <max>60</max>
+    </entry>
+  </group>
+</kcfg>

@@ -6,6 +6,7 @@
 #include <QDBusError>
 #include <QDBusMessage>
 #include <QDBusReply>
+#include <QDBusVariant>
 #include <QMetaObject>
 
 namespace {
@@ -177,6 +178,82 @@ void WorldServiceClient::catchUp()
     }
 }
 
+void WorldServiceClient::setSpeedValue(double speed)
+{
+    if (qFuzzyCompare(m_speed, speed)) {
+        return;
+    }
+    m_speed = speed;
+    Q_EMIT speedChanged();
+}
+
+void WorldServiceClient::setSpeed(double speed)
+{
+    m_pendingSpeed = speed;
+    QDBusMessage message = QDBusMessage::createMethodCall(
+        QString::fromLatin1(kService), QString::fromLatin1(kPath),
+        QString::fromLatin1(kInterface), QStringLiteral("SetSpeed"));
+    message << speed;
+    if (!QDBusConnection::sessionBus().callWithCallback(message, this,
+                                                        SLOT(onSetSpeedReply(QDBusMessage)),
+                                                        SLOT(onSetSpeedError(QDBusError,QDBusMessage)))) {
+        setError(QStringLiteral("SetSpeed call could not be dispatched"));
+    }
+}
+
+void WorldServiceClient::refreshSpeed()
+{
+    QDBusMessage message = QDBusMessage::createMethodCall(
+        QString::fromLatin1(kService), QString::fromLatin1(kPath),
+        QStringLiteral("org.freedesktop.DBus.Properties"), QStringLiteral("Get"));
+    message << QString::fromLatin1(kInterface) << QStringLiteral("speed");
+    if (!QDBusConnection::sessionBus().callWithCallback(message, this,
+                                                        SLOT(onSpeedReply(QDBusMessage)),
+                                                        SLOT(onSpeedError(QDBusError,QDBusMessage)))) {
+        setError(QStringLiteral("speed read could not be dispatched"));
+    }
+}
+
+void WorldServiceClient::onSetSpeedReply(const QDBusMessage &message)
+{
+    if (message.type() != QDBusMessage::ReplyMessage || message.arguments().isEmpty()
+        || !message.arguments().first().toBool()) {
+        setError(QStringLiteral("SetSpeed was rejected by the service"));
+        return;
+    }
+    setError(QString());
+    setSpeedValue(m_pendingSpeed);
+}
+
+void WorldServiceClient::onSetSpeedError(const QDBusError &error, const QDBusMessage &message)
+{
+    Q_UNUSED(message)
+    setError(error.message().isEmpty() ? QStringLiteral("SetSpeed failed") : error.message());
+}
+
+void WorldServiceClient::onSpeedReply(const QDBusMessage &message)
+{
+    if (message.type() != QDBusMessage::ReplyMessage || message.arguments().isEmpty()) {
+        return;
+    }
+    // Properties.Get replies with a QDBusVariant wrapping the property value.
+    QVariant value = message.arguments().first();
+    if (value.canConvert<QDBusVariant>()) {
+        value = value.value<QDBusVariant>().variant();
+    }
+    bool ok = false;
+    const double speed = value.toDouble(&ok);
+    if (ok) {
+        setSpeedValue(speed);
+    }
+}
+
+void WorldServiceClient::onSpeedError(const QDBusError &error, const QDBusMessage &message)
+{
+    Q_UNUSED(message)
+    setError(error.message().isEmpty() ? QStringLiteral("speed read failed") : error.message());
+}
+
 void WorldServiceClient::onServiceOwnerChanged(const QString &service, const QString &oldOwner,
                                                const QString &newOwner)
 {
@@ -199,10 +276,12 @@ void WorldServiceClient::onServiceOwnerChanged(const QString &service, const QSt
     }
 
     // New authority epoch (first start or restart): reset the cursor and
-    // refetch a full Snapshot as required by the protocol.
+    // refetch a full Snapshot as required by the protocol. The pace multiplier
+    // is service state, so read the new epoch's value back too.
     setCursor(0);
     setStatus(Connecting);
     refresh();
+    refreshSpeed();
 }
 
 void WorldServiceClient::applySnapshot(const QVariantMap &snapshot)
