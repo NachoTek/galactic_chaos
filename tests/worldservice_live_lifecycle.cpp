@@ -68,7 +68,17 @@ QProcess *startService(const QStringList &args, QByteArray *log)
 {
     auto *process = new QProcess;
     process->setProcessChannelMode(QProcess::MergedChannels);
-    process->start(serviceBinary(), args);
+    // These lifecycle scenarios exercise simulation/epoch behaviour, not
+    // topology intake, so they opt in to the built-in fixture explicitly (the
+    // activated path would otherwise defer). The activation test covers the
+    // argument-less path.
+    QStringList effective = args;
+    if (!effective.contains(QStringLiteral("--topology"))
+        && !effective.contains(QStringLiteral("--topology-json"))
+        && !effective.contains(QStringLiteral("--default-topology"))) {
+        effective.prepend(QStringLiteral("--default-topology"));
+    }
+    process->start(serviceBinary(), effective);
     if (!process->waitForStarted(5000)) {
         std::fprintf(stderr, "service failed to start\n");
         std::exit(2);

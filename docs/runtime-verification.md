@@ -194,6 +194,37 @@ Plasma renders the containment at exactly that size
 does not report a scaled surface. Per-DPR rasterisation and mixed-DPR seams
 remain visual/manual checks on real HiDPI outputs. No HiDPI claim is made.
 
+## Activation path (v1.1) — no topology injection
+
+The ordinary login path starts the service through its `.service` file with no
+arguments, so it has no topology from argv/env. The harness now proves that path
+in its own phase: the private bus is started with
+`org.nachotek.GalacticChaos.WorldService.service` in the private
+`XDG_DATA_HOME` (`Exec` has no arguments), nothing starts the service by hand,
+and the wallpaper client's `SetTopology()` is what both activates it and gives
+it the real output union. Recorded (`--outputs 2`):
+
+```
+PASS  activation: private bus has the normal .service file (Exec has no arguments)
+PASS  activation: the wallpaper's client activated the service (pid 292394) with no topology injection
+PASS  activation: service reports a topology configured by the client
+PASS  activation: service views match the nested output count (2)
+  activation World bounds: 0 0 2560 800; nested-output union: 0 0 2560 800
+PASS  activation: World bounds equal the union of the nested outputs (0 0 2560 800)
+```
+
+The adapter-level test `worldservice-topology-defer` proves the service without
+a topology defers (no World, `topologyConfigured=false`) and then generates
+exactly from the client's 3-output union, rejecting a second call. The live
+`worldservice-activation` test proves bus activation from the `.service` file,
+the World matching the client's union, and after `SIGKILL` of the owner a new
+activated owner receives topology again and reports the re-applied 4x pace.
+
+Teardown is bounded: children are wrapped in `timeout -k 15`, process groups get
+TERM then KILL, bus-activated services are killed by pid, and the run records
+`teardown completed in <N>s (bounded)`; the 2026-12-10 run exited 0 in 87 s
+(51 checks, 0 failed).
+
 ## Residual limits
 
 - **Hotplug** (adding/removing an output at runtime) is not exercised:

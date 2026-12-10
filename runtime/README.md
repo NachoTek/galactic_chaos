@@ -69,6 +69,7 @@ Exit status is 0 only when every check passed. Evidence lands in
 | `slicing.log` | per-view coverage assertions and measured pixel counts |
 | `plasmashell-*.log`, `plasmashell-restart.log` | nested shell stderr with the wallpaper root's `TOPOLOGY ...` lines |
 | `worldservice.log` | real service banner (`topology=`, `seed=`, `speed=`) |
+| `activation-views.txt` | activated service's Snapshot views + World bounds (no topology injected) |
 | `dbus-monitor.log` | every `World1` method call (Snapshot, QueryDelta, SetSpeed) |
 | `kpackagetool-list.log` | `kpackagetool6 --type=Plasma/Wallpaper --list` in the isolated data dir |
 | `containment-<screen>.png` | real containment images, grabbed by Plasma itself |
@@ -84,6 +85,13 @@ Exit status is 0 only when every check passed. Evidence lands in
   `WorldServiceClient` issues `Snapshot()` on the private bus. That call can
   only happen if the package QML was instantiated *and* the
   `org.nachotek.galacticchaos` C++ module was imported and ran.
+- **activated path, no topology injection (activation phase)** — the private
+  bus is started with the normal `.service` file in its own `XDG_DATA_HOME`.
+  Nothing starts the service by hand: the wallpaper client's `SetTopology()`
+  both activates it and supplies the real output union. The service's
+  `topologyConfigured` must be true, its `views` must equal the probed outputs,
+  and its World bounds must equal the union of the two nested outputs. The
+  service is never given `--topology` or a topology environment.
 - **authoritative topology** — every root logs
   `TOPOLOGY root screen='<name>' view=<id> rect=... dpr=... matched`, and no
   root logs `TOPOLOGY MISMATCH` or `has no matching output`.

@@ -8,7 +8,7 @@ include(KDEInstallDirs6)
 include(KDECMakeSettings)
 set(CMAKE_AUTOMOC ON)
 find_package(Qt6 REQUIRED COMPONENTS Core DBus Qml Quick QuickTest)
-add_executable(galactic-chaos-worldservice src/worldservice/main.cpp)
+add_executable(galactic-chaos-worldservice src/worldservice/main.cpp src/worldservice/service.cpp)
 target_link_libraries(galactic-chaos-worldservice PRIVATE Qt6::Core Qt6::DBus)
 # Service-side simulation adapter (consumes the Qt-free core as-is), wired
 # below once the galactic-core target exists.
@@ -99,7 +99,7 @@ target_link_libraries(galactic-chaos-worldservice PRIVATE galactic-core)
 
 # Performance / payload sanity: step 1200 fixed ticks (10 simulated seconds),
 # publish at ~30 Hz and print objects, ticks/s, CPU time and payload estimate.
-add_test(NAME worldservice-benchmark COMMAND galactic-chaos-worldservice --benchmark 1200)
+add_test(NAME worldservice-benchmark COMMAND galactic-chaos-worldservice --default-topology --benchmark 1200)
 set_tests_properties(worldservice-benchmark PROPERTIES TIMEOUT 120)
 
 # Ticket #20: cross-display seam continuity over two adjacent outputs. Uses the
@@ -194,7 +194,31 @@ target_link_libraries(worldservice-lifecycle PRIVATE galactic-core Qt6::Core)
 target_compile_features(worldservice-lifecycle PRIVATE cxx_std_17)
 add_test(NAME worldservice-lifecycle COMMAND worldservice-lifecycle)
 
-# --- Ticket #24 / #19: live lifecycle over D-Bus ---------------------------
+# --- v1.1 topology activation ------------------------------------------------
+# Adapter level: a service with no configured topology defers and then generates
+# exactly from the first client's SetTopology() union (no session bus needed).
+add_executable(worldservice-topology-defer
+    tests/worldservice_topology_defer.cpp
+    src/worldservice/service.cpp
+    src/worldservice/simhost.cpp)
+target_include_directories(worldservice-topology-defer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/core)
+target_link_libraries(worldservice-topology-defer PRIVATE galactic-core Qt6::Core Qt6::DBus)
+target_compile_features(worldservice-topology-defer PRIVATE cxx_std_17)
+add_test(NAME worldservice-topology-defer COMMAND worldservice-topology-defer)
+
+# Live bus activation: no --topology, no topology env, service started by its
+# installed .service file. The client publishes topology, the World must match
+# it, and after the owner is killed a new owner must receive topology again and
+# get the persisted pace re-applied.
+add_executable(worldservice-activation tests/worldservice_activation.cpp)
+target_link_libraries(worldservice-activation PRIVATE galacticchaos-qmlbridge Qt6::Core Qt6::DBus)
+target_compile_features(worldservice-activation PRIVATE cxx_std_17)
+add_test(NAME worldservice-activation COMMAND ${CMAKE_COMMAND} -E env
+    WORLDSERVICE=$<TARGET_FILE:galactic-chaos-worldservice>
+    ACTIVATION_CLIENT=$<TARGET_FILE:worldservice-activation>
+    bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/run-worldservice-activation.sh)
+set_tests_properties(worldservice-activation PROPERTIES TIMEOUT 120)
+
 # Real service binary + real bridge client on a disposable session bus: removal
 # propagation (ghost), Big Bang replacement with cursor convergence, and
 # owner-loss/re-acquisition.

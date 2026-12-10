@@ -2,11 +2,13 @@
 
 #include <QDBusServiceWatcher>
 #include <QObject>
+#include <QPointer>
 #include <QVariantList>
 #include <QVariantMap>
 
 class QDBusError;
 class QDBusMessage;
+class TopologySource;
 
 // QML client for the frozen WorldService v1 protocol
 // (docs/spec.md, "Ticket 3 — Brokered WorldService Slice 1").
@@ -38,6 +40,14 @@ class WorldServiceClient : public QObject
     // on the frozen v1 interface; a client that never calls setSpeed() leaves
     // the service at whatever it was started with (1x by default).
     Q_PROPERTY(double speed READ speed NOTIFY speedChanged)
+    // Authoritative topology publisher (v1.1, additive). On Ready the client
+    // sends this source's complete output set to the service with
+    // SetTopology() exactly once per service epoch; after an owner replacement
+    // it re-sends it and re-applies the last pace set with setSpeed(). When no
+    // source is bound, an internal ScreenTopologySource (QGuiApplication
+    // screens of this process) is used, so the wallpaper needs no extra wiring.
+    Q_PROPERTY(QObject *topologySource READ topologySource WRITE setTopologySource NOTIFY topologySourceChanged)
+    Q_PROPERTY(bool topologyPublished READ topologyPublished NOTIFY topologyPublishedChanged)
 
 public:
     enum Status {
@@ -60,6 +70,9 @@ public:
     QString lastError() const { return m_lastError; }
     QString serviceName() const;
     double speed() const { return m_speed; }
+    QObject *topologySource() const { return m_topologySource.data(); }
+    void setTopologySource(QObject *source);
+    bool topologyPublished() const { return m_topologyPublished; }
 
     // Connects to the session bus, subscribes to Delta and watches the bus
     // name. Fetches a Snapshot if the service is already running.
@@ -86,6 +99,8 @@ Q_SIGNALS:
     void cursorChanged();
     void lastErrorChanged();
     void speedChanged();
+    void topologySourceChanged();
+    void topologyPublishedChanged();
 
 private Q_SLOTS:
     void onServiceOwnerChanged(const QString &service, const QString &oldOwner, const QString &newOwner);
@@ -98,6 +113,10 @@ private Q_SLOTS:
     void onSetSpeedError(const QDBusError &error, const QDBusMessage &message);
     void onSpeedReply(const QDBusMessage &message);
     void onSpeedError(const QDBusError &error, const QDBusMessage &message);
+    void onTopologyReply(const QDBusMessage &message);
+    void onTopologyError(const QDBusError &error, const QDBusMessage &message);
+    void onRestoreSpeedReply(const QDBusMessage &message);
+    void onRestoreSpeedError(const QDBusError &error, const QDBusMessage &message);
 
 private:
     void setStatus(Status status);
@@ -107,6 +126,14 @@ private:
     void applyDelta(qulonglong tick, qulonglong elapsedUsec, const QVariantList &changes);
     void setCursor(qulonglong cursor);
     void clearObjects();
+    // New service epoch (first start or owner replacement): publish topology,
+    // restore the last explicitly-set pace, then fetch a Snapshot.
+    void beginEpoch();
+    QVariantList gatherTopology();
+    void ensureInternalTopology();
+    void afterTopology(bool accepted);
+    void restoreSpeedThenRefresh();
+    void setTopologyPublished(bool published);
 
     Status m_status = Disconnected;
     qulonglong m_tick = 0;
@@ -119,4 +146,11 @@ private:
     bool m_started = false;
     double m_speed = 1.0;
     double m_pendingSpeed = 1.0;
+    // Pace last applied/requested by this client; re-applied to a new owner
+    // (service restart) so settings-driven speed does not silently reset to 1x.
+    double m_desiredSpeed = 1.0;
+    bool m_speedExplicit = false;
+    QPointer<QObject> m_topologySource;
+    QObject *m_internalTopology = nullptr;
+    bool m_topologyPublished = false;
 };

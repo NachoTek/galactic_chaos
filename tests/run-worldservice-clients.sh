@@ -5,7 +5,9 @@ set -euo pipefail
 WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/wsclients.XXXXXX")"
 trap 'kill "$svc" 2>/dev/null || true; wait "$svc" 2>/dev/null || true; rm -rf "$WORKDIR"' EXIT
 ulimit -c 0
-"$WORLDSERVICE" & svc=$!
+# The service now defers topology to the first client; these protocol proofs do
+# not publish topology, so they explicitly opt in to the built-in fixture.
+"$WORLDSERVICE" --default-topology & svc=$!
 # Wait for the service to own its bus name (fixed sleep races on slow runs).
 ready=0
 for i in $(seq 1 60); do
