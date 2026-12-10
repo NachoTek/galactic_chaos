@@ -7,6 +7,8 @@
 
 #include "core/events.h"
 #include "core/galaxy.h"
+#include "core/nebula.h"
+#include "core/rng.h"
 #include "core/topology.h"
 #include "core/world_sizing.h"
 
@@ -23,9 +25,13 @@ inline constexpr double kGravitationalConstant = 1.0;
 
 struct WorldConfig {
     DensityConfig density;
+    // Finite dust budget, nebulae and dust-gated star formation (#6).
+    DustConfig dust;
     // Stars with at least this mass become supernovae at the end of their life.
     double massiveStarMassThreshold = 8.0;
-    // Lifetime of a massive star, in simulation seconds.
+    // Lifetime of a star exactly at the mass threshold, in simulation seconds.
+    // More massive stars live proportionally shorter; lower-mass stars never
+    // go supernova.
     double massiveStarLifespan = 900.0;
     // Star mass range.
     double minStarMass = 0.2;
@@ -33,6 +39,14 @@ struct WorldConfig {
     // Central mass range (varied per galaxy).
     double minCentralMass = 1200.0;
     double maxCentralMass = 4800.0;
+    // Supernova blast: radius as a fraction of the host galaxy radius, and the
+    // peak outward impulse in logical pixels per second.
+    double supernovaBlastRadiusFactor = 0.55;
+    double supernovaImpulse = 120.0;
+    // How long the visual dust cloud lives, in simulation seconds.
+    double supernovaRemnantLifetime = 18.0;
+    // Place the curated real anchors before procedural fillers (#5).
+    bool includeAnchors = true;
 };
 
 class World {
@@ -51,11 +65,26 @@ public:
     double elapsedSeconds() const { return elapsed_; }
     const WorldSizing &sizing() const { return sizing_; }
     const Topology &topology() const { return topology_; }
+    const WorldConfig &config() const { return config_; }
 
     const std::vector<Galaxy> &galaxies() const { return galaxies_; }
     std::vector<Galaxy> &galaxies() { return galaxies_; }
     const std::vector<Event> &events() const { return events_; }
     void clearEvents() { events_.clear(); }
+
+    // --- Finite cosmic dust (#6) -----------------------------------------
+    const std::vector<Nebula> &nebulae() const { return nebulae_; }
+    // Total dust seeded at World generation from the World area.
+    double initialDust() const { return initialDust_; }
+    // Dust still held by nebulae. Never increases.
+    double dustRemaining() const;
+    // Dust spent on star formation so far.
+    double dustConsumed() const { return initialDust_ - dustRemaining(); }
+    std::uint64_t starsFormed() const { return starsFormed_; }
+
+    // --- Supernovae (#7) --------------------------------------------------
+    std::uint64_t supernovaCount() const { return supernovaCount_; }
+    std::size_t remnantCount() const;
 
     std::uint64_t starCount() const;
     std::size_t centralMassCount() const; // one per galaxy by construction
@@ -66,6 +95,9 @@ public:
     std::uint64_t stateDigest() const;
 
 private:
+    void placeNebulae();
+    void tryFormStar(double dtSeconds);
+
     std::uint64_t seed_ = 0;
     std::uint64_t tick_ = 0;
     double elapsed_ = 0.0;
@@ -73,8 +105,13 @@ private:
     WorldSizing sizing_;
     Topology topology_;
     std::vector<Galaxy> galaxies_;
+    std::vector<Nebula> nebulae_;
     std::vector<Event> events_;
     WorldConfig config_;
+    Rng rng_{0};
+    double initialDust_ = 0.0;
+    std::uint64_t starsFormed_ = 0;
+    std::uint64_t supernovaCount_ = 0;
 };
 
 } // namespace galactic

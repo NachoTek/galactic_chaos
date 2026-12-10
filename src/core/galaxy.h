@@ -23,6 +23,33 @@ enum class CentralMassType : std::uint8_t {
 
 const char *centralMassTypeName(CentralMassType type);
 
+// Observable shape character of a galaxy. Anchors carry the morphology of the
+// real object they represent; fillers are drawn from a plausible mix.
+enum class GalaxyMorphology : std::uint8_t {
+    Spiral = 0,
+    BarredSpiral = 1,
+    Elliptical = 2,
+    Irregular = 3,
+    Lenticular = 4,
+    Dwarf = 5,
+};
+
+const char *galaxyMorphologyName(GalaxyMorphology morphology);
+
+// Broad colour character, mostly driven by the stellar population: blue-white
+// for actively star-forming disks and irregulars, yellow/red for old
+// ellipticals and lenticulars.
+enum class GalaxyColor : std::uint8_t {
+    BlueWhite = 0,
+    White = 1,
+    YellowWhite = 2,
+    OrangeRed = 3,
+};
+
+const char *galaxyColorName(GalaxyColor color);
+// Linear-ish RGB 0..1 for the colour character.
+void galaxyColorRgb(GalaxyColor color, double &r, double &g, double &b);
+
 struct Star {
     std::uint64_t id = 0;
     double mass = 0.0;  // always > 0
@@ -30,6 +57,10 @@ struct Star {
     Vec2 position;
     Vec2 velocity;
     bool supernovaEmitted = false;
+    // Age at which a massive star ends its life. 0 means the star is not
+    // massive enough ever to go supernova. Derived from mass, so the trigger
+    // depends on both age and size.
+    double lifeExpectancy = 0.0;
 };
 
 struct CentralMass {
@@ -39,12 +70,41 @@ struct CentralMass {
     Vec2 position;
 };
 
+// A visual dust cloud left by a supernova. It fades out over its lifetime and
+// never adds anything back to the finite cosmic-dust budget.
+struct SupernovaRemnant {
+    std::uint64_t id = 0;
+    Vec2 position;
+    double radius = 0.0;   // current visual radius in logical pixels
+    double age = 0.0;      // seconds since the supernova
+    double lifetime = 0.0; // seconds until it fades away
+
+    bool alive() const { return age < lifetime; }
+    double brightness() const
+    {
+        if (lifetime <= 0.0) {
+            return 0.0;
+        }
+        const double t = age / lifetime;
+        return t >= 1.0 ? 0.0 : 1.0 - t;
+    }
+};
+
 struct Galaxy {
     std::uint64_t id = 0;
     Vec2 center;
     double radius = 0.0;   // nominal swarm radius in logical pixels
     CentralMass central;
     std::vector<Star> stars;
+    // Human-readable identity. Real anchors carry their famous name; procedural
+    // fillers carry a generated designation.
+    std::string name;
+    GalaxyMorphology morphology = GalaxyMorphology::Irregular;
+    GalaxyColor color = GalaxyColor::White;
+    // True when this galaxy was placed from the curated anchor catalog.
+    bool anchor = false;
+    // Supernova dust clouds currently fading inside this galaxy.
+    std::vector<SupernovaRemnant> remnants;
 };
 
 } // namespace galactic

@@ -1,16 +1,20 @@
 #include "core/world.h"
 
+#include "core/galaxy_catalog.h"
 #include "core/rng.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <string>
+#include <vector>
 
 namespace galactic {
 
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
+constexpr double kTwoPi = 2.0 * kPi;
 
 // FNV-1a 64-bit helpers for the deterministic digest.
 std::uint64_t fnvMix(std::uint64_t hash, const void *data, std::size_t len)
@@ -37,9 +41,188 @@ std::uint64_t fnvMixDouble(std::uint64_t hash, double value)
     return fnvMix(hash, &value, sizeof(value));
 }
 
+std::uint64_t fnvMixString(std::uint64_t hash, const std::string &value)
+{
+    hash = fnvMixU64(hash, value.size());
+    return fnvMix(hash, value.data(), value.size());
+}
+
 Vec2 unitFromAngle(double angle)
 {
     return {std::cos(angle), std::sin(angle)};
+}
+
+// --- Procedural filler distributions (#5) ---------------------------------
+
+GalaxyMorphology sampleFillerMorphology(Rng &rng)
+{
+    // Plausible mix for a volume-limited field sample: disk galaxies dominate,
+    // ellipticals/lenticulars are common, irregulars/dwarfs fill the rest.
+    const double u = rng.nextDouble();
+    if (u < 0.34) {
+        return GalaxyMorphology::Spiral;
+    }
+    if (u < 0.54) {
+        return GalaxyMorphology::BarredSpiral;
+    }
+    if (u < 0.70) {
+        return GalaxyMorphology::Elliptical;
+    }
+    if (u < 0.80) {
+        return GalaxyMorphology::Lenticular;
+    }
+    if (u < 0.92) {
+        return GalaxyMorphology::Irregular;
+    }
+    return GalaxyMorphology::Dwarf;
+}
+
+GalaxyColor fillerColorFor(GalaxyMorphology morphology, Rng &rng)
+{
+    const double u = rng.nextDouble();
+    switch (morphology) {
+    case GalaxyMorphology::Spiral:
+    case GalaxyMorphology::BarredSpiral:
+        return u < 0.55 ? GalaxyColor::BlueWhite : GalaxyColor::White;
+    case GalaxyMorphology::Irregular:
+    case GalaxyMorphology::Dwarf:
+        return u < 0.75 ? GalaxyColor::BlueWhite : GalaxyColor::White;
+    case GalaxyMorphology::Elliptical:
+    case GalaxyMorphology::Lenticular:
+        return u < 0.5 ? GalaxyColor::YellowWhite : GalaxyColor::OrangeRed;
+    }
+    return GalaxyColor::White;
+}
+
+double morphologySizeFactor(GalaxyMorphology morphology)
+{
+    switch (morphology) {
+    case GalaxyMorphology::Spiral:
+        return 1.0;
+    case GalaxyMorphology::BarredSpiral:
+        return 1.05;
+    case GalaxyMorphology::Elliptical:
+        return 1.15;
+    case GalaxyMorphology::Lenticular:
+        return 1.0;
+    case GalaxyMorphology::Irregular:
+        return 0.8;
+    case GalaxyMorphology::Dwarf:
+        return 0.55;
+    }
+    return 1.0;
+}
+
+CentralMassType sampleFillerCentralType(Rng &rng)
+{
+    const double u = rng.nextDouble();
+    if (u < 0.70) {
+        return CentralMassType::DenseCore;
+    }
+    if (u < 0.85) {
+        return CentralMassType::BlackHole;
+    }
+    return CentralMassType::NeutronRemnant;
+}
+
+// Radius fraction for a star inside a swarm. Different morphologies produce
+// recognisably different profiles: old ellipticals are centrally concentrated,
+// disks show a visible ring, irregulars fill their volume.
+double sampleRadiusFraction(GalaxyMorphology morphology, double u)
+{
+    switch (morphology) {
+    case GalaxyMorphology::Elliptical:
+        return std::pow(u, 0.85);
+    case GalaxyMorphology::Lenticular:
+        return std::pow(u, 0.7);
+    case GalaxyMorphology::Spiral:
+    case GalaxyMorphology::BarredSpiral:
+        return 0.18 + 0.82 * std::sqrt(u);
+    case GalaxyMorphology::Irregular:
+    case GalaxyMorphology::Dwarf:
+        return std::sqrt(u);
+    }
+    return std::sqrt(u);
+}
+
+// Bias the angle toward two logarithmic arms for disk morphologies.
+double sampleSwarmAngle(GalaxyMorphology morphology, double radiusFraction, double uAngle, double uJitter)
+{
+    if (morphology != GalaxyMorphology::Spiral && morphology != GalaxyMorphology::BarredSpiral) {
+        return uAngle * kTwoPi;
+    }
+    const double armCount = 2.0;
+    const double armWidth = kTwoPi / armCount;
+    const double twist = 3.4 * radiusFraction;
+    const double armPhase = std::fmod(uAngle * kTwoPi + twist, kTwoPi);
+    const double armBase = std::floor(armPhase / armWidth) * armWidth;
+    const double armCenter = armBase + armWidth * 0.5;
+    const double spread = armWidth * 0.55;
+    return armCenter + (uJitter - 0.5) * spread + twist * 0.15;
+}
+
+double computeStarLifespan(double mass, const WorldConfig &config)
+{
+    if (mass < config.massiveStarMassThreshold || mass <= 0.0) {
+        return 0.0;
+    }
+    // More massive stars burn out sooner. Tasked at the threshold lifespan.
+    const double life = config.massiveStarLifespan * (config.massiveStarMassThreshold / mass);
+    return std::max(life, 1e-3);
+}
+
+// Allocate an integer star budget across galaxies by weight, honouring a
+// minimum per galaxy and preserving the exact total.
+std::vector<std::uint64_t> allocateStars(const std::vector<double> &weights, std::uint64_t budget, std::uint64_t minPer)
+{
+    const std::size_t n = weights.size();
+    std::vector<std::uint64_t> counts(n, 0);
+    if (n == 0) {
+        return counts;
+    }
+
+    if (minPer * n >= budget) {
+        std::uint64_t left = budget;
+        for (std::size_t i = 0; i < n && left > 0; ++i) {
+            counts[i] = 1;
+            --left;
+        }
+        return counts;
+    }
+
+    for (std::size_t i = 0; i < n; ++i) {
+        counts[i] = minPer;
+    }
+    std::uint64_t remaining = budget - minPer * n;
+
+    double totalWeight = 0.0;
+    for (double w : weights) {
+        totalWeight += std::max(w, 1e-9);
+    }
+
+    std::vector<double> fractions(n, 0.0);
+    std::uint64_t assigned = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        const double exact = static_cast<double>(remaining) * (std::max(weights[i], 1e-9) / totalWeight);
+        const auto whole = static_cast<std::uint64_t>(std::floor(exact));
+        counts[i] += whole;
+        assigned += whole;
+        fractions[i] = exact - static_cast<double>(whole);
+    }
+
+    std::uint64_t leftover = remaining - assigned;
+    while (leftover > 0) {
+        std::size_t best = 0;
+        for (std::size_t i = 1; i < n; ++i) {
+            if (fractions[i] > fractions[best]) {
+                best = i;
+            }
+        }
+        ++counts[best];
+        fractions[best] = -1.0;
+        --leftover;
+    }
+    return counts;
 }
 
 } // namespace
@@ -57,6 +240,66 @@ const char *centralMassTypeName(CentralMassType type)
     return "unknown";
 }
 
+const char *galaxyMorphologyName(GalaxyMorphology morphology)
+{
+    switch (morphology) {
+    case GalaxyMorphology::Spiral:
+        return "spiral";
+    case GalaxyMorphology::BarredSpiral:
+        return "barred-spiral";
+    case GalaxyMorphology::Elliptical:
+        return "elliptical";
+    case GalaxyMorphology::Irregular:
+        return "irregular";
+    case GalaxyMorphology::Lenticular:
+        return "lenticular";
+    case GalaxyMorphology::Dwarf:
+        return "dwarf";
+    }
+    return "unknown";
+}
+
+const char *galaxyColorName(GalaxyColor color)
+{
+    switch (color) {
+    case GalaxyColor::BlueWhite:
+        return "blue-white";
+    case GalaxyColor::White:
+        return "white";
+    case GalaxyColor::YellowWhite:
+        return "yellow-white";
+    case GalaxyColor::OrangeRed:
+        return "orange-red";
+    }
+    return "unknown";
+}
+
+void galaxyColorRgb(GalaxyColor color, double &r, double &g, double &b)
+{
+    switch (color) {
+    case GalaxyColor::BlueWhite:
+        r = 0.72;
+        g = 0.82;
+        b = 1.0;
+        break;
+    case GalaxyColor::White:
+        r = 0.95;
+        g = 0.95;
+        b = 0.97;
+        break;
+    case GalaxyColor::YellowWhite:
+        r = 1.0;
+        g = 0.93;
+        b = 0.74;
+        break;
+    case GalaxyColor::OrangeRed:
+        r = 1.0;
+        g = 0.72;
+        b = 0.55;
+        break;
+    }
+}
+
 World World::generate(const Topology &topology, std::uint64_t seed, const WorldConfig &config)
 {
     World world;
@@ -64,35 +307,38 @@ World World::generate(const Topology &topology, std::uint64_t seed, const WorldC
     world.topology_ = topology;
     world.config_ = config;
     world.sizing_ = computeWorldSizing(topology, config.density);
+    world.rng_ = Rng(seed);
 
     if (!topology.isValid() || world.sizing_.expectedStars == 0) {
         return world;
     }
 
-    Rng rng(seed);
+    Rng &rng = world.rng_;
     const WorldBounds bounds = world.sizing_.bounds;
     const std::uint64_t galaxyCount = world.sizing_.expectedGalaxies;
     const std::uint64_t starBudget = world.sizing_.expectedStars;
-    const double galaxyRadius = std::max(world.sizing_.galaxyRadius, 1.0);
+    const double nominalRadius = std::max(world.sizing_.galaxyRadius, 1.0);
 
     // Place galaxy centers on a seeded jittered grid over the World bounds,
-    // inset by one galaxy radius so swarms stay inside the World.
+    // inset by one nominal galaxy radius so swarms stay inside the World.
     const auto cols = static_cast<std::uint64_t>(std::ceil(std::sqrt(static_cast<double>(galaxyCount))));
     const std::uint64_t rows = (galaxyCount + cols - 1) / cols;
-    const double insetX = std::min(galaxyRadius, bounds.width() * 0.25);
-    const double insetY = std::min(galaxyRadius, bounds.height() * 0.25);
+    const double insetX = std::min(nominalRadius, bounds.width() * 0.25);
+    const double insetY = std::min(nominalRadius, bounds.height() * 0.25);
     const double usableW = std::max(bounds.width() - 2.0 * insetX, 1.0);
     const double usableH = std::max(bounds.height() - 2.0 * insetY, 1.0);
     const double cellW = usableW / static_cast<double>(cols);
     const double cellH = usableH / static_cast<double>(rows);
 
-    // Split the finite star budget across galaxies; every galaxy gets at least
-    // one star because expectedGalaxies is clamped by the budget.
-    const std::uint64_t baseStars = starBudget / galaxyCount;
-    std::uint64_t remainder = starBudget % galaxyCount;
+    const std::vector<GalaxyArchetype> &anchors = galaxyAnchors();
+    const std::uint64_t anchorCount =
+        config.includeAnchors ? std::min<std::uint64_t>(anchors.size(), galaxyCount) : 0;
 
     world.galaxies_.reserve(static_cast<std::size_t>(galaxyCount));
+    std::vector<double> weights;
+    weights.reserve(static_cast<std::size_t>(galaxyCount));
 
+    // --- Phase 1: galaxy identity, center, size, central mass --------------
     for (std::uint64_t g = 0; g < galaxyCount; ++g) {
         Galaxy galaxy;
         galaxy.id = world.nextObjectId_++;
@@ -103,18 +349,46 @@ World World::generate(const Topology &topology, std::uint64_t seed, const WorldC
         const double jitterY = rng.range(0.15, 0.85);
         galaxy.center = {bounds.minX + insetX + (static_cast<double>(col) + jitterX) * cellW,
                          bounds.minY + insetY + (static_cast<double>(row) + jitterY) * cellH};
-        galaxy.radius = galaxyRadius * rng.range(0.85, 1.15);
+
+        double sizeFactor = 1.0;
+        double centralFactor = 1.0;
+
+        if (g < anchorCount) {
+            const GalaxyArchetype &archetype = anchors[static_cast<std::size_t>(g)];
+            galaxy.name = archetype.name;
+            galaxy.morphology = archetype.morphology;
+            galaxy.color = archetype.color;
+            galaxy.anchor = true;
+            sizeFactor = archetype.sizeFactor;
+            centralFactor = archetype.centralMassFactor;
+            galaxy.central.type = archetype.centralType;
+        } else {
+            galaxy.morphology = sampleFillerMorphology(rng);
+            galaxy.color = fillerColorFor(galaxy.morphology, rng);
+            galaxy.anchor = false;
+            galaxy.name = "Filler-" + std::to_string(g);
+            sizeFactor = morphologySizeFactor(galaxy.morphology);
+            centralFactor = 1.0;
+            galaxy.central.type = sampleFillerCentralType(rng);
+        }
+
+        galaxy.radius = nominalRadius * sizeFactor * rng.range(0.9, 1.1);
 
         galaxy.central.id = world.nextObjectId_++;
-        galaxy.central.type = static_cast<CentralMassType>(rng.nextBounded(3));
-        galaxy.central.mass = rng.range(config.minCentralMass, config.maxCentralMass);
+        galaxy.central.mass = rng.range(config.minCentralMass, config.maxCentralMass) * centralFactor;
         galaxy.central.position = galaxy.center;
 
-        std::uint64_t starCount = baseStars;
-        if (remainder > 0) {
-            ++starCount;
-            --remainder;
-        }
+        weights.push_back(galaxy.radius * galaxy.radius);
+        world.galaxies_.push_back(std::move(galaxy));
+    }
+
+    // --- Phase 2: split the finite star budget by swarm area ---------------
+    const std::vector<std::uint64_t> starCounts =
+        allocateStars(weights, starBudget, config.density.minStarsPerGalaxy);
+
+    for (std::size_t gi = 0; gi < world.galaxies_.size(); ++gi) {
+        Galaxy &galaxy = world.galaxies_[gi];
+        const std::uint64_t starCount = starCounts[gi];
         galaxy.stars.reserve(static_cast<std::size_t>(starCount));
 
         const double escape = std::sqrt(2.0 * kGravitationalConstant * galaxy.central.mass / galaxy.radius);
@@ -123,10 +397,10 @@ World World::generate(const Topology &topology, std::uint64_t seed, const WorldC
             Star star;
             star.id = world.nextObjectId_++;
 
-            // Area-uniform radius inside the swarm.
-            const double u = rng.nextDouble();
-            const double r = std::max(galaxy.radius * std::sqrt(u), 0.01 * galaxy.radius);
-            const double angle = rng.range(0.0, 2.0 * kPi);
+            // Shape-specific radial profile, always inside the swarm.
+            const double radiusFraction = sampleRadiusFraction(galaxy.morphology, rng.nextDouble());
+            const double r = std::max(galaxy.radius * radiusFraction, 0.01 * galaxy.radius);
+            const double angle = sampleSwarmAngle(galaxy.morphology, radiusFraction, rng.nextDouble(), rng.nextDouble());
             const Vec2 radial = unitFromAngle(angle);
             star.position = galaxy.center + radial * r;
 
@@ -146,14 +420,138 @@ World World::generate(const Topology &topology, std::uint64_t seed, const WorldC
 
             star.mass = rng.range(config.minStarMass, config.maxStarMass);
             star.age = rng.range(0.0, config.massiveStarLifespan * 0.5);
+            star.lifeExpectancy = computeStarLifespan(star.mass, config);
 
             galaxy.stars.push_back(star);
         }
-
-        world.galaxies_.push_back(std::move(galaxy));
     }
 
+    // --- Phase 3: seed the finite dust budget and nebulae (#6) -------------
+    world.placeNebulae();
+
     return world;
+}
+
+void World::placeNebulae()
+{
+    const WorldBounds bounds = sizing_.bounds;
+    const double area = bounds.area();
+    if (area <= 0.0 || config_.dust.dustPerLogicalPixelSquared <= 0.0) {
+        initialDust_ = 0.0;
+        return;
+    }
+
+    const double rawDust = area * config_.dust.dustPerLogicalPixelSquared;
+    const double dustTotal = std::max(std::round(rawDust), 1.0);
+    initialDust_ = dustTotal;
+
+    std::uint64_t count = static_cast<std::uint64_t>(std::llround(area * config_.dust.nebulaePerLogicalPixelSquared));
+    count = std::max(count, config_.dust.minNebulae);
+    count = std::min(count, config_.dust.maxNebulae);
+    if (count == 0) {
+        return;
+    }
+
+    const double shorterSide = std::max(std::min(bounds.width(), bounds.height()), 1.0);
+    const double baseRadius = config_.dust.nebulaRadiusFactor * shorterSide;
+
+    const double baseDust = dustTotal / static_cast<double>(count);
+    double assigned = 0.0;
+
+    nebulae_.reserve(static_cast<std::size_t>(count));
+    for (std::uint64_t i = 0; i < count; ++i) {
+        Nebula nebula;
+        nebula.id = nextObjectId_++;
+
+        // Anchor nebulae near a galaxy so their star formation feeds a swarm.
+        if (!galaxies_.empty()) {
+            const std::size_t host = static_cast<std::size_t>(rng_.nextBounded(galaxies_.size()));
+            const Galaxy &galaxy = galaxies_[host];
+            const double angle = rng_.range(0.0, kTwoPi);
+            const double offset = rng_.range(0.0, galaxy.radius * 0.6);
+            nebula.position = galaxy.center + unitFromAngle(angle) * offset;
+        } else {
+            nebula.position = {rng_.range(bounds.minX, bounds.maxX), rng_.range(bounds.minY, bounds.maxY)};
+        }
+        nebula.position.x = std::clamp(nebula.position.x, bounds.minX, bounds.maxX);
+        nebula.position.y = std::clamp(nebula.position.y, bounds.minY, bounds.maxY);
+
+        nebula.radius = baseRadius * rng_.range(0.7, 1.3);
+        if (i + 1 == count) {
+            nebula.dust = std::max(dustTotal - assigned, 0.0);
+        } else {
+            nebula.dust = baseDust;
+            assigned += baseDust;
+        }
+        nebula.initialDust = nebula.dust;
+        nebulae_.push_back(nebula);
+    }
+}
+
+void World::tryFormStar(double /*dtSeconds*/)
+{
+    if (config_.dust.starFormationDustCost <= 0.0 || nebulae_.empty() || galaxies_.empty()) {
+        return;
+    }
+
+    std::vector<std::size_t> candidates;
+    candidates.reserve(nebulae_.size());
+    for (std::size_t i = 0; i < nebulae_.size(); ++i) {
+        if (nebulae_[i].dust + 1e-9 >= config_.dust.starFormationDustCost) {
+            candidates.push_back(i);
+        }
+    }
+    if (candidates.empty()) {
+        return;
+    }
+
+    Nebula &nebula = nebulae_[candidates[static_cast<std::size_t>(rng_.nextBounded(candidates.size()))]];
+
+    // Attach the new star to the nearest galaxy so it joins a swarm.
+    std::size_t host = 0;
+    double bestDistance = (galaxies_[0].center - nebula.position).lengthSquared();
+    for (std::size_t i = 1; i < galaxies_.size(); ++i) {
+        const double d = (galaxies_[i].center - nebula.position).lengthSquared();
+        if (d < bestDistance) {
+            bestDistance = d;
+            host = i;
+        }
+    }
+    Galaxy &galaxy = galaxies_[host];
+
+    // Mostly low-mass stars, as in a real initial mass function.
+    const double massU = rng_.nextDouble();
+    const double mass = config_.minStarMass
+        + (config_.maxStarMass - config_.minStarMass) * massU * massU;
+
+    const double angle = rng_.range(0.0, kTwoPi);
+    const double offset = rng_.range(0.0, nebula.radius * 0.4);
+    const Vec2 radial = unitFromAngle(angle);
+
+    Star star;
+    star.id = nextObjectId_++;
+    star.position = nebula.position + radial * offset;
+    star.mass = mass;
+    star.age = 0.0;
+    star.lifeExpectancy = computeStarLifespan(mass, config_);
+
+    const double distance = std::max((star.position - galaxy.center).length(), 1e-9);
+    const double circular = std::sqrt(kGravitationalConstant * galaxy.central.mass / distance);
+    star.velocity = radial.perpendicular() * (circular * rng_.range(0.85, 1.0))
+        + radial * (circular * rng_.range(-0.05, 0.05));
+
+    nebula.dust = std::max(nebula.dust - config_.dust.starFormationDustCost, 0.0);
+    galaxy.stars.push_back(star);
+    ++starsFormed_;
+
+    Event formed{EventKind::StarFormed, tick_, star.id, star.position.x, star.position.y, star.mass, 0.0};
+    events_.push_back(formed);
+
+    if (nebula.dust <= 1e-9 && !nebula.depletedReported) {
+        nebula.depletedReported = true;
+        events_.push_back(Event{EventKind::NebulaDepleted, tick_, nebula.id, nebula.position.x, nebula.position.y, 0.0,
+                                nebula.radius});
+    }
 }
 
 void World::step()
@@ -171,31 +569,133 @@ void World::step(double dtSeconds)
     elapsed_ += dtSeconds;
 
     for (Galaxy &galaxy : galaxies_) {
+        // Fade supernova dust clouds; they never add dust back.
+        for (SupernovaRemnant &remnant : galaxy.remnants) {
+            remnant.age += dtSeconds;
+        }
+        galaxy.remnants.erase(
+            std::remove_if(galaxy.remnants.begin(), galaxy.remnants.end(),
+                           [](const SupernovaRemnant &r) { return !r.alive(); }),
+            galaxy.remnants.end());
+
         const Vec2 center = galaxy.central.position;
         const double gm = kGravitationalConstant * galaxy.central.mass;
+        // Finite-size core: softening removes the 1/r^2 singularity so a star
+        // on a near-radial plunge cannot be flung out by one bad timestep.
+        const double softening = std::max(0.02 * galaxy.radius, 1.0);
+        const double softeningSquared = softening * softening;
 
         for (Star &star : galaxy.stars) {
             const Vec2 delta = star.position - center;
             const double r2 = delta.lengthSquared();
-            const double r = std::sqrt(r2);
-            if (r > 1e-9) {
+            if (r2 > 1e-18) {
                 // Symplectic (semi-implicit) Euler keeps orbits stable enough
                 // for a wallpaper without a full n-body integrator.
-                const Vec2 accel = delta * (-gm / (r2 * r));
+                const double denom = r2 + softeningSquared;
+                const Vec2 accel = delta * (-gm / (denom * std::sqrt(denom)));
                 star.velocity += accel * dtSeconds;
             }
             star.position += star.velocity * dtSeconds;
             star.age += dtSeconds;
+        }
 
-            if (!star.supernovaEmitted && star.mass >= config_.massiveStarMassThreshold
-                && star.age >= config_.massiveStarLifespan) {
-                star.supernovaEmitted = true;
-                events_.push_back(Event{EventKind::StarSupernova, tick_, star.id});
+        // Stellar evolution: age AND size decide, never a schedule.
+        std::vector<std::size_t> doomed;
+        for (std::size_t i = 0; i < galaxy.stars.size(); ++i) {
+            const Star &star = galaxy.stars[i];
+            if (star.lifeExpectancy > 0.0 && star.mass >= config_.massiveStarMassThreshold
+                && star.age >= star.lifeExpectancy) {
+                doomed.push_back(i);
             }
+        }
+        if (doomed.empty()) {
+            continue;
+        }
+
+        std::vector<char> doomedFlag(galaxy.stars.size(), 0);
+        for (std::size_t idx : doomed) {
+            doomedFlag[idx] = 1;
+        }
+
+        const double blastRadius = std::max(galaxy.radius * config_.supernovaBlastRadiusFactor, 1.0);
+
+        // Blow nearby stars away with an outward impulse.
+        for (std::size_t idx : doomed) {
+            const Vec2 origin = galaxy.stars[idx].position;
+            for (std::size_t i = 0; i < galaxy.stars.size(); ++i) {
+                if (doomedFlag[i]) {
+                    continue;
+                }
+                Star &star = galaxy.stars[i];
+                const Vec2 away = star.position - origin;
+                const double distance = away.length();
+                if (distance <= 1e-9 || distance > blastRadius) {
+                    continue;
+                }
+                const double falloff = 1.0 - distance / blastRadius;
+                const double kick = config_.supernovaImpulse * (0.35 + 0.65 * falloff);
+                star.velocity += away.normalized() * kick;
+            }
+        }
+
+        // Real state transition: the massive star is gone, a fading visual dust
+        // cloud takes its place, and events describe both.
+        for (std::size_t idx : doomed) {
+            const Star &star = galaxy.stars[idx];
+
+            SupernovaRemnant remnant;
+            remnant.id = nextObjectId_++;
+            remnant.position = star.position;
+            remnant.radius = blastRadius * 0.5;
+            remnant.age = 0.0;
+            remnant.lifetime = config_.supernovaRemnantLifetime;
+            galaxy.remnants.push_back(remnant);
+
+            events_.push_back(Event{EventKind::StarSupernova, tick_, star.id, star.position.x, star.position.y,
+                                    star.mass, blastRadius});
+            events_.push_back(Event{EventKind::SupernovaDustCloud, tick_, remnant.id, star.position.x, star.position.y,
+                                    star.mass, remnant.radius});
+            ++supernovaCount_;
+        }
+
+        std::vector<Star> survivors;
+        survivors.reserve(galaxy.stars.size() - doomed.size());
+        for (std::size_t i = 0; i < galaxy.stars.size(); ++i) {
+            if (!doomedFlag[i]) {
+                survivors.push_back(galaxy.stars[i]);
+            }
+        }
+        galaxy.stars.swap(survivors);
+    }
+
+    // Dust-gated star formation: rare, and impossible without dust (#6).
+    if (config_.dust.starFormationMeanIntervalSeconds > 0.0) {
+        double probability = dtSeconds / config_.dust.starFormationMeanIntervalSeconds;
+        probability = std::min(probability, 1.0);
+        if (rng_.nextDouble() < probability) {
+            tryFormStar(dtSeconds);
         }
     }
 
     events_.push_back(Event{EventKind::TickAdvanced, tick_, 0});
+}
+
+double World::dustRemaining() const
+{
+    double total = 0.0;
+    for (const Nebula &nebula : nebulae_) {
+        total += nebula.dust;
+    }
+    return total;
+}
+
+std::size_t World::remnantCount() const
+{
+    std::size_t count = 0;
+    for (const Galaxy &galaxy : galaxies_) {
+        count += galaxy.remnants.size();
+    }
+    return count;
 }
 
 std::uint64_t World::starCount() const
@@ -219,12 +719,19 @@ std::uint64_t World::stateDigest() const
     hash = fnvMixU64(hash, tick_);
     hash = fnvMixDouble(hash, elapsed_);
     hash = fnvMixU64(hash, nextObjectId_);
+    hash = fnvMixU64(hash, starsFormed_);
+    hash = fnvMixU64(hash, supernovaCount_);
+    hash = fnvMixDouble(hash, initialDust_);
 
     for (const Galaxy &galaxy : galaxies_) {
         hash = fnvMixU64(hash, galaxy.id);
         hash = fnvMixDouble(hash, galaxy.center.x);
         hash = fnvMixDouble(hash, galaxy.center.y);
         hash = fnvMixDouble(hash, galaxy.radius);
+        hash = fnvMixString(hash, galaxy.name);
+        hash = fnvMixU64(hash, static_cast<std::uint64_t>(galaxy.morphology));
+        hash = fnvMixU64(hash, static_cast<std::uint64_t>(galaxy.color));
+        hash = fnvMixU64(hash, galaxy.anchor ? 1u : 0u);
 
         hash = fnvMixU64(hash, galaxy.central.id);
         hash = fnvMixU64(hash, static_cast<std::uint64_t>(galaxy.central.type));
@@ -241,8 +748,29 @@ std::uint64_t World::stateDigest() const
             hash = fnvMixDouble(hash, star.velocity.x);
             hash = fnvMixDouble(hash, star.velocity.y);
             hash = fnvMixU64(hash, star.supernovaEmitted ? 1u : 0u);
+            hash = fnvMixDouble(hash, star.lifeExpectancy);
+        }
+
+        for (const SupernovaRemnant &remnant : galaxy.remnants) {
+            hash = fnvMixU64(hash, remnant.id);
+            hash = fnvMixDouble(hash, remnant.position.x);
+            hash = fnvMixDouble(hash, remnant.position.y);
+            hash = fnvMixDouble(hash, remnant.radius);
+            hash = fnvMixDouble(hash, remnant.age);
+            hash = fnvMixDouble(hash, remnant.lifetime);
         }
     }
+
+    for (const Nebula &nebula : nebulae_) {
+        hash = fnvMixU64(hash, nebula.id);
+        hash = fnvMixDouble(hash, nebula.position.x);
+        hash = fnvMixDouble(hash, nebula.position.y);
+        hash = fnvMixDouble(hash, nebula.radius);
+        hash = fnvMixDouble(hash, nebula.dust);
+        hash = fnvMixDouble(hash, nebula.initialDust);
+        hash = fnvMixU64(hash, nebula.depletedReported ? 1u : 0u);
+    }
+
     return hash;
 }
 

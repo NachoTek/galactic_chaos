@@ -51,6 +51,7 @@ install(DIRECTORY package/ DESTINATION ${KDE_INSTALL_DATADIR}/plasma/wallpapers/
 add_library(galactic-core STATIC
     src/core/topology.cpp
     src/core/world_sizing.cpp
+    src/core/galaxy_catalog.cpp
     src/core/world.cpp
     src/core/viewmodel.cpp
 )
@@ -71,3 +72,21 @@ add_executable(core-galaxy-swarm tests/core/test_galaxy_swarm.cpp)
 target_link_libraries(core-galaxy-swarm PRIVATE galactic-core)
 target_compile_features(core-galaxy-swarm PRIVATE cxx_std_17)
 add_test(NAME core-galaxy-swarm COMMAND core-galaxy-swarm)
+
+# --- Ticket #5: real anchors and procedural fillers ------------------------
+add_executable(core-galaxy-anchors tests/core/test_galaxy_anchors.cpp)
+target_link_libraries(core-galaxy-anchors PRIVATE galactic-core)
+target_compile_features(core-galaxy-anchors PRIVATE cxx_std_17)
+add_test(NAME core-galaxy-anchors COMMAND core-galaxy-anchors)
+
+# --- Ticket #6: finite dust, nebulae and dust-gated star formation ---------
+add_executable(core-dust-cycle tests/core/test_dust_cycle.cpp)
+target_link_libraries(core-dust-cycle PRIVATE galactic-core)
+target_compile_features(core-dust-cycle PRIVATE cxx_std_17)
+add_test(NAME core-dust-cycle COMMAND core-dust-cycle)
+
+# --- Ticket #7: supernovae and stellar evolution ---------------------------
+add_executable(core-supernovae tests/core/test_supernovae.cpp)
+target_link_libraries(core-supernovae PRIVATE galactic-core)
+target_compile_features(core-supernovae PRIVATE cxx_std_17)
+add_test(NAME core-supernovae COMMAND core-supernovae)

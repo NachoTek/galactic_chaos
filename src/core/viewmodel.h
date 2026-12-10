@@ -14,6 +14,8 @@ namespace galactic {
 enum class RenderKind : std::uint8_t {
     Star = 0,
     CentralMass = 1,
+    Nebula = 2,
+    SupernovaRemnant = 3,
 };
 
 // One drawable body in World (signed logical) coordinates.
@@ -24,6 +26,10 @@ struct RenderObject {
     double y = 0.0;
     double radius = 0.0;     // drawn radius in logical pixels
     double brightness = 0.0; // 0..1
+    // Colour character, linear-ish 0..1. Defaults to white.
+    double red = 1.0;
+    double green = 1.0;
+    double blue = 1.0;
 };
 
 // A complete frame for one view of the World.
@@ -37,7 +43,14 @@ struct RenderFrame {
     double viewWidth = 0.0;
     double viewHeight = 0.0;
     double devicePixelRatio = 1.0;
+    // Stars and central masses (the original object stream).
     std::vector<RenderObject> objects;
+    // Faint visual matter drawn separately: nebulae and supernova dust clouds.
+    std::vector<RenderObject> clouds;
+    // Finite cosmic-dust budget snapshot (#6).
+    double dustRemaining = 0.0;
+    double initialDust = 0.0;
+    double dustFraction = 0.0; // remaining / initial, 0 when there was no dust
 };
 
 // Build a render frame for a whole-World view (no clipping).
