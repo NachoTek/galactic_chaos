@@ -29,6 +29,14 @@ struct DustConfig {
     // pacing knob for the ~1 h dust-extinction target (#26); it is calibrated
     // on the built-in two-output default topology (~80 objects).
     double starFormationMeanIntervalSeconds = 85.0;
+    // #28: the consumption rate is normalized to the finite dust budget so the
+    // arc length does not depend on display area. The interval above is
+    // calibrated for this reference covered area (the two-output default,
+    // 2 x 1920 x 1080 logical px). Because the seeded budget scales with the
+    // covered area, scaling the attempt interval by referenceArea/coveredArea
+    // keeps the fraction of dust spent per second constant: one output no
+    // longer drains twice as fast, three no longer take half again as long.
+    double starFormationReferenceArea = 2.0 * 1920.0 * 1080.0;
     // Nebula visual radius as a fraction of the World's shorter side.
     double nebulaRadiusFactor = 0.12;
 

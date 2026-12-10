@@ -1400,7 +1400,16 @@ void World::step(double dtSeconds)
 
     // Dust-gated star formation: rare, and impossible without dust (#6).
     if (config_.dust.starFormationMeanIntervalSeconds > 0.0) {
-        double probability = dtSeconds / config_.dust.starFormationMeanIntervalSeconds;
+        // #28: normalize the consumption rate to the dust budget. The seeded
+        // budget scales with the covered area, so a constant attempt rate would
+        // drain a small display proportionally faster. Scaling the interval by
+        // referenceArea/coveredArea keeps the fraction spent per second fixed.
+        double interval = config_.dust.starFormationMeanIntervalSeconds;
+        const double referenceArea = config_.dust.starFormationReferenceArea;
+        if (referenceArea > 0.0 && sizing_.coveredArea > 0.0) {
+            interval *= referenceArea / sizing_.coveredArea;
+        }
+        double probability = dtSeconds / interval;
         probability = std::min(probability, 1.0);
         if (rng_.nextDouble() < probability) {
             tryFormStar(dtSeconds);

@@ -66,7 +66,7 @@ touched.
 | US-20 | Black holes consume, grow, shrink, drift | met | `core-black-hole-growth` | — |
 | US-21 | Black holes collide with and consume galaxies | met | `core-black-hole-growth`; `GalaxyMerged` events in #25 evidence | — |
 | US-22 | Growth scaled and capped | met | `core-black-hole-growth` | — |
-| US-23 | Default cycle about one hour | met | `core-dust-endgame` five seeds: 2636–4313 s dust end + 45 s collapse; variable by design (#26) | Ends earlier/later than 3600 s depending on seed; 3600 s is a calibration target |
+| US-23 | Default cycle about one hour | met | `core-dust-pacing` four topologies × five seeds: means 3543 / 3724 / 3893 / 4044 s, range 2636–4729 s, density bias ≤ 20% (#28); `core-dust-endgame` default-topology dust end + 45 s collapse | Ends earlier/later than 3600 s depending on seed; 3600 s is a calibration target |
 | US-24 | Cycle ends when dust is depleted **and** black holes dominate, last structure collapses | met | `core-dust-endgame` (all five seeds end on the dust threshold, not the safety horizon); `core-cycle-phases` (clock above threshold does not collapse) | Dominance is reported as a desired consequence, not a gate (#26 ruling) |
 | US-25 | Big bang restarts with a fresh dust-filled universe | met | `core-cycle-restart`; `worldservice-lifecycle-live` bigbang scenario | — |
 | US-26 | Fresh universe at each Plasma login | met | No persistence; `World::generate` per service lifetime (`spec L181`); `core-cycle-restart` fresh-World case | Actual logout/login not exercised; a still-running service survives a plasmashell restart (same login) |
