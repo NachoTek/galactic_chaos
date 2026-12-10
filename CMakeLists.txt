@@ -110,6 +110,12 @@ target_link_libraries(galactic-chaos-worldservice PRIVATE galactic-core)
 add_test(NAME worldservice-benchmark COMMAND galactic-chaos-worldservice --default-topology --benchmark 1200)
 set_tests_properties(worldservice-benchmark PROPERTIES TIMEOUT 120)
 
+# The spec's documented size (#20 / S-20): 3600 fixed ticks = 30 simulated
+# seconds. Registered separately as well as the fast 1200-tick smoke run, so
+# docs can cite a number produced by a test that actually runs in CI.
+add_test(NAME worldservice-benchmark-3600 COMMAND galactic-chaos-worldservice --default-topology --benchmark 3600)
+set_tests_properties(worldservice-benchmark-3600 PROPERTIES TIMEOUT 120)
+
 # Ticket #20: cross-display seam continuity over two adjacent outputs. Uses the
 # real core simulation and view model; a body is stepped across the shared edge
 # and asserted continuous in World space on both sides.
@@ -239,3 +245,22 @@ add_test(NAME worldservice-lifecycle-live COMMAND dbus-run-session -- ${CMAKE_CO
     LIFECYCLE_CLIENT=$<TARGET_FILE:worldservice-live-lifecycle>
     bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/run-worldservice-lifecycle.sh)
 set_tests_properties(worldservice-lifecycle-live PROPERTIES TIMEOUT 180)
+
+# Single-owner rejection (S-08 residual): on a disposable bus, a second service
+# must exit non-zero with a clear message while the first owner keeps serving.
+# The bus is started per test by dbus-run-session, so nothing touches the live
+# session.
+add_executable(worldservice-owner-rejection tests/worldservice_owner_rejection.cpp)
+target_link_libraries(worldservice-owner-rejection PRIVATE Qt6::Core Qt6::DBus)
+target_compile_features(worldservice-owner-rejection PRIVATE cxx_std_17)
+add_test(NAME worldservice-owner-rejection COMMAND dbus-run-session -- ${CMAKE_COMMAND} -E env
+    WORLDSERVICE=$<TARGET_FILE:galactic-chaos-worldservice>
+    $<TARGET_FILE:worldservice-owner-rejection>)
+set_tests_properties(worldservice-owner-rejection PROPERTIES TIMEOUT 120)
+
+# Negative test for the harness's durable-verdict contract: a deliberately
+# failing check must make the harness exit non-zero and write
+# `RESULT: FAIL` into summary.txt. Runs without Plasma (--self-test stops before
+# the compositor), so the Plasma-free CI lane can enforce it.
+add_test(NAME runtime-harness-selftest COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/runtime/self-test.sh)
+set_tests_properties(runtime-harness-selftest PROPERTIES TIMEOUT 180)
