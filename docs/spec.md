@@ -111,6 +111,8 @@ Frozen v1 protocol: bus name `org.nachotek.GalacticChaos.WorldService`; object `
 
 Slice 2 owns a project C++ QtDBus bridge module (the host has Qt6DBus C++ but no QtDBus QML module), wallpaper QML client using that bridge, authoritative topology source and ingestion (including output IDs/rectangles/DPR), robust owner-change/re-subscribe behavior, and disposable Plasma end-to-end verification. Do not build the bridge in Slice 1. Slice 1 does not claim global topology discovery or Plasma wallpaper loading.
 
+**Additive v1.1 (Ticket #24).** The interface above is extended without changing any signature: a change dict may carry `removed: true`, and object `kind` values now include cloud and black-hole kinds. See "Ticket #24 — object lifecycle" below. Existing clients that do not know the key keep working (they simply miss removals until their next `Snapshot`).
+
 **Current evidence / limitation:** C++ helper builds and installs successfully under stage/. Two independent C++ clients are exercised against one service on a disposable `dbus-run-session` bus by CTest. `tests/worldservice-client.qml` remains documentation, explicitly blocked on the missing QtDBus QML module and excluded from CTest. Slice 2 therefore requires a project-owned C++ bridge module; no live session is touched.
 
 ## Ticket 3 — Brokered WorldService Slice 2 (implementation)
@@ -177,3 +179,45 @@ During the `Collapse` phase that precedes the restart, every star is pulled dete
 
 
 
+
+## Ticket #24 — object lifecycle over the WorldService (implementation)
+
+A star removed by a supernova (or a black hole, or a consumed galaxy) now disappears from an **already-connected** client, and the core's faint matter (`RenderFrame::clouds`) plus black holes reach the wallpaper.
+
+### Protocol decision: additive v1.1, not a v2
+
+**Chosen: a documented, additive v1.1 extension.** `Delta(tick, elapsedUsec, changes:aa{sv})` and `QueryDelta(sinceTick)` carry an open list of string-keyed dicts; the frozen shape already tolerates unknown keys on both sides (the client decode path copies every key it does not understand, and unknown keys were already ignored by the slice-1 decoder). A tombstone therefore needs no new method, no new signal and no bus/object/interface rename:
+
+- **Tombstone.** A change dict with `id` and `removed: true` (boolean) means "this object no longer exists". It carries no position/radius. It may carry `kind`, the kind the object had, so a client can report what it dropped.
+- **Where tombstones appear.** In `Delta.changes` on the publish where the object vanished, and in the `objects` array of every `QueryDelta` entry recorded for that tick. They live in the same bounded change log (default 600 published ticks) as ordinary changes, so a catch-up replay applies the removal exactly as a live client did.
+- **`Snapshot` is always complete.** It contains the current object set only, never tombstones; fetching it is the universal recovery path.
+- **Ordering.** Within one publish, tombstones come first in ascending `id` order, then added/changed objects, so a delta replays deterministically.
+- **Kind strings.** `star`, `central`, `nebula`, `supernova-remnant`, `blackhole`. Every object dict carries `id`, `kind`, `x`, `y`, `radius`, `brightness` and colour `r`/`g`/`b` (linear-ish 0..1, matching `galactic::RenderObject`).
+- **Graceful degradation.** A client that does not understand `removed` keeps the stale object until its next `Snapshot`; nothing breaks and no signature changes. The project client honours the key.
+
+**Why not a v2 with negotiation:** v2 would duplicate the frozen surface (bus/object/interface rename or a feature-negotiation handshake) for a capability the existing array payload already expresses. No concrete blocker was found: the only real cost of v1.1 is that an old client degrades to ghosts instead of failing loudly, and the wallpaper always fetches a `Snapshot` on start, so the window is bounded by its own behaviour. The decision is recorded here first, per the ticket.
+
+**Big Bang and id reuse.** The fresh universe is generated with a new seed but object ids restart from 1, so most ids are **reused** with entirely different state. The publisher compares each publish against the previous published set: ids the new universe does not have are tombstoned, and every reused id whose state differs is republished in full. A connected client therefore converges on the new universe on the first post-restart `Delta`; if a fresh universe had exactly the same ids *and* identical state (not observed) nothing would need to change. A pre-restart cursor behaves like any other cursor: it replays the retained change log (tombstones included) or, when it predates the log, receives `fromTick > cursor` and falls back to `Snapshot`.
+
+**Owner loss.** The v1 owner rules are unchanged and now exercised live: `QDBusServiceWatcher` sees the owner leave, the client discards its cursor and object set, and a new owner registering drives a fresh `Snapshot` (new epoch, tick restarting from 0).
+
+### What is published now
+
+`simhost` publishes, in deterministic order, each galaxy's central mass, its stars and its alive supernova remnants, then World-level black holes, then nebulae, all in signed logical World coordinates. Before this ticket every non-central object was labelled `star` and clouds/black holes were dropped. `package/contents/ui/main.qml` draws clouds first (behind, using their faint `brightness` and `r`/`g`/`b`) then stars/central masses/black holes, through the same `TopologyModel` projection and half-open per-view clip; a black hole is drawn as a violet rim with a dark core so it does not read as a star. Visual polish remains #15.
+
+### Service test knobs
+
+Deterministic lifecycle scenarios need a compressed cycle and short stellar lives, so `--world-config k=v,...` (or `GALACTIC_CHAOS_WORLD_CONFIG`) accepts `cycle-seconds`, `collapse-seconds`, `star-lifespan`, `max-star-mass` and `blackhole-star-mass`. These are generation/pacing knobs like `--speed`; they change no protocol and default to the shipped `WorldConfig`.
+
+### Proven by CTest
+
+- `worldservice-lifecycle` (adapter-level, deterministic, no bus): a seeded supernova removes a star with **exactly one** `removed: true` tombstone in the frame it vanishes, a `supernova-remnant` cloud appears in that same frame within 60 px of the star's last position, and the id never returns in any later frame; black holes are published as `blackhole` and their dissipation is tombstoned too; replaying the recorded change log from an earlier full snapshot across removals reproduces the fresh snapshot **object-for-object** (id, kind, position, brightness).
+- `worldservice-lifecycle-live` (real service binary + real `WorldServiceClient` on `dbus-run-session`), three scenarios each with its own service lifetime:
+  - `ghost`: seeded high-mass scenario at 4x, client connected throughout; a star disappears with a remnant at its position, no removed id is ever redrawn across 150 further publishes, and black holes are seen with their own kind.
+  - `bigbang`: compressed 30 s cycle; the client stays `Ready` while the universe turns over, and both the pre- and post-restart published state match an independently regenerated core world stepped to the same tick **exactly**. All 81 ids are reused; none stays within 5 px of its pre-restart position (the new universe replaced them). `QueryDelta` from the pre-restart cursor, replayed onto the pre-restart snapshot, matches the reference state at `toTick` exactly; a cursor of 1 against `--log-ticks 20` signals `fromTick > cursor` (Snapshot fallback).
+  - `owner` (#19): the service is killed mid-stream; the client observes `Disconnected`, drops its cursor to 0 and clears its objects; a second service owning the name drives the client back to `Ready` with a fresh Snapshot, a re-established cursor and a tick that restarted from the new epoch.
+- The 20 pre-existing tests stay green (22/22 total).
+
+### Not done / not claimed
+
+Live Plasma wallpaper loading, real compositor topology delivery, multi-process continuity beyond one session bus, and visual polish (#15) remain out of scope. Client-side removal latency is one publish interval (≈33 ms at the default 30 Hz), not immediate. `src/core/` is consumed unchanged.

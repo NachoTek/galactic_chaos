@@ -152,3 +152,26 @@ add_executable(core-cycle-restart tests/core/test_cycle.cpp)
 target_link_libraries(core-cycle-restart PRIVATE galactic-core)
 target_compile_features(core-cycle-restart PRIVATE cxx_std_17)
 add_test(NAME core-cycle-restart COMMAND core-cycle-restart)
+
+# --- Ticket #24: object lifecycle over the publish seam ---------------------
+# Deterministic adapter-level proof: supernova/black-hole tombstones, clouds
+# published with kind/rgb, and change-log replay equal to a fresh snapshot.
+add_executable(worldservice-lifecycle tests/test_lifecycle.cpp src/worldservice/simhost.cpp)
+target_include_directories(worldservice-lifecycle PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/core)
+target_link_libraries(worldservice-lifecycle PRIVATE galactic-core Qt6::Core)
+target_compile_features(worldservice-lifecycle PRIVATE cxx_std_17)
+add_test(NAME worldservice-lifecycle COMMAND worldservice-lifecycle)
+
+# --- Ticket #24 / #19: live lifecycle over D-Bus ---------------------------
+# Real service binary + real bridge client on a disposable session bus: removal
+# propagation (ghost), Big Bang replacement with cursor convergence, and
+# owner-loss/re-acquisition.
+add_executable(worldservice-live-lifecycle tests/worldservice_live_lifecycle.cpp)
+target_link_libraries(worldservice-live-lifecycle PRIVATE galacticchaos-qmlbridge galactic-core Qt6::DBus)
+target_compile_features(worldservice-live-lifecycle PRIVATE cxx_std_17)
+target_compile_features(worldservice-live-lifecycle PRIVATE cxx_std_17)
+add_test(NAME worldservice-lifecycle-live COMMAND dbus-run-session -- ${CMAKE_COMMAND} -E env
+    WORLDSERVICE=$<TARGET_FILE:galactic-chaos-worldservice>
+    LIFECYCLE_CLIENT=$<TARGET_FILE:worldservice-live-lifecycle>
+    bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/run-worldservice-lifecycle.sh)
+set_tests_properties(worldservice-lifecycle-live PROPERTIES TIMEOUT 180)

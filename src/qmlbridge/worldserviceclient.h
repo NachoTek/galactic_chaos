@@ -19,6 +19,10 @@ class QDBusMessage;
 //
 // Slice 2 scope only: one client per wallpaper root, no shared C++ World
 // object, no simulation. Objects are rendered separately in each root.
+//
+// Lifecycle (#24): a Delta change dict may be a tombstone (`removed: true`),
+// in which case the object is dropped and objectsChanged() is emitted. Cloud
+// kinds (`nebula`, `supernova-remnant`) and `blackhole` are ordinary objects.
 class WorldServiceClient : public QObject
 {
     Q_OBJECT

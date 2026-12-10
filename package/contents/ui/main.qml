@@ -10,6 +10,13 @@ import org.nachotek.galacticchaos 1.0
 // World space through the topology model. Otherwise the original static
 // placeholder is drawn unchanged.
 //
+// Lifecycle (#24): the client drops objects the service tombstones
+// (`removed: true`), so a star that ends in a supernova and a black hole that
+// dissipates disappear from an already-connected wallpaper without waiting for
+// a re-snapshot. Faint matter (nebulae, supernova remnants) arrives in the same
+// object stream with `kind` `nebula` / `supernova-remnant` and is drawn behind
+// the stars through the same projection/clip path.
+//
 // Real compositor topology delivery is out of scope for this ticket: the
 // topology model is fed through its injectable source. With no matching view,
 // World coordinates are used directly for this containment.
@@ -77,6 +84,27 @@ WallpaperItem {
             c.arc(cx, cy, 8, 0, Math.PI * 2); c.fill(); c.shadowBlur = 0
         }
 
+        // Colour of a published object. Objects carry r/g/b (linear-ish 0..1);
+        // older/simple payloads fall back to the kind defaults.
+        function objectColor(o) {
+            if (o.r !== undefined && o.g !== undefined && o.b !== undefined) {
+                return Qt.rgba(o.r, o.g, o.b, 1)
+            }
+            if (o.kind === "central")
+                return "#ffd66b"
+            if (o.kind === "blackhole")
+                return "#8c59f2"
+            if (o.kind === "nebula")
+                return "#8c73d9"
+            if (o.kind === "supernova-remnant")
+                return "#ff8c66"
+            return "#9fe7ff"
+        }
+
+        function isCloud(kind) {
+            return kind === "nebula" || kind === "supernova-remnant"
+        }
+
         onPaint: {
             var c = getContext("2d"), w = width, h = height
 
@@ -95,8 +123,33 @@ WallpaperItem {
             var oy = (view && view.h > 0) ? view.y : 0
 
             var objects = world.objects
-            for (var i = 0; i < objects.length; i++) {
+            var i = 0
+
+            // Pass 1: faint matter (nebulae, supernova remnants) behind the
+            // stars, same projection and half-open per-view clip.
+            for (i = 0; i < objects.length; i++) {
+                var cloud = objects[i]
+                if (!isCloud(cloud.kind))
+                    continue
+                var clx = cloud.x - ox, cly = cloud.y - oy
+                if (clx < 0 || cly < 0 || clx >= w || cly >= h)
+                    continue
+                var cradius = cloud.radius !== undefined ? cloud.radius : 20
+                var cbrightness = cloud.brightness !== undefined ? cloud.brightness : 0.5
+                c.beginPath()
+                c.fillStyle = objectColor(cloud)
+                c.shadowColor = objectColor(cloud)
+                c.shadowBlur = 30
+                c.globalAlpha = Math.max(0.02, Math.min(1, cbrightness)) * 0.35
+                c.arc(clx, cly, Math.max(cradius, 4), 0, Math.PI * 2)
+                c.fill()
+            }
+
+            // Pass 2: stars, central masses and black holes.
+            for (i = 0; i < objects.length; i++) {
                 var o = objects[i]
+                if (isCloud(o.kind))
+                    continue
                 var lx = o.x - ox, ly = o.y - oy
                 // Half-open per-view clip: only draw inside this view.
                 if (lx < 0 || ly < 0 || lx >= w || ly >= h)
@@ -104,13 +157,29 @@ WallpaperItem {
                 var radius = o.radius !== undefined ? o.radius : 3
                 var brightness = o.brightness !== undefined ? o.brightness : 1
                 var central = o.kind === "central"
+                var hole = o.kind === "blackhole"
                 c.beginPath()
-                c.fillStyle = central ? "#ffd66b" : "#9fe7ff"
-                c.shadowColor = central ? "#ffb43b" : "#4fc3ff"
-                c.shadowBlur = central ? 26 : 14
+                c.fillStyle = objectColor(o)
+                if (hole) {
+                    c.shadowColor = "#7b3ff2"
+                } else {
+                    c.shadowColor = central ? "#ffb43b" : "#4fc3ff"
+                }
+                c.shadowBlur = central ? 26 : (hole ? 18 : 14)
                 c.globalAlpha = Math.max(0.15, Math.min(1, brightness))
-                c.arc(lx, ly, central ? Math.max(radius, 4) : radius, 0, Math.PI * 2)
+                c.arc(lx, ly, (central || hole) ? Math.max(radius, 4) : radius, 0, Math.PI * 2)
                 c.fill()
+                // A black hole reads as absence of light: punch a dark core out
+                // of the violet glow so it never looks like a bright star.
+                if (hole) {
+                    c.shadowBlur = 0
+                    c.globalAlpha = 1
+                    c.fillStyle = "#05070d"
+                    c.beginPath()
+                    c.arc(lx, ly, Math.max(radius * 0.55, 2), 0, Math.PI * 2)
+                    c.fill()
+                    c.fillStyle = objectColor(o)
+                }
             }
             c.globalAlpha = 1
             c.shadowBlur = 0
