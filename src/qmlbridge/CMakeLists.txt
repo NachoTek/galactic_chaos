@@ -7,7 +7,7 @@ set_target_properties(galacticchaos-qmlbridge PROPERTIES
     POSITION_INDEPENDENT_CODE ON
 )
 target_include_directories(galacticchaos-qmlbridge PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(galacticchaos-qmlbridge PUBLIC Qt6::Core Qt6::DBus Qt6::Qml)
+target_link_libraries(galacticchaos-qmlbridge PUBLIC Qt6::Core Qt6::DBus Qt6::Qml Qt6::Gui)
 
 # QML plugin: one module directory in the build tree so tests can import it via
 # QML_IMPORT_PATH, plus the same layout at install time under KDE_INSTALL_QMLDIR

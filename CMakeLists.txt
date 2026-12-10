@@ -32,6 +32,13 @@ add_executable(galacticchaos-topology-test tests/tst_topology.cpp)
 target_link_libraries(galacticchaos-topology-test PRIVATE galacticchaos-qmlbridge Qt6::Test)
 add_test(NAME qmlbridge-topology COMMAND galacticchaos-topology-test)
 
+# Ticket #14/#19: the in-process QScreen topology provider. Offscreen gives a
+# real screen list, so the provider's rects/DPR/lifecycle are compared against
+# QGuiApplication::screens() rather than a hard-coded output name.
+add_executable(galacticchaos-screentopology-test tests/tst_screentopology.cpp)
+target_link_libraries(galacticchaos-screentopology-test PRIVATE galacticchaos-qmlbridge Qt6::Gui Qt6::Test)
+add_test(NAME qmlbridge-screentopology COMMAND galacticchaos-screentopology-test -platform offscreen)
+
 # Ticket #19 slice 2: live D-Bus integration test importing the built QML
 # module from the build tree and driving the real WorldService binary.
 add_test(NAME worldservice-qml-bridge COMMAND dbus-run-session -- ${CMAKE_COMMAND} -E env

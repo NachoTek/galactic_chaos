@@ -9,6 +9,8 @@
 #include <QVariantMap>
 #include <QVector>
 
+class QScreen;
+
 // One output snapshot in the signed logical desktop coordinate space
 // (docs/spec.md, "Coordinate contract"). Positions may be negative; dpr only
 // affects rasterisation, never simulation coordinates.
@@ -81,6 +83,56 @@ Q_SIGNALS:
 private:
     QVector<OutputSnapshot> m_outputs;
     QString m_json;
+};
+
+// Authoritative topology provider for the plasmashell process (#14/#19).
+//
+// The wallpaper runs inside `plasmashell`, whose Qt GUI application sees every
+// compositor output through QGuiApplication::screens() (name, logical
+// geometry, device pixel ratio). That is the practical in-process authority
+// for per-output view rectangles: one provider instance per wallpaper root,
+// but each reads the same process-wide screen list, so every containment
+// derives the same World view set.
+//
+// Updates are atomic: screen addition/removal, geometry changes and DPR
+// changes all schedule one refresh, and outputsChanged() is emitted only when
+// the computed view set actually differs. Consumers (TopologyModel) apply the
+// whole set in one step, so an object never sees a half-updated topology.
+// Object World coordinates are never touched here.
+class ScreenTopologySource : public TopologySource
+{
+    Q_OBJECT
+    Q_PROPERTY(int count READ count NOTIFY outputsChanged)
+    Q_PROPERTY(QStringList screenNames READ screenNames NOTIFY outputsChanged)
+
+public:
+    explicit ScreenTopologySource(QObject *parent = nullptr);
+    ~ScreenTopologySource() override;
+
+    // Snapshot of every output currently visible to this process, sorted by
+    // stable id so the view order is deterministic.
+    QList<OutputSnapshot> outputs() const override;
+
+    int count() const { return m_outputs.size(); }
+    QStringList screenNames() const;
+
+    // True exactly once per process. Wallpaper roots call this before
+    // applying the persisted speed so only one containment writes session
+    // speed (#22): the service owns speed, containments must not race.
+    Q_INVOKABLE bool claimStartupSpeedWriter();
+
+    // One-line description of the current view set for runtime logging.
+    Q_INVOKABLE QString describe() const;
+
+private Q_SLOTS:
+    void refresh();
+
+private:
+    void connectScreen(QScreen *screen);
+    void disconnectScreens();
+
+    QList<OutputSnapshot> m_outputs;
+    QVector<QPointer<QScreen>> m_screens;
 };
 
 // Output-topology / view model.
