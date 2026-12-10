@@ -163,6 +163,15 @@ target_compile_features(core-dust-endgame PRIVATE cxx_std_17)
 add_test(NAME core-dust-endgame COMMAND core-dust-endgame)
 set_tests_properties(core-dust-endgame PROPERTIES TIMEOUT 300)
 
+# #28: the arc length must be density-invariant. Four topologies x five seeds
+# on shipped defaults; asserts the mean end time stays within 20% of the
+# two-output mean, the dust trigger owns every ending, and the arc reproduces.
+add_executable(core-dust-pacing tests/core/test_dust_pacing.cpp)
+target_link_libraries(core-dust-pacing PRIVATE galactic-core)
+target_compile_features(core-dust-pacing PRIVATE cxx_std_17)
+add_test(NAME core-dust-pacing COMMAND core-dust-pacing)
+set_tests_properties(core-dust-pacing PROPERTIES TIMEOUT 900)
+
 # --- Ticket #7: supernovae and stellar evolution ---------------------------
 add_executable(core-supernovae tests/core/test_supernovae.cpp)
 target_link_libraries(core-supernovae PRIVATE galactic-core)
