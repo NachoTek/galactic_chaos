@@ -40,7 +40,9 @@ jobs:
                    core-black-holes core-black-hole-growth core-galaxy-collisions \
                    core-speed-control worldservice-speed core-cycle-phases \
                    core-cycle-restart worldservice-lifecycle \
-                   worldservice-lifecycle-live; do
+                   worldservice-lifecycle-live qmlbridge-screentopology \
+                   render-starlayer render-nebulalayer render-centralmasslayer \
+                   render-backgroundlayer render-framemeter render-composition; do
             if ! grep -qE "Test +#[0-9]+: ${t}\$" /tmp/tests.txt; then
               echo "MISSING TEST: $t"
               missing=1
