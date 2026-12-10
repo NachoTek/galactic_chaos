@@ -202,6 +202,114 @@ qml: TOPOLOGY startup speed: another containment is the writer
 then the settings page changes it to 20x and the measured pace follows:
 `4.01 -> 20.07` simulated seconds per wall second.
 
+## Suspend/resume (system state), not a pause toggle
+
+Added 2026-12-10, answering DK: *"What was pause/suspend meant to handle? a
+user toggle or a system state?"* It was meant as **system state** — the machine
+suspending and resuming — not a user-facing pause control.
+
+### Evidence
+
+- Issue #22's body / acceptance list says only **"pause/suspend behavior"**. It
+  names no toggle, no `Paused` property and no settings checkbox.
+- The only prose that claims the capability is ADR 0001: "integrates with the
+  desktop, multi-monitor setup, login, and power management". "Power
+  management" is a system-event phrase; the same ADR was amended on 2026-12-10
+  to record that no suspend/pause *path* is implemented and that the reviewed
+  `WallpaperItem` contract exposes no suspend signal.
+- A search of `src/` and `package/` finds no `Paused` property, no pause
+  action and no pause control in `configGeneral.qml`. The only occurrences are
+  comments (`SpeedControl::reset()` "e.g. after an explicit pause/resume",
+  which nothing calls; `FrameMeter` discarding stall deltas).
+- The wire contract's only control is `SetSpeed(double) -> b`, whose validated
+  range is `0.01 … 1000` (`src/core/speed.h`). A pause (multiplier `0`) is not
+  expressible on the wire today; the settings page exposes the same non-zero
+  multipliers.
+
+So "pause/suspend" in #22 means: *does the simulation behave sanely when the
+system stops and resumes the process?* It does not mean a user pause button.
+
+### What the clock guarantees
+
+`WorldService` reads exactly one clock: a `QElapsedTimer` created in `init()`
+(`src/worldservice/service.cpp:150`), started when the World is generated
+(`:169`), and read as `m_clock->elapsed() / 1000.0` on every timer tick
+(`:281`). No wall-clock time and no suspend notification is consulted.
+
+On this host (Qt 6.12.1) `QElapsedTimer::isMonotonic()` is true and
+`clockType()` is `MonotonicClock` (measured with a one-line probe). On Linux
+that is `CLOCK_MONOTONIC`, which **does not count time the system is
+suspended** (`man 2 clock_gettime`). Consequences:
+
+- An ordinary suspend/resume wake produces a small or zero elapsed delta: the
+  simulation resumes in real time and no simulated hours are replayed. No
+  suspend callback is needed for this.
+- A wall-clock change (NTP, timezone, manual clock set) cannot move the
+  simulation clock at all.
+- The service is never *told* that a suspend happened, so there is no
+  pause-on-suspend/post-resume frame to observe; Plasma simply stops presenting
+  frames while the machine sleeps.
+
+### What the clamp guarantees if a gap is ever seen
+
+`SimulationHost::advanceTo(elapsed, maxBacklogSeconds = 0.25)`
+(`src/worldservice/simhost.cpp:143-170`) converts the real delta into simulated
+time, then, if the unstepped backlog exceeds the clamp, restarts stepping from
+`target - 0.25 s`. The step loop is also guard-limited to
+`0.25 / fixedStep + 8`. Therefore a single large elapsed jump advances the
+World by **at most ~30 fixed steps (0.25 s of World and cycle time)** no matter
+how large the jump was. The one-hour cycle cannot leap forward, cannot skip a
+phase and cannot cross a cycle boundary from a suspend gap; repeated gaps each
+resume with one bounded catch-up, not a compounded flood.
+
+### Regression test (`tests/simhost_resume.cpp`)
+
+`worldservice-resume` is a real-`galactic::World` / real-`gc::SimulationHost`
+test with seed `0xC0FFEE`; no test-only seam in product code. It asserts:
+
+1. after one second of 4 ms service cadence, a six-hour jump advances at most
+   the clamp (and does not replay the jump), with cycle phase/index unchanged;
+2. the default clamp (no explicit argument) is the same bound;
+3. normal 4 ms cadence still yields ~120 steps per real second, before and
+   after the jump;
+4. after a clamped resume, ten minutes of ordinary 4 ms cadence add ten
+   minutes of simulated time (one second per second), and a later multi-hour
+   gap clamps again instead of compounding.
+
+Real output, 2026-12-10, branch `gc/resume`:
+
+```
+$ ./build/worldservice-resume
+suspend gap 6h: +29 fixed steps, +0.241667 s World time, +0.241667 s cycle time, cycleIndex=0
+worldservice-resume: 24 checks passed
+```
+
+29 rather than 30 steps is floating-point rounding at the sixth hour (the
+final step would overshoot the clamp bound); the test allows ±1 step and
+forbids anything proportional to the jump. Under CTest the same test passes as
+`worldservice-resume` (1/1, ~0.08 s).
+
+### Explicitly not implemented
+
+There is **no user-facing pause**: no `speed = 0` (rejected by
+`kMinSpeedMultiplier = 0.01`), no `Paused` D-Bus property, no settings
+checkbox. A pause toggle is a **separate feature awaiting a DK decision**; it
+is out of scope for #22's suspend/resume behaviour and this change does not
+add one.
+
+### What remains open
+
+- A user pause/resume feature (wire method or property + settings UI). Needs a
+  product decision; deliberately not designed here.
+- Real-GPU and mixed-DPR behaviour: see `docs/live-session.md` for the manual
+  checks DK must approve and run; nothing in this repo has been measured on the
+  live session.
+- Runtime output hotplug: nested KWin fixes its output count for its lifetime.
+  The client publishes topology on each service owner epoch; a hotplugged
+  output after the first `SetTopology` is not expected to resize the existing
+  World (first writer wins), so a live observation is the next step, not a
+  claim.
+
 ## Native resolution / DPR path
 
 - The root is `WallpaperItem`; Plasma seeds its `width`/`height` from the
