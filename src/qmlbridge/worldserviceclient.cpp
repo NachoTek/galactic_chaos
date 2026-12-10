@@ -237,10 +237,24 @@ void WorldServiceClient::applyDelta(qulonglong tick, qulonglong elapsedUsec,
         return;
     }
 
+    bool modified = false;
     for (const QVariant &entry : changes) {
         const QVariantMap change = entry.toMap();
         const QString id = change.value(QStringLiteral("id")).toString();
         if (id.isEmpty()) {
+            continue;
+        }
+        // Lifecycle tombstone (#24): drop the object. The v1 decoder tolerates
+        // unknown keys, so a client that did not understand `removed` would
+        // simply keep its stale object; we honour it.
+        if (change.value(QStringLiteral("removed")).toBool()) {
+            for (int i = 0; i < m_objects.size(); ++i) {
+                if (m_objects.at(i).toMap().value(QStringLiteral("id")).toString() == id) {
+                    m_objects.removeAt(i);
+                    modified = true;
+                    break;
+                }
+            }
             continue;
         }
         bool replaced = false;
@@ -253,14 +267,18 @@ void WorldServiceClient::applyDelta(qulonglong tick, qulonglong elapsedUsec,
                 }
                 m_objects[i] = existing;
                 replaced = true;
+                modified = true;
                 break;
             }
         }
         if (!replaced) {
             m_objects.append(change);
+            modified = true;
         }
     }
-    Q_EMIT objectsChanged();
+    if (modified) {
+        Q_EMIT objectsChanged();
+    }
 }
 
 void WorldServiceClient::onSnapshotReply(const QDBusMessage &message)

@@ -16,7 +16,13 @@ is therefore not available.
   cursor and refetches a Snapshot whenever the well-known name owner changes
   (service start/restart). Nested `a{sv}`/`av` payloads are decoded through
   `dbusdecode.cpp`, reusing the pattern proven in
-  `tests/worldservice-client-cpp.cpp`.
+  `tests/worldservice-client-cpp.cpp`. Since the additive v1.1 lifecycle
+  extension (#24) a delta change may carry `removed: true`; the client drops
+  that object and emits `objectsChanged()`, so a supernova, a dissipated black
+  hole or a Big Bang restart removes objects from an already-connected client
+  without waiting for a Snapshot. Object `kind` values include `star`,
+  `central`, `nebula`, `supernova-remnant` and `blackhole`, each with
+  `x`/`y`/`radius`/`brightness`/`r`/`g`/`b`.
 - `TopologySource` (abstract) — explicit, injectable output-topology ingestion
   interface; `outputs()` returns a complete view set and `outputsChanged()`
   signals a change.

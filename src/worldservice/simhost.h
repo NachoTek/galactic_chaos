@@ -3,6 +3,11 @@
 // real clock, and decimates publication to a bounded rate. Only objects whose
 // rendered state changed since the previous publish are emitted, so D-Bus
 // traffic is coalesced instead of one message per 1/120 s physics tick.
+//
+// Lifecycle (#24): a publish also carries tombstones for objects that vanished
+// since the previous publish (supernova, capture, dissipation, galaxy
+// consumption, big bang). A tombstone is the object's `{id, kind}` dict plus
+// `removed: true`; see docs/spec.md "Ticket #24".
 #pragma once
 
 #include "core/topology.h"
@@ -18,20 +23,35 @@
 
 namespace gc {
 
+// Render kinds published on the wire. The numeric values match the core's
+// galactic::RenderKind (src/core/viewmodel.h) so the mapping stays obvious.
+enum class RenderKind : int {
+    Star = 0,
+    CentralMass = 1,
+    Nebula = 2,
+    SupernovaRemnant = 3,
+    BlackHole = 4,
+};
+
 // A rendered body in signed logical World coordinates, matching the core's
 // RenderObject semantics (see src/core/viewmodel.h) so the service publishes
 // exactly what the render seam would produce.
 struct ObjectState {
     std::uint64_t id = 0;
-    int kind = 0; // 0 = star, 1 = central mass
+    RenderKind kind = RenderKind::Star;
     double x = 0.0;
     double y = 0.0;
     double radius = 0.0;
     double brightness = 0.0;
+    // Colour character, linear-ish 0..1 (clouds and galaxy-tinted stars).
+    double red = 1.0;
+    double green = 1.0;
+    double blue = 1.0;
 };
 
-// One published tick: the objects that changed since the previous publish plus
-// the full current object set (for snapshots).
+// One published tick: the object states that changed since the previous
+// publish, any removal tombstones, and the full current object set (for
+// snapshots). `changed` holds tombstones first, then changed/added objects.
 struct PublishFrame {
     std::uint64_t tick = 0;
     qulonglong elapsedUsec = 0;
@@ -39,9 +59,17 @@ struct PublishFrame {
     QVariantList all;
 };
 
-// Renders an object to the frozen v1 object dict: id + x + y (required) plus
-// kind/radius/brightness extras the client may carry.
+// Wire name of a render kind: "star", "central", "nebula",
+// "supernova-remnant", "blackhole".
+const char *kindName(RenderKind kind);
+
+// Renders an object to the v1 object dict: id + x + y (required) plus
+// kind/radius/brightness/r/g/b extras the client may carry.
 QVariantMap objectToMap(const ObjectState &object);
+
+// A tombstone for an object that no longer exists. `kind` is the kind string
+// it had, so a client can report what it dropped.
+QVariantMap tombstonesToMap(std::uint64_t id, RenderKind kind);
 
 class SimulationHost {
 public:
@@ -66,7 +94,9 @@ public:
     bool publishDue(double nowSeconds, double intervalSeconds) const;
 
     // Build a publish frame: compare current object state against the last
-    // published state and emit only changed objects. Records the new baseline.
+    // published state, emit removal tombstones for objects that disappeared
+    // and changed dicts for objects that appeared or changed. Records the new
+    // baseline.
     PublishFrame publish(double nowSeconds);
 
     void stepOnce() { world_.step(); }

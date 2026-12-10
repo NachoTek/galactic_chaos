@@ -175,6 +175,48 @@ struct DeltaEntry {
     QVariantList changes;
 };
 
+// Deterministic test knobs for World generation (#24). Only the fields the
+// lifecycle tests need are exposed; everything else keeps WorldConfig defaults.
+// Format: comma-separated key=value pairs.
+bool applyWorldConfig(const QString &spec, galactic::WorldConfig *config, QString *error)
+{
+    for (const QString &pair : spec.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+        const int eq = pair.indexOf(QLatin1Char('='));
+        if (eq <= 0) {
+            if (error) {
+                *error = QStringLiteral("invalid world-config entry: %1").arg(pair);
+            }
+            return false;
+        }
+        const QString key = pair.left(eq).trimmed();
+        bool ok = false;
+        const double value = pair.mid(eq + 1).trimmed().toDouble(&ok);
+        if (!ok || !std::isfinite(value)) {
+            if (error) {
+                *error = QStringLiteral("invalid world-config value: %1").arg(pair);
+            }
+            return false;
+        }
+        if (key == QLatin1String("cycle-seconds") && value > 0.0) {
+            config->cycle.cycleDurationSeconds = value;
+        } else if (key == QLatin1String("collapse-seconds") && value > 0.0) {
+            config->cycle.collapseDurationSeconds = value;
+        } else if (key == QLatin1String("star-lifespan") && value > 0.0) {
+            config->massiveStarLifespan = value;
+        } else if (key == QLatin1String("max-star-mass") && value > 0.0) {
+            config->maxStarMass = value;
+        } else if (key == QLatin1String("blackhole-star-mass") && value > 0.0) {
+            config->blackHoleStarMassThreshold = value;
+        } else {
+            if (error) {
+                *error = QStringLiteral("unknown world-config key: %1").arg(key);
+            }
+            return false;
+        }
+    }
+    return true;
+}
+
 QVariantMap deltaEntryMap(const DeltaEntry &entry)
 {
     QVariantMap map;
@@ -206,9 +248,10 @@ class WorldService final : public QObject
 public:
     WorldService(const galactic::Topology &topology, std::uint64_t seed,
                  double publishIntervalSeconds, std::size_t logLimit,
-                 double speed = 1.0, QObject *parent = nullptr)
+                 double speed = 1.0, const galactic::WorldConfig &config = {},
+                 QObject *parent = nullptr)
         : QObject(parent)
-        , m_sim(topology, seed)
+        , m_sim(topology, seed, config)
         , m_topology(topology)
         , m_views(topologyViewList(topology))
         , m_publishInterval(publishIntervalSeconds)
@@ -398,6 +441,7 @@ int main(int argc, char **argv)
     double publishInterval = 1.0 / 30.0;
     std::size_t logLimit = 600;
     double speed = 1.0;
+    galactic::WorldConfig worldConfig;
     int benchmarkSteps = 0;
 
     for (int i = 1; i < argc; ++i) {
@@ -445,6 +489,11 @@ int main(int argc, char **argv)
             }
         } else if (arg == QLatin1String("--benchmark") && next(&value)) {
             benchmarkSteps = value.toInt();
+        } else if (arg == QLatin1String("--world-config") && next(&value)) {
+            if (!applyWorldConfig(value, &worldConfig, &error)) {
+                std::fprintf(stderr, "worldservice: %s\n", error.toLocal8Bit().constData());
+                return 6;
+            }
         }
     }
 
@@ -477,6 +526,13 @@ int main(int argc, char **argv)
             speed = parsed;
         }
     }
+    if (qEnvironmentVariableIsSet("GALACTIC_CHAOS_WORLD_CONFIG")) {
+        if (!applyWorldConfig(qEnvironmentVariable("GALACTIC_CHAOS_WORLD_CONFIG"), &worldConfig,
+                              &error)) {
+            std::fprintf(stderr, "worldservice: %s\n", error.toLocal8Bit().constData());
+            return 6;
+        }
+    }
 
     std::fprintf(stderr,
                  "worldservice: topology=%s outputs=[%s] seed=%llu publish_hz=%.2f log_ticks=%zu speed=%.2fx\n",
@@ -500,7 +556,8 @@ int main(int argc, char **argv)
         return 3;
     }
 
-    auto *service = new WorldService(topology, seed, publishInterval, logLimit, speed, &app);
+    auto *service = new WorldService(topology, seed, publishInterval, logLimit, speed, worldConfig,
+                                     &app);
     if (!bus.registerObject(QString::fromLatin1(kObjectPath), service,
                             QDBusConnection::ExportAllSlots | QDBusConnection::ExportAllSignals
                                 | QDBusConnection::ExportAllProperties)) {
