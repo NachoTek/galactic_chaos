@@ -128,3 +128,21 @@ Slice 2 adds the project-owned QML extension module and wires the wallpaper pack
 **Proven by CTest:** `qmlbridge-topology` (C++ Qt Test: negative origins, gap, mixed DPR, half-open seam clipping, atomic hotplug with coordinate preservation, invalid-input rejection, JSON provider) and `worldservice-qml-bridge` (dbus-run-session, real `galactic-chaos-worldservice` binary, QML module imported from the build tree: Ready state, object receipt, delta tick advance, QueryDelta catch-up, snapshot refresh, topology/seam math, atomic hotplug). All tests are discovered and run.
 
 **Not proven / not done:** live Plasma wallpaper loading (no disposable Plasma runtime; `plasmashell --replace` is forbidden), real compositor topology delivery, multi-process World continuity beyond the shared bus, and any simulation behavior — the service's `star-1` remains fixture state. Visual polish is a separate ticket.
+
+## Ticket 20 — real simulation behind the WorldService (implementation)
+
+The session-bus WorldService now hosts the real headless simulation from `src/core` (consumed as-is; `src/core` is unmodified). `src/worldservice/simhost.{h,cpp}` is a service-side adapter that owns a `galactic::World` sized from the configured topology union, steps it at the core's fixed 1/120 s cadence on a real clock, and produces publish frames.
+
+**Topology input:** `--topology <path>` / `--topology-json <json>`, or `GALACTIC_CHAOS_TOPOLOGY` / `GALACTIC_CHAOS_TOPOLOGY_JSON`; default is two adjacent 1920×1080 outputs (`DP-1` at 0,0 and `DP-2` at 1920,0). Seed: `--seed` or `GALACTIC_CHAOS_SEED` (default `0x5EED`). Publish rate: `--publish-hz` (default 30). Change-log depth: `--log-ticks` (default 600).
+
+**D-Bus traffic control:** physics stays at 1/120 s; publication is decimated to ~30 Hz and coalesced. Each `Delta(t, t, aa{sv})` carries only objects whose rendered state changed since the previous publish. A bounded ring of the last 600 published ticks backs `QueryDelta`; a cursor older than the retained window returns `fromTick > cursor` so the client falls back to `Snapshot()`, and a cursor ahead of the authority returns `toTick < cursor` (epoch mismatch → Snapshot). The frozen v1 bus/object/interface names and method signatures are unchanged; object dicts keep `id` + `x` + `y` (signed logical World coordinates) and add `kind`/`radius`/`brightness`. `Snapshot()` additionally returns a `views` array (configured output rectangles); the frozen decoder ignores unknown keys.
+
+**Measured payload/CPU sanity** (`worldservice-benchmark`, 3600 fixed ticks = 30 simulated seconds, CPU time via `std::clock`):
+- default two-output world: 78 objects, 850 published ticks (28.33 Delta/s), 69.0 objects per Delta, ≈129 KB/s approximate marshalled payload, 25.9 µs CPU per physics step, 109.8 µs CPU per publish.
+- three-output (≈6.4 M logical px²) world: 174 objects, 154.0 objects per Delta, ≈290 KB/s, 57.3 µs CPU per physics step, 242.5 µs CPU per publish.
+
+These are single-run indicative numbers, not a 60 fps/render claim (#16).
+
+**Proven by CTest:** `worldservice-clients-cpp` (real service: id stability, QueryDelta catch-up, future-cursor fallback signalling, live motion), `worldservice-seam` (two adjacent outputs, a body planted and stepped across the shared edge with continuous World coordinates and consistent half-open clipping on both views), `worldservice-benchmark` (objects, Delta/s, objects/Delta, CPU per step/publish, payload estimate), and `worldservice-qml-bridge` still green against the real service (Ready, many objects, Delta tick advance, live object motion, catch-up, snapshot refresh, topology/seam math, atomic hotplug). `main.qml` draws the live objects as kind-aware glowing points projected through the topology model; the static placeholder remains the fallback.
+
+**Not proven / out of scope:** live Plasma wallpaper loading, real compositor topology delivery (the topology is configured/injected, not discovered from KWin), multi-process continuity beyond one session bus, and visual polish (#15) / 60 fps (#16).

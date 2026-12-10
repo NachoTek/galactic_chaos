@@ -35,8 +35,8 @@ TestCase {
         tryCompare(client, "status", WorldServiceClient.Ready, 8000)
         verify(client.tick > 0, "tick advanced")
         verify(client.revision >= 1, "snapshot revision present")
-        compare(client.objects.length, 1, "fixture has one object")
-        compare(client.objects[0].id, "star-1")
+        verify(client.objects.length > 1, "real simulation publishes many objects")
+        verify(client.objects[0].id.length > 0, "objects carry stable string ids")
         verify(client.objects[0].x !== undefined)
         verify(client.objects[0].y !== undefined)
         compare(client.lastError, "")
@@ -50,6 +50,25 @@ TestCase {
         verify(client.cursor > 0)
     }
 
+    function test_02b_liveObjectsMove() {
+        // The service hosts the real core simulation, so object positions must
+        // change between published ticks under the fixed seed.
+        var snapshot = {}
+        for (var i = 0; i < client.objects.length; ++i)
+            snapshot[client.objects[i].id] = { x: client.objects[i].x, y: client.objects[i].y }
+        var startTick = client.tick
+        tryVerify(function() { return client.tick > startTick + 2 }, 8000,
+                  "several published ticks elapse")
+        var moved = 0
+        for (var j = 0; j < client.objects.length; ++j) {
+            var o = client.objects[j]
+            var was = snapshot[o.id]
+            if (was && (was.x !== o.x || was.y !== o.y))
+                ++moved
+        }
+        verify(moved > 0, "live simulation objects moved between snapshots")
+    }
+
     function test_03_catchUpFromCursor() {
         var before = client.tick
         client.catchUp()
@@ -61,10 +80,12 @@ TestCase {
 
     function test_04_refreshFetchesSnapshot() {
         var before = client.tick
+        var firstId = client.objects[0].id
         client.refresh()
         tryVerify(function() { return client.tick >= before }, 8000,
                   "Snapshot refresh completed")
-        compare(client.objects[0].id, "star-1")
+        compare(client.objects[0].id, firstId)
+        verify(client.objects.length > 1)
     }
 
     function test_05_topologyTransformsAndSeam() {

@@ -4,45 +4,166 @@
 #include <QDBusInterface>
 #include <QDBusReply>
 #include <QDBusVariant>
-#include <QVariantMap>
+#include <QSet>
+#include <QString>
+#include <QThread>
 #include <QVariantList>
-#include <cassert>
+#include <QVariantMap>
+#include <cstdio>
+#include <cstdlib>
 #include <iostream>
 
+// Client proof against the real WorldService (Ticket #20): the service now
+// publishes live simulated state, not a single star fixture.
+//
 // Wire format (QtDBus): "objects" arrives as variant holding av (array of
-// variants), each element a variant holding a{sv}. Scalar variants decode
-// automatically, but nested array/map content stays QDBusArgument and must be
-// streamed explicitly: unwrap each element, then use QDBusArgument's
-// associative-container extractor (qdbusargument.h) for the map.
-// This decode pattern is what the future QML bridge module will reuse.
-static QVariantList decodeObjects(const QVariant &v) {
- QVariantList out;
- QDBusArgument outer = v.value<QDBusArgument>();
- outer.beginArray();
- while (!outer.atEnd()) {
-  QDBusVariant wrap; outer >> wrap;
-  QDBusArgument inner = wrap.variant().value<QDBusArgument>();
-  QVariantMap m; inner >> m;
-  out.append(m);
- }
- outer.endArray();
- return out;
+// variants), each element a variant holding a{sv}. Nested array/map content
+// stays QDBusArgument and must be streamed explicitly.
+static QVariantList decodeObjects(const QVariant &v)
+{
+    QVariantList out;
+    QDBusArgument outer = v.value<QDBusArgument>();
+    outer.beginArray();
+    while (!outer.atEnd()) {
+        QDBusVariant wrap;
+        outer >> wrap;
+        QDBusArgument inner = wrap.variant().value<QDBusArgument>();
+        QVariantMap m;
+        inner >> m;
+        out.append(m);
+    }
+    outer.endArray();
+    return out;
 }
 
-static QVariantMap call(const char *method, QVariant arg = {}) {
- QDBusInterface api("org.nachotek.GalacticChaos.WorldService", "/org/nachotek/GalacticChaos/World", "org.nachotek.GalacticChaos.World1", QDBusConnection::sessionBus());
- QDBusReply<QVariantMap> reply = arg.isValid() ? api.call(method,arg) : api.call(method);
- if (!reply.isValid()) { std::cerr << reply.error().message().toStdString() << '\n'; std::abort(); }
- return reply.value();
+static QVariantMap call(const char *method, QVariant arg = {})
+{
+    QDBusInterface api("org.nachotek.GalacticChaos.WorldService",
+                       "/org/nachotek/GalacticChaos/World",
+                       "org.nachotek.GalacticChaos.World1", QDBusConnection::sessionBus());
+    QDBusReply<QVariantMap> reply = arg.isValid() ? api.call(method, arg) : api.call(method);
+    if (!reply.isValid()) {
+        std::cerr << reply.error().message().toStdString() << '\n';
+        std::abort();
+    }
+    return reply.value();
 }
-int main(int argc,char **argv) {
- QCoreApplication app(argc,argv);
- const QString mode = argc > 1 ? argv[1] : "read";
- auto snap=call("Snapshot"); auto objs=decodeObjects(snap["objects"]); assert(!objs.empty()); auto star=objs.first().toMap();
- if(mode=="fixture") {
-  struct O { const char *id; int x,y,w,h; bool visible; } outs[]={{"DP-3",0,1032,1920,1080,false},{"DP-2",1920,1080,1920,1080,false},{"DP-1",1920,0,1920,1080,false},{"HDMI-A-1",3840,626,1080,1920,false}};
-  for(auto o:outs){bool v=star["x"].toDouble()>=o.x&&star["x"].toDouble()<o.x+o.w&&star["y"].toDouble()>=o.y&&star["y"].toDouble()<o.y+o.h; assert(v==o.visible);}
- }
- if(mode=="delta") { auto d=call("QueryDelta",snap["tick"]); assert(d["fromTick"].toULongLong()==snap["tick"].toULongLong()); assert(d["toTick"].toULongLong()>=d["fromTick"].toULongLong()); }
- std::cout<<snap["tick"].toULongLong()<<" "<<star["x"].toDouble()<<" "<<star["y"].toDouble()<<"\n";
+
+static QSet<QString> idsOf(const QVariantList &objects)
+{
+    QSet<QString> ids;
+    for (const QVariant &entry : objects) {
+        ids.insert(entry.toMap().value(QStringLiteral("id")).toString());
+    }
+    return ids;
+}
+
+int main(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    const QString mode = argc > 1 ? QString::fromLocal8Bit(argv[1]) : QStringLiteral("read");
+
+    auto snap = call("Snapshot");
+    auto objects = decodeObjects(snap[QStringLiteral("objects")]);
+    if (objects.isEmpty()) {
+        std::cerr << "Snapshot returned no objects\n";
+        return 1;
+    }
+    const qulonglong tick = snap[QStringLiteral("tick")].toULongLong();
+    const QVariantMap first = objects.first().toMap();
+    const QString firstId = first.value(QStringLiteral("id")).toString();
+
+    if (mode == QLatin1String("read")) {
+        if (tick == 0) {
+            std::cerr << "tick did not advance from the epoch\n";
+            return 1;
+        }
+        if (firstId.isEmpty() || !first.contains(QStringLiteral("x"))
+            || !first.contains(QStringLiteral("y"))) {
+            std::cerr << "object is missing id/x/y\n";
+            return 1;
+        }
+        std::printf("%llu %d %s\n", static_cast<unsigned long long>(tick), int(objects.size()),
+                    firstId.toLocal8Bit().constData());
+        return 0;
+    }
+
+    if (mode == QLatin1String("stable")) {
+        // Stable ids: a second Snapshot describes the same object set.
+        auto snap2 = call("Snapshot");
+        auto objects2 = decodeObjects(snap2[QStringLiteral("objects")]);
+        if (idsOf(objects) != idsOf(objects2)) {
+            std::cerr << "object id set changed between snapshots\n";
+            return 1;
+        }
+        std::printf("%d stable\n", int(objects.size()));
+        return 0;
+    }
+
+    if (mode == QLatin1String("delta")) {
+        if (tick == 0) {
+            std::cerr << "tick did not advance\n";
+            return 1;
+        }
+        // Catch-up from the current cursor: fromTick must not exceed it and the
+        // reply must reach at least the cursor tick.
+        auto d = call("QueryDelta", QVariant::fromValue<qulonglong>(tick));
+        const qulonglong from = d[QStringLiteral("fromTick")].toULongLong();
+        const qulonglong to = d[QStringLiteral("toTick")].toULongLong();
+        if (from > tick || to < tick) {
+            std::cerr << "QueryDelta did not cover the cursor\n";
+            return 1;
+        }
+        // A future cursor is an epoch mismatch: toTick must fall behind it so a
+        // conforming client falls back to a Snapshot.
+        const qulonglong future = tick + 1000000ULL;
+        auto f = call("QueryDelta", QVariant::fromValue<qulonglong>(future));
+        if (f[QStringLiteral("toTick")].toULongLong() >= future) {
+            std::cerr << "future cursor was not signalled as a gap\n";
+            return 1;
+        }
+        std::printf("delta from=%llu to=%llu covered=1 fallback=1\n",
+                    static_cast<unsigned long long>(from), static_cast<unsigned long long>(to));
+        return 0;
+    }
+
+    if (mode == QLatin1String("motion")) {
+        QThread::msleep(350);
+        auto snap2 = call("Snapshot");
+        auto objects2 = decodeObjects(snap2[QStringLiteral("objects")]);
+        const qulonglong tick2 = snap2[QStringLiteral("tick")].toULongLong();
+        if (tick2 <= tick) {
+            std::cerr << "tick did not advance during the observation window\n";
+            return 1;
+        }
+        if (idsOf(objects) != idsOf(objects2)) {
+            std::cerr << "object id set changed while stepping\n";
+            return 1;
+        }
+        QVariantMap byId;
+        for (const QVariant &entry : objects) {
+            const QVariantMap m = entry.toMap();
+            byId.insert(m.value(QStringLiteral("id")).toString(), m);
+        }
+        int moved = 0;
+        for (const QVariant &entry : objects2) {
+            const QVariantMap m = entry.toMap();
+            const QVariantMap before = byId.value(m.value(QStringLiteral("id")).toString()).toMap();
+            if (before.value(QStringLiteral("x")).toDouble() != m.value(QStringLiteral("x")).toDouble()
+                || before.value(QStringLiteral("y")).toDouble() != m.value(QStringLiteral("y")).toDouble()) {
+                ++moved;
+            }
+        }
+        if (moved == 0) {
+            std::cerr << "no object moved while the simulation stepped\n";
+            return 1;
+        }
+        std::printf("motion tick %llu -> %llu moved=%d objects=%d\n",
+                    static_cast<unsigned long long>(tick), static_cast<unsigned long long>(tick2),
+                    moved, int(objects2.size()));
+        return 0;
+    }
+
+    std::cerr << "unknown mode\n";
+    return 2;
 }
