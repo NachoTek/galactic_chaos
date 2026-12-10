@@ -56,6 +56,7 @@ add_library(galactic-core STATIC
     src/core/galaxy_catalog.cpp
     src/core/world.cpp
     src/core/viewmodel.cpp
+    src/core/speed.cpp
 )
 target_include_directories(galactic-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_features(galactic-core PUBLIC cxx_std_17)
@@ -110,3 +111,16 @@ add_executable(core-supernovae tests/core/test_supernovae.cpp)
 target_link_libraries(core-supernovae PRIVATE galactic-core)
 target_compile_features(core-supernovae PRIVATE cxx_std_17)
 add_test(NAME core-supernovae COMMAND core-supernovae)
+
+# --- Ticket #11: runtime debug speed control -------------------------------
+add_executable(core-speed-control tests/core/test_speed.cpp)
+target_link_libraries(core-speed-control PRIVATE galactic-core)
+target_compile_features(core-speed-control PRIVATE cxx_std_17)
+add_test(NAME core-speed-control COMMAND core-speed-control)
+
+# Ticket #11: the service adapter honours the same invariant (Qt Core only).
+add_executable(worldservice-speed tests/test_simhost_speed.cpp src/worldservice/simhost.cpp)
+target_include_directories(worldservice-speed PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/core)
+target_link_libraries(worldservice-speed PRIVATE galactic-core Qt6::Core)
+target_compile_features(worldservice-speed PRIVATE cxx_std_17)
+add_test(NAME worldservice-speed COMMAND worldservice-speed)

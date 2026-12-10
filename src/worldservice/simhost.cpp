@@ -62,7 +62,15 @@ SimulationHost::SimulationHost(const galactic::Topology &topology, std::uint64_t
 
 void SimulationHost::advanceTo(double elapsedSeconds, double maxBacklogSeconds)
 {
-    const double target = elapsedSeconds;
+    // Real time is scaled by the debug multiplier into simulated time; the
+    // fixed logical timestep itself is never scaled (#11).
+    double realDelta = elapsedSeconds - realClockSeconds_;
+    realClockSeconds_ = elapsedSeconds;
+    if (!(realDelta > 0.0) || !std::isfinite(realDelta)) {
+        return;
+    }
+    simulatedClockSeconds_ += realDelta * speedControl_.speed();
+    const double target = simulatedClockSeconds_;
     if (target <= steppedTo_ + galactic::kFixedTimestepSeconds) {
         return;
     }
