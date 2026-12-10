@@ -7,15 +7,23 @@ namespace galactic {
 
 namespace {
 
+bool insideView(const RenderFrame &frame, bool clip, double x, double y)
+{
+    if (!clip) {
+        return true;
+    }
+    return x >= frame.viewX && x < frame.viewX + frame.viewWidth && y >= frame.viewY
+        && y < frame.viewY + frame.viewHeight;
+}
+
 void appendGalaxy(RenderFrame &frame, const Galaxy &galaxy, bool clip)
 {
-    const auto inside = [&frame, clip](double x, double y) {
-        if (!clip) {
-            return true;
-        }
-        return x >= frame.viewX && x < frame.viewX + frame.viewWidth && y >= frame.viewY
-            && y < frame.viewY + frame.viewHeight;
-    };
+    const auto inside = [&frame, clip](double x, double y) { return insideView(frame, clip, x, y); };
+
+    double cr = 1.0;
+    double cg = 1.0;
+    double cb = 1.0;
+    galaxyColorRgb(galaxy.color, cr, cg, cb);
 
     if (inside(galaxy.central.position.x, galaxy.central.position.y)) {
         RenderObject body;
@@ -25,6 +33,10 @@ void appendGalaxy(RenderFrame &frame, const Galaxy &galaxy, bool clip)
         body.y = galaxy.central.position.y;
         body.radius = 1.5 + std::log10(std::max(galaxy.central.mass, 1.0)) * 0.6;
         body.brightness = 1.0;
+        // The central mass reads a little hotter than its galaxy's stars.
+        body.red = std::min(cr + 0.15, 1.0);
+        body.green = std::min(cg + 0.15, 1.0);
+        body.blue = std::min(cb + 0.15, 1.0);
         frame.objects.push_back(body);
     }
 
@@ -40,6 +52,9 @@ void appendGalaxy(RenderFrame &frame, const Galaxy &galaxy, bool clip)
         body.radius = 0.4 + std::sqrt(std::max(star.mass, 0.0)) * 0.18;
         // Cooler, dimmer as a star ages relative to its lifespan.
         body.brightness = std::clamp(1.0 - star.age / 1800.0, 0.15, 1.0);
+        body.red = cr;
+        body.green = cg;
+        body.blue = cb;
         frame.objects.push_back(body);
     }
 }

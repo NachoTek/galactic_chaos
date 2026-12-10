@@ -33,6 +33,8 @@ struct WorldConfig {
     // Central mass range (varied per galaxy).
     double minCentralMass = 1200.0;
     double maxCentralMass = 4800.0;
+    // Place the curated real anchors before procedural fillers (#5).
+    bool includeAnchors = true;
 };
 
 class World {

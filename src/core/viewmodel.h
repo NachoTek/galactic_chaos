@@ -24,6 +24,10 @@ struct RenderObject {
     double y = 0.0;
     double radius = 0.0;     // drawn radius in logical pixels
     double brightness = 0.0; // 0..1
+    // Colour character, linear-ish 0..1. Defaults to white.
+    double red = 1.0;
+    double green = 1.0;
+    double blue = 1.0;
 };
 
 // A complete frame for one view of the World.
