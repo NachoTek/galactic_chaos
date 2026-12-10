@@ -62,10 +62,11 @@ WorldConfig compressedConfig()
     config.cycle.depletionStartFraction = 0.50;
     config.cycle.blackHoleStartFraction = 0.75;
     config.cycle.collapseDurationSeconds = 0.5;
-    // No dust is consumed here, so the endgame comes from the cycle horizon.
+    // No dust is consumed here, so the endgame comes from the safety fallback.
     config.dust.starFormationMeanIntervalSeconds = 0.0;
+    config.cycle.endgameSafetyHorizonSeconds = 4.0;
     // No galaxy is guaranteed to be a black hole; require all of them so the
-    // dust/black-hole condition cannot fire in this timing test.
+    // dominance reporting stays distinct from the trigger.
     config.cycle.blackHoleDominanceFraction = 1.0;
     return config;
 }
@@ -192,7 +193,7 @@ int main()
         CHECK(world.tick() > 0); // the authority clock keeps running
     }
 
-    // --- Endgame needs dust depletion AND black-hole dominance -------------
+    // --- Endgame is triggered by dust depletion (#26) ---------------------
     {
         WorldConfig config;
         config.dust.dustPerLogicalPixelSquared = 1.0 / 1000000.0;
@@ -264,7 +265,7 @@ int main()
         CHECK(sawDustDepleted);
         CHECK(recorder.count(EventKind::EndgameReached) == 1);
         CHECK(endgameDustDepleted); // dust must be gone before the endgame
-        CHECK(endgameAt >= config.cycle.blackHoleStartFraction * config.cycle.cycleDurationSeconds);
+        CHECK(endgameAt > 0.0);
         CHECK(recorder.count(EventKind::BigBang) == 1);
         CHECK(restartObserved);
         CHECK(restartTick > 0);

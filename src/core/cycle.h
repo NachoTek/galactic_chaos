@@ -2,11 +2,20 @@
 //
 // A Cycle is a pure clock/detector over a World. It never steps physics; the
 // World calls it once per fixed step. It advances the cycle clock, reports
-// phase changes, detects the endgame (dust depleted and black holes dominate
-// during the black-hole epoch, or the cycle horizon) and, during the collapse
-// that follows the endgame, pulls the remaining matter toward the nearest
-// black hole. When the collapse has finished, advance() returns true and the
-// World restarts with a fresh, dust-filled universe derived from a new seed.
+// phase changes, detects the endgame and, during the collapse that follows it,
+// pulls the remaining matter toward the nearest black hole. When the collapse
+// has finished, advance() returns true and the World restarts with a fresh,
+// dust-filled universe derived from a new seed.
+//
+// The endgame is condition-triggered by the finite dust budget (#26): it fires
+// as soon as dust remaining falls to endgameDustFraction of the initial
+// reservoir. Black-hole dominance is a desired consequence reported in the
+// status, not a gate. The nominal cycleDurationSeconds is a calibration target
+// (~1 h) and drives the visual phase timeline; an actual run may end earlier
+// or later depending on the seeded randomness of star and galaxy formation.
+// endgameSafetyHorizonSeconds is a safety fallback only: it can stop a
+// pathological World that never depletes its dust, but it is never the normal
+// trigger.
 //
 // Everything is deterministic: the phase sequence, endgame decision and
 // restart are functions of the seed, config and step sequence only.
@@ -33,7 +42,9 @@ enum class CyclePhase : std::uint8_t {
 const char *cyclePhaseName(CyclePhase phase);
 
 struct CycleConfig {
-    // Nominal length of one full arc. "About one hour" by default (#12).
+    // Nominal length of one full arc. "About one hour" by default (#12). This
+    // is a calibration target and the basis for the visual phase timeline, not
+    // a trigger; a seeded run ends when its dust actually depletes (#26).
     double cycleDurationSeconds = 3600.0;
     // Phase boundaries as fractions of the cycle duration.
     double formationStartFraction = 0.10;
@@ -41,10 +52,16 @@ struct CycleConfig {
     double blackHoleStartFraction = 0.70;
     // How long the endgame collapse runs before the big bang, in seconds.
     double collapseDurationSeconds = 45.0;
-    // Dust is "depleted" when remaining/initial falls to this fraction.
+    // Tunable dust trigger (#26): dust is "depleted" when remaining/initial
+    // falls to this fraction. The endgame fires on this condition.
     double endgameDustFraction = 0.01;
-    // Share of galaxies whose central mass must be a black hole before black
-    // holes dominate. At least one black hole is always required.
+    // Safety fallback ONLY (#26): if a World still holds dust after this much
+    // cycle time, end it anyway so a pathological config cannot run forever.
+    // This must stay well above a normal seeded depletion time; it is never
+    // the normal trigger. Set 0 to disable the fallback entirely.
+    double endgameSafetyHorizonSeconds = 9000.0;
+    // Desired consequence reported in the status, not an endgame gate: the
+    // share of galaxies whose central mass is a black hole.
     double blackHoleDominanceFraction = 0.20;
     // Fraction of the remaining distance a star covers per second during the
     // collapse (1.0 = it reaches the black hole in one second).
@@ -59,9 +76,11 @@ struct CycleStatus {
     double elapsedTotal = 0.0;
     double cycleDuration = 0.0;
     double dustFraction = 0.0;
-    bool dustDepleted = false;
+    bool dustDepleted = false;     // dust at/below the tunable endgame fraction
     std::size_t blackHoleCount = 0;
     std::size_t galaxyCount = 0;
+    // Desired consequence, not a gate (#26): enough galaxies had black-hole
+    // central masses to call the scene black-hole dominated.
     bool blackHolesDominate = false;
     bool endgame = false;
 };

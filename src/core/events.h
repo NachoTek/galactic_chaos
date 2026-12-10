@@ -20,8 +20,12 @@ enum class EventKind : std::uint8_t {
     StarFlung = 11,         // an encounter unbound a star from its swarm
     CyclePhaseChanged = 12, // the cycle entered a new phase (#12); mass = new phase
     DustDepleted = 13,      // the finite dust budget is spent: formation ends (#12)
-    EndgameReached = 14,    // dust gone and black holes dominate: collapse begins (#12)
+    EndgameReached = 14,    // dust gone (or safety horizon): collapse begins (#12)
     BigBang = 15,           // a fresh dust-filled universe began (#13)
+    // --- Added this wave (#27). The 0-15 block above is frozen; every new
+    // kind starts at 16 so an existing numeric mapping can never be reused.
+    GalaxyFormed = 16,      // a nebula condensed into a new galaxy (#27)
+    StarMerged = 17,        // two massive stars merged and collapsed (#27)
 };
 
 struct Event {

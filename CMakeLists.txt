@@ -154,6 +154,15 @@ target_link_libraries(core-dust-cycle PRIVATE galactic-core)
 target_compile_features(core-dust-cycle PRIVATE cxx_std_17)
 add_test(NAME core-dust-cycle COMMAND core-dust-cycle)
 
+# #26/#27: dust-triggered endgame distribution (five seeds), run-time galaxy
+# formation and massive-star mergers. The five-seed probe steps ~an hour of
+# simulation per seed, so give it a generous timeout.
+add_executable(core-dust-endgame tests/core/test_dust_endgame.cpp)
+target_link_libraries(core-dust-endgame PRIVATE galactic-core)
+target_compile_features(core-dust-endgame PRIVATE cxx_std_17)
+add_test(NAME core-dust-endgame COMMAND core-dust-endgame)
+set_tests_properties(core-dust-endgame PROPERTIES TIMEOUT 300)
+
 # --- Ticket #7: supernovae and stellar evolution ---------------------------
 add_executable(core-supernovae tests/core/test_supernovae.cpp)
 target_link_libraries(core-supernovae PRIVATE galactic-core)

@@ -195,6 +195,18 @@ bool applyWorldConfig(const QString &spec, galactic::WorldConfig *config, QStrin
             config->maxStarMass = value;
         } else if (key == QLatin1String("blackhole-star-mass") && value > 0.0) {
             config->blackHoleStarMassThreshold = value;
+        } else if (key == QLatin1String("dust-per-pixel") && value >= 0.0) {
+            config->dust.dustPerLogicalPixelSquared = value;
+        } else if (key == QLatin1String("star-formation-interval") && value >= 0.0) {
+            config->dust.starFormationMeanIntervalSeconds = value;
+        } else if (key == QLatin1String("star-formation-cost") && value > 0.0) {
+            config->dust.starFormationDustCost = value;
+        } else if (key == QLatin1String("galaxy-formation-min-initial") && value >= 0.0) {
+            config->dust.galaxyFormationMinInitialDust = value;
+        } else if (key == QLatin1String("endgame-dust-fraction") && value >= 0.0) {
+            config->cycle.endgameDustFraction = value;
+        } else if (key == QLatin1String("endgame-safety-horizon") && value >= 0.0) {
+            config->cycle.endgameSafetyHorizonSeconds = value;
         } else {
             if (error) {
                 *error = QStringLiteral("unknown world-config key: %1").arg(key);

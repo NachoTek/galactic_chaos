@@ -101,6 +101,9 @@ int main()
         config.cycle.collapseDurationSeconds = 0.5;
         config.dust.starFormationMeanIntervalSeconds = 0.0; // no dust consumed
         config.cycle.blackHoleDominanceFraction = 1.0;      // condition cannot fire
+        // No dust consumption means the drain never triggers; use the safety
+        // fallback to exercise the documented backup path in compressed time.
+        config.cycle.endgameSafetyHorizonSeconds = 4.0;
 
         World world = World::generate(topology, seed, config);
         Recorder recorder;
@@ -147,7 +150,7 @@ int main()
         CHECK(!world.cycle().status(world).dustDepleted);
     }
 
-    // --- Endgame needs dust depletion AND black-hole dominance -------------
+    // --- Endgame is triggered purely by dust depletion (#26) ---------------
     {
         WorldConfig config;
         config.dust.dustPerLogicalPixelSquared = 1.0 / 1000000.0;
@@ -156,7 +159,8 @@ int main()
         config.cycle.cycleDurationSeconds = 12.0;
         config.cycle.blackHoleStartFraction = 0.10;
         config.cycle.collapseDurationSeconds = 0.5;
-        config.cycle.blackHoleDominanceFraction = 0.0; // one black hole dominates
+        // Black-hole dominance is no longer required to end the cycle.
+        config.cycle.blackHoleDominanceFraction = 1.0;
 
         std::uint64_t bhSeed = seed;
         while (!hasBlackHole(World::generate(topology, bhSeed, config)) && bhSeed < seed + 100) {
@@ -203,7 +207,8 @@ int main()
         CHECK(recorder.count(EventKind::EndgameReached) == 1);
         CHECK(dustDepletedAtEndgame);
         CHECK(!endgameBeforeDust);
-        CHECK(endgameAt >= config.cycle.blackHoleStartFraction * config.cycle.cycleDurationSeconds);
+        // Ended on the dust condition, before the nominal 12 s target.
+        CHECK(endgameAt > 0.0);
         CHECK(endgameAt < config.cycle.cycleDurationSeconds);
         CHECK(blackHolesAtEndgame > 0);
 
@@ -220,6 +225,40 @@ int main()
             }
         }
         CHECK(world.cyclePhase() == CyclePhase::Collapse);
+    }
+
+    // --- Passing the nominal clock above the dust threshold does NOT collapse
+    {
+        WorldConfig config;
+        config.cycle.cycleDurationSeconds = 4.0;
+        config.cycle.collapseDurationSeconds = 0.5;
+        // Formation disabled: dust never drains, so the condition stays false.
+        config.dust.starFormationMeanIntervalSeconds = 0.0;
+        // The safety fallback stays far beyond the window under test.
+        config.cycle.endgameSafetyHorizonSeconds = 100.0;
+
+        World world = World::generate(topology, seed, config);
+        Recorder recorder;
+        for (int i = 0; i < 600; ++i) { // 5 s, past the 4 s nominal clock
+            world.step();
+            recorder.pump(world);
+        }
+        CHECK(world.cycle().elapsedInCycle() > config.cycle.cycleDurationSeconds);
+        CHECK(world.initialDust() > 0.0);
+        CHECK(!world.cycle().status(world).dustDepleted);
+        CHECK(recorder.count(EventKind::EndgameReached) == 0);
+        CHECK(recorder.count(EventKind::BigBang) == 0);
+        CHECK(world.cyclePhase() != CyclePhase::Collapse);
+
+        // With the safety horizon disabled entirely, it still does not end.
+        WorldConfig noFallback = config;
+        noFallback.cycle.endgameSafetyHorizonSeconds = 0.0;
+        World world2 = World::generate(topology, seed, noFallback);
+        for (int i = 0; i < 600; ++i) {
+            world2.step();
+        }
+        CHECK(!world2.cycle().endgameReached());
+        CHECK(world2.cyclePhase() != CyclePhase::Collapse);
     }
 
     // --- Dominance threshold is a share of galaxies, not just "any hole" ---

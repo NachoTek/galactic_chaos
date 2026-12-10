@@ -55,8 +55,10 @@ struct WorldConfig {
     // Form black holes at all. Off is a pure gravity/supernova World.
     bool enableBlackHoles = true;
     // A star at or above this mass leaves a black hole when it collapses. The
-    // default sits above the default star-mass ceiling, so a default World only
-    // forms holes from central-mass collapse; raise maxStarMass to seed them.
+    // default sits above the default star-mass ceiling, so a single default
+    // star never seeds a hole; holes come first from star-star mergers whose
+    // combined mass crosses this threshold (#27), and later from central-mass
+    // collapse as the secondary route.
     double blackHoleStarMassThreshold = 18.0;
     // Fraction of the progenitor's mass retained by the hole at formation.
     double blackHoleSeedMassFactor = 0.5;
@@ -111,6 +113,32 @@ struct WorldConfig {
     double galaxyMergeFlingImpulse = 30.0;
     // One-hour cycle, endgame and restart timing (#12/#13).
     CycleConfig cycle;
+
+    // --- Star-star mergers and run-time galaxy formation (#27) -----------
+    // Enable massive-star mergers as the primary early source of black holes.
+    bool enableStarMergers = true;
+    // Both merging stars must be at least this massive (DK #27: "two massive
+    // stars"). With maxStarMass 12, a pair summing past
+    // blackHoleStarMassThreshold (18) collapses into the first hole.
+    double starMergerMinMass = 8.0;
+    // Capture reach as a fraction of the host galaxy radius, with an absolute
+    // floor in logical pixels. Small enough to stay rare.
+    double starMergerRadiusFactor = 0.12;
+    double starMergerRadiusMin = 3.0;
+    // Dynamical-friction inspiral: a massive pair inside this (larger) radius
+    // is drawn together over starMergerInspiralSeconds and eventually crosses
+    // the capture reach. This is what makes a mid-run first hole possible
+    // without making the capture radius itself unphysically large.
+    double starMergerInspiralRadiusFactor = 0.55;
+    double starMergerInspiralSeconds = 300.0;
+    // A star must have orbited at least this long before it can merge, so no
+    // hole appears in the opening moments.
+    double starMergerMinAgeSeconds = 200.0;
+    // Mergers are considered only after this much simulated time has elapsed.
+    // Deferring the route keeps the first hole out of the first minutes.
+    double starMergerStartSeconds = 200.0;
+    // Upper bound on mergers per galaxy per simulated hour at defaults; used
+    // only to document the rarity target, not enforced here.
 };
 
 // Scaled capture radius of a black hole: grows with the cube root of mass, so
@@ -172,6 +200,12 @@ public:
     std::uint64_t galaxyMerges() const { return galaxyMerges_; }
     std::size_t activeEncounterCount() const { return activeEncounters_.size(); }
 
+    // --- Run-time galaxy formation and stellar mergers (#27) --------------
+    // Galaxies condensed from nebulae after World generation.
+    std::uint64_t galaxiesFormedDuringRun() const { return galaxiesFormedDuringRun_; }
+    // Massive-star mergers that collapsed into a black hole.
+    std::uint64_t starMergers() const { return starMergers_; }
+
     std::uint64_t starCount() const;
     std::size_t centralMassCount() const; // one per galaxy by construction
     std::uint64_t nextObjectId() const { return nextObjectId_; }
@@ -191,11 +225,16 @@ private:
     void stepSwarms(double dtSeconds);
     // #8/#9: drift, feeding, shrinkage, galaxy consumption.
     void stepBlackHoles(double dtSeconds);
+    // #27: neighbourhood-restricted massive-star mergers (spatial buckets).
+    void stepStarMergers(double dtSeconds);
+    // #27: condense a dust-rich nebula into a new dwarf galaxy.
+    bool spawnGalaxyFromNebula(std::size_t nebulaIndex);
     // #9: a galaxy's black-hole central mass collapses into a roaming hole.
     void collapseCentralMasses();
     void updateBlackHoleHosts();
     void compactRemovedGalaxies(const std::vector<char> &removed);
     BlackHole *spawnBlackHole(const Star &progenitor, const Galaxy &galaxy);
+    BlackHole *spawnBlackHoleAtMass(double mass, const Vec2 &position, const Galaxy &galaxy);
     void feedBlackHole(BlackHole &blackHole, double mass, double gainCap);
     void absorbGalaxy(BlackHole &blackHole, Galaxy &galaxy, std::size_t galaxyIndex);
     // Replace the world with a fresh dust-filled universe if the cycle's
@@ -224,6 +263,8 @@ private:
     std::uint64_t starsConsumed_ = 0;
     std::uint64_t galaxiesConsumed_ = 0;
     std::uint64_t galaxyMerges_ = 0;
+    std::uint64_t galaxiesFormedDuringRun_ = 0;
+    std::uint64_t starMergers_ = 0;
     Cycle cycle_;
 };
 

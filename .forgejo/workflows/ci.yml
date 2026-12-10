@@ -89,7 +89,8 @@ jobs:
                    worldservice-qml-bridge worldservice-benchmark \
                    worldservice-benchmark-3600 worldservice-seam \
                    core-walking-skeleton core-world-sizing core-galaxy-swarm \
-                   core-galaxy-anchors core-dust-cycle core-supernovae \
+                   core-galaxy-anchors core-dust-cycle core-dust-endgame \
+                   core-supernovae \
                    core-black-holes core-black-hole-growth core-galaxy-collisions \
                    core-speed-control worldservice-speed core-cycle-phases \
                    core-cycle-restart worldservice-lifecycle \
