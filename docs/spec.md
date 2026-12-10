@@ -201,7 +201,7 @@ The session-bus WorldService now hosts the real headless simulation from `src/co
 
 The table quoted before 2026-12-10 (78 objects, 69.0 objects/Delta, 25.9 µs/step, 109.8 µs/publish, ≈129 KB/s "for 3600 fixed ticks") no longer matched the binary; it is superseded by the figures above. CPU-per-step varies with host load and is not a like-for-like comparison across machines. Both sizes are registered as of 2026-12-10: `worldservice-benchmark` (1200 ticks, the smoke run) and `worldservice-benchmark-3600` (3600 ticks; registered output 81 objects, 850 publishes, 28.33 Δ/s, 44.7 µs/step, 189.2 µs/publish, ≈145.8 KB/s).
 
-These are single-run indicative numbers, not a 60 fps/render claim (#16).
+These are single-run indicative numbers, not a 60 fps/render claim (#16). Criterion settled 2026-12-10: **60 Hz frame pacing with ~30 Hz scene updates**; real-machine scanout and GPU behaviour remain unverified until a live-session test is approved.
 
 **Proven by CTest:** `worldservice-clients-cpp` (real service: id stability, QueryDelta catch-up, future-cursor fallback signalling, live motion), `worldservice-seam` (two adjacent outputs, a body planted and stepped across the shared edge with continuous World coordinates and consistent half-open clipping on both views), `worldservice-benchmark` (objects, Delta/s, objects/Delta, CPU per step/publish, payload estimate), and `worldservice-qml-bridge` still green against the real service (Ready, many objects, Delta tick advance, live object motion, catch-up, snapshot refresh, topology/seam math, atomic hotplug). `main.qml` draws the live objects as kind-aware glowing points projected through the topology model; the static placeholder remains the fallback.
 
