@@ -155,3 +155,14 @@ These are single-run indicative numbers, not a 60 fps/render claim (#16).
 
 **Proven by CTest:** `core-speed-control` (0.25x/1x/8x/60x run the same 900 logical steps to an identical digest, a direct uncontrolled run matches, pacing scales 30/120/960/7200 steps per real second, runtime changes land on the same state as a direct run of the same step count, fractional time carries, invalid speeds rejected, timestep never scaled) and `worldservice-speed` (the same invariant through the service adapter plus runtime speed changes). #14 owns the full settings UI; this is the debug hook only.
 
+## Ticket #12 — cycle timing and endgame detection (implementation)
+
+`src/core/cycle.h/.cpp` adds a Qt-free `Cycle` that the World calls once per fixed step. `CycleConfig` defaults to a 3600 s arc with phase boundaries at 10 %/45 %/70 % (`DustFilled`, `Formation`, `Depletion`, `BlackHoleDominance`) and a 45 s endgame collapse. Every phase change appends `EventKind::CyclePhaseChanged` (new phase in `mass`, cycle time in `radius`); dust depletion appends `DustDepleted` once; the endgame appends `EndgameReached` (cycle time, black-hole count) once.
+
+**Endgame rule.** Dust must be depleted (`remaining <= endgameDustFraction * initial`, default 1 %), the black-hole epoch must have begun (`elapsed >= blackHoleStartFraction * duration`), and black holes must dominate (`blackHoleCount > 0` and at least `blackHoleDominanceFraction` of galaxies have a black-hole central mass, default 20 %). The cycle horizon (one full duration) is a hard ceiling so the one-hour arc always terminates even when the scene has not converged. During `Collapse`, remaining stars are pulled deterministically toward the nearest black hole.
+
+`Cycle::status(world)` exposes phase, cycle index, elapsed time, dust fraction, black-hole count/dominance and the endgame flag without advancing the clock; `world.cycle()`/`cyclePhase()`/`cycleIndex()` expose it through the core API. Everything is a deterministic function of seed, config and step sequence.
+
+**Proven by CTest:** `core-cycle-phases` (default 3600 s; compressed 4 s cycle hits Formation/Depletion/BlackHoleDominance at 25/50/75 % and Collapse at the horizon; a dust-limited compressed world emits DustDepleted before EndgameReached, and only after the reservoir is spent and during the black-hole epoch; dominance is a galaxy share, not merely "any hole"). Restart is #13.
+
+

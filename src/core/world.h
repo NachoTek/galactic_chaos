@@ -5,6 +5,7 @@
 // This header and its implementation depend only on the C++ standard library.
 #pragma once
 
+#include "core/cycle.h"
 #include "core/events.h"
 #include "core/galaxy.h"
 #include "core/nebula.h"
@@ -47,6 +48,8 @@ struct WorldConfig {
     double supernovaRemnantLifetime = 18.0;
     // Place the curated real anchors before procedural fillers (#5).
     bool includeAnchors = true;
+    // One-hour cycle, endgame and restart timing (#12/#13).
+    CycleConfig cycle;
 };
 
 class World {
@@ -70,7 +73,13 @@ public:
     const std::vector<Galaxy> &galaxies() const { return galaxies_; }
     std::vector<Galaxy> &galaxies() { return galaxies_; }
     const std::vector<Event> &events() const { return events_; }
+    std::vector<Event> &events() { return events_; }
     void clearEvents() { events_.clear(); }
+
+    // --- Cycle, endgame and restart (#12/#13) ------------------------------
+    const Cycle &cycle() const { return cycle_; }
+    CyclePhase cyclePhase() const { return cycle_.phase(); }
+    std::uint64_t cycleIndex() const { return cycle_.cycleIndex(); }
 
     // --- Finite cosmic dust (#6) -----------------------------------------
     const std::vector<Nebula> &nebulae() const { return nebulae_; }
@@ -112,6 +121,7 @@ private:
     double initialDust_ = 0.0;
     std::uint64_t starsFormed_ = 0;
     std::uint64_t supernovaCount_ = 0;
+    Cycle cycle_;
 };
 
 } // namespace galactic

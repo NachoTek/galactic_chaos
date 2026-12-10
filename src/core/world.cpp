@@ -306,6 +306,7 @@ World World::generate(const Topology &topology, std::uint64_t seed, const WorldC
     world.seed_ = seed;
     world.topology_ = topology;
     world.config_ = config;
+    world.cycle_ = Cycle(config.cycle);
     world.sizing_ = computeWorldSizing(topology, config.density);
     world.rng_ = Rng(seed);
 
@@ -678,6 +679,10 @@ void World::step(double dtSeconds)
             tryFormStar(dtSeconds);
         }
     }
+
+    // One-hour cycle: phases, dust depletion and endgame detection (#12).
+    // The restart that follows the collapse lands in #13.
+    cycle_.advance(dtSeconds, *this);
 
     events_.push_back(Event{EventKind::TickAdvanced, tick_, 0});
 }

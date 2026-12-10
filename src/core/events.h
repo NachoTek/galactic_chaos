@@ -11,6 +11,10 @@ enum class EventKind : std::uint8_t {
     StarFormed = 2,         // dust-gated star formation produced a new star
     SupernovaDustCloud = 3, // visual dust cloud emitted by a supernova
     NebulaDepleted = 4,     // a nebula's dust reservoir reached zero
+    CyclePhaseChanged = 5,  // the cycle entered a new phase (#12); mass = new phase
+    DustDepleted = 6,       // the finite dust budget is spent: formation ends (#12)
+    EndgameReached = 7,     // dust gone and black holes dominate: collapse begins (#12)
+    BigBang = 8,            // a fresh dust-filled universe began (#13)
 };
 
 struct Event {
