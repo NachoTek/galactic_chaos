@@ -165,4 +165,15 @@ These are single-run indicative numbers, not a 60 fps/render claim (#16).
 
 **Proven by CTest:** `core-cycle-phases` (default 3600 s; compressed 4 s cycle hits Formation/Depletion/BlackHoleDominance at 25/50/75 % and Collapse at the horizon; a dust-limited compressed world emits DustDepleted before EndgameReached, and only after the reservoir is spent and during the black-hole epoch; dominance is a galaxy share, not merely "any hole"). Restart is #13.
 
+## Ticket #13 — big bang restart and fresh universe (implementation)
+
+When the cycle's collapse finishes, `World::step()` calls `World::restartUniverse()`. The next universe's seed is `deriveCycleSeed(seed, cycleIndex + 1)`, a deterministic SplitMix64 derivation of the base seed and the completed cycle (cycle 0 is the caller's seed); the base seed never changes, so the same seed always produces the same restart sequence. The fresh `World` is generated from that seed with the same topology and config: galaxies, stars, nebulae and the dust reservoir are re-created, per-cycle counters (`starsFormed`, `supernovaCount`) reset, and the cycle enters `DustFilled` at `elapsedInCycle = 0` with `cycleIndex` incremented. The authority tick and total elapsed time keep increasing (the service clock is monotone), and a `BigBang` event is appended (new cycle index in `objectId`, initial dust in `mass`, World diagonal in `radius`).
+
+During the `Collapse` phase that precedes the restart, every star is pulled deterministically toward the nearest black-hole central mass (or its galaxy's central mass when no black hole exists), so the remaining matter visibly falls in before the new universe begins.
+
+**Fresh login.** Each WorldService lifetime constructs its `World` once with `World::generate(...)`; nothing is persisted or resumed, so a new login always starts at `tick 0`, `cycleIndex 0`, `DustFilled`, with `dustRemaining == initialDust` and `starsFormed == 0`. The seed is explicit (`--seed` / `GALACTIC_CHAOS_SEED`, default `0x5EED`) to keep determinism a hard invariant; it is not time-derived.
+
+**Proven by CTest:** `core-cycle-restart` (a full compressed cycle reaches EndgameReached, collapses, emits BigBang and restarts with a fresh dust-filled universe whose seed is `deriveCycleSeed(seed,1)`; measurements show mean star-to-black-hole distance strictly decreases during the collapse; two same-seed runs step two compressed cycles with an identical event sequence and state digest at every compared index; a fresh World for a new service lifetime starts at tick 0 with full dust; seed derivation is deterministic and distinct per cycle).
+
+
 

@@ -680,11 +680,43 @@ void World::step(double dtSeconds)
         }
     }
 
-    // One-hour cycle: phases, dust depletion and endgame detection (#12).
-    // The restart that follows the collapse lands in #13.
-    cycle_.advance(dtSeconds, *this);
+    // One-hour cycle: phases, dust depletion, endgame and big-bang restart.
+    if (cycle_.advance(dtSeconds, *this)) {
+        restartUniverse();
+    }
 
     events_.push_back(Event{EventKind::TickAdvanced, tick_, 0});
+}
+
+void World::restartUniverse()
+{
+    // A new universe derives its seed deterministically from the previous seed
+    // and the completed cycle, so a restart is reproducible (#13).
+    const std::uint64_t nextSeed = deriveCycleSeed(seed_, cycle_.cycleIndex() + 1);
+    const std::uint64_t keepTick = tick_;
+    const double keepElapsed = elapsed_;
+
+    Cycle continued = cycle_;
+    std::vector<Event> carried = std::move(events_);
+
+    World fresh = generate(topology_, nextSeed, config_);
+    fresh.tick_ = keepTick;
+    fresh.elapsed_ = keepElapsed;
+    fresh.cycle_ = continued;
+    fresh.cycle_.beginCycle(); // fresh universe: dust-filled opening again
+    fresh.events_ = std::move(carried);
+    *this = std::move(fresh);
+
+    const WorldBounds bounds = sizing_.bounds;
+    Event bang;
+    bang.kind = EventKind::BigBang;
+    bang.tick = tick_;
+    bang.objectId = cycle_.cycleIndex();
+    bang.x = 0.5 * (bounds.minX + bounds.maxX);
+    bang.y = 0.5 * (bounds.minY + bounds.maxY);
+    bang.mass = initialDust_;
+    bang.radius = std::sqrt(bounds.width() * bounds.width() + bounds.height() * bounds.height());
+    events_.push_back(bang);
 }
 
 double World::dustRemaining() const

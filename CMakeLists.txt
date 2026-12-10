@@ -131,3 +131,9 @@ add_executable(core-cycle-phases tests/core/test_cycle_phases.cpp)
 target_link_libraries(core-cycle-phases PRIVATE galactic-core)
 target_compile_features(core-cycle-phases PRIVATE cxx_std_17)
 add_test(NAME core-cycle-phases COMMAND core-cycle-phases)
+
+# --- Ticket #13: collapse, big-bang restart and fresh universe -------------
+add_executable(core-cycle-restart tests/core/test_cycle.cpp)
+target_link_libraries(core-cycle-restart PRIVATE galactic-core)
+target_compile_features(core-cycle-restart PRIVATE cxx_std_17)
+add_test(NAME core-cycle-restart COMMAND core-cycle-restart)

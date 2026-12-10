@@ -106,6 +106,9 @@ public:
 private:
     void placeNebulae();
     void tryFormStar(double dtSeconds);
+    // Replace the world with a fresh dust-filled universe if the cycle's
+    // endgame collapse has finished (#13).
+    void restartUniverse();
 
     std::uint64_t seed_ = 0;
     std::uint64_t tick_ = 0;
