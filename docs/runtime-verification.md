@@ -60,9 +60,9 @@ runtime/nested-plasma-check.sh --outputs 2
 
 ## Recorded results
 
-Two outputs, `1280x800` each, `--output-count 2` (evidence
-`runtime/evidence/20261210T175616Z/`, git-ignored), exit status 0, 51 checks /
-0 failed, teardown 50 s:
+Two outputs, `1280x800` each, `--output-count 2` (merged-head evidence
+`runtime/evidence/20261210T180954Z/`, git-ignored), exit status 0, 55 checks /
+0 failed, teardown 58 s:
 
 ```
 PASS  cmake configure (isolated .../runtime/build, relative install dirs)
@@ -251,9 +251,10 @@ activated owner receives topology again and reports the re-applied 4x pace.
 
 Teardown is bounded: children are wrapped in `timeout -k 15`, process groups get
 TERM then KILL, bus-activated services are killed by pid, and the run records
-`teardown completed in <N>s (bounded)`; the recorded 2026-12-10 run on
-`4782ca0` exited 0 with 51 checks, 0 failed and a 50 s bounded teardown (an
-earlier revision said 87 s / 37 checks, from a smaller harness).
+`teardown completed in <N>s (bounded)`; the recorded 2026-12-10 merged-head run
+(`d79ef4e`) exited 0 with 55 checks, 0 failed and a 58 s bounded teardown (an
+earlier revision said 87 s / 37 checks, from a smaller harness; the proof lane's
+standalone run on `6928a21` also recorded 55/55).
 
 ## Residual limits
 

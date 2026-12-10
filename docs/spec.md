@@ -199,7 +199,7 @@ The session-bus WorldService now hosts the real headless simulation from `src/co
 - **`--benchmark 3600` (30 simulated seconds, run by hand):** 81 objects, 850 published ticks (28.33 Delta/s), 78.00 objects per Delta, ≈145.8 KB/s, 56.5 µs CPU per physics step, 239.3 µs CPU per publish.
 - **Three-output (≈6.4 M logical px²) world** (measured on `9caf526` at 3600 ticks, not re-run here): 174 objects, 154.0 objects per Delta, ≈290 KB/s, 57.3 µs CPU per physics step, 242.5 µs CPU per publish.
 
-The table quoted before 2026-12-10 (78 objects, 69.0 objects/Delta, 25.9 µs/step, 109.8 µs/publish, ≈129 KB/s "for 3600 fixed ticks") no longer matched the binary; it is superseded by the figures above. CPU-per-step varies with host load and is not a like-for-like comparison across machines. The registered ctest is the 1200-tick run; a 3600-tick registration is Lane B's call.
+The table quoted before 2026-12-10 (78 objects, 69.0 objects/Delta, 25.9 µs/step, 109.8 µs/publish, ≈129 KB/s "for 3600 fixed ticks") no longer matched the binary; it is superseded by the figures above. CPU-per-step varies with host load and is not a like-for-like comparison across machines. Both sizes are registered as of 2026-12-10: `worldservice-benchmark` (1200 ticks, the smoke run) and `worldservice-benchmark-3600` (3600 ticks; registered output 81 objects, 850 publishes, 28.33 Δ/s, 44.7 µs/step, 189.2 µs/publish, ≈145.8 KB/s).
 
 These are single-run indicative numbers, not a 60 fps/render claim (#16).
 
