@@ -201,11 +201,12 @@ class WorldService final : public QObject
     Q_CLASSINFO("D-Bus Interface", "org.nachotek.GalacticChaos.World1")
     Q_PROPERTY(qulonglong tick READ tick)
     Q_PROPERTY(qulonglong elapsedUsec READ elapsedUsec)
+    Q_PROPERTY(double speed READ speed)
 
 public:
     WorldService(const galactic::Topology &topology, std::uint64_t seed,
                  double publishIntervalSeconds, std::size_t logLimit,
-                 QObject *parent = nullptr)
+                 double speed = 1.0, QObject *parent = nullptr)
         : QObject(parent)
         , m_sim(topology, seed)
         , m_topology(topology)
@@ -213,6 +214,7 @@ public:
         , m_publishInterval(publishIntervalSeconds)
         , m_logLimit(logLimit)
     {
+        m_sim.setSpeed(speed);
         // Publish the epoch-0 state immediately so an early Snapshot is never
         // empty and its tick lines up with the change log.
         const gc::PublishFrame frame = m_sim.publish(0.0);
@@ -227,8 +229,13 @@ public:
 
     qulonglong tick() const { return m_sim.publishedTick(); }
     qulonglong elapsedUsec() const { return m_sim.publishedElapsedUsec(); }
+    double speed() const { return m_sim.speed(); }
 
 public Q_SLOTS:
+    // Runtime debug speed (#11). Additive method on the frozen v1 interface:
+    // clients that never call it are unaffected and run at 1x.
+    bool SetSpeed(double speed) { return m_sim.setSpeed(speed); }
+
     QVariantMap Snapshot()
     {
         QVariantMap map;
@@ -390,6 +397,7 @@ int main(int argc, char **argv)
     std::uint64_t seed = 0x5EEDULL;
     double publishInterval = 1.0 / 30.0;
     std::size_t logLimit = 600;
+    double speed = 1.0;
     int benchmarkSteps = 0;
 
     for (int i = 1; i < argc; ++i) {
@@ -430,6 +438,11 @@ int main(int argc, char **argv)
             if (n > 0) {
                 logLimit = n;
             }
+        } else if (arg == QLatin1String("--speed") && next(&value)) {
+            const double parsed = value.toDouble();
+            if (parsed > 0.0) {
+                speed = parsed;
+            }
         } else if (arg == QLatin1String("--benchmark") && next(&value)) {
             benchmarkSteps = value.toInt();
         }
@@ -458,12 +471,18 @@ int main(int argc, char **argv)
     if (qEnvironmentVariableIsSet("GALACTIC_CHAOS_SEED")) {
         seed = qEnvironmentVariable("GALACTIC_CHAOS_SEED").toULongLong();
     }
+    if (qEnvironmentVariableIsSet("GALACTIC_CHAOS_SPEED")) {
+        const double parsed = qEnvironmentVariable("GALACTIC_CHAOS_SPEED").toDouble();
+        if (parsed > 0.0) {
+            speed = parsed;
+        }
+    }
 
     std::fprintf(stderr,
-                 "worldservice: topology=%s outputs=[%s] seed=%llu publish_hz=%.2f log_ticks=%zu\n",
+                 "worldservice: topology=%s outputs=[%s] seed=%llu publish_hz=%.2f log_ticks=%zu speed=%.2fx\n",
                  topologySource.toLocal8Bit().constData(),
                  topologyStrings(topology).join(QLatin1String(",")).toLocal8Bit().constData(),
-                 static_cast<unsigned long long>(seed), 1.0 / publishInterval, logLimit);
+                 static_cast<unsigned long long>(seed), 1.0 / publishInterval, logLimit, speed);
 
     if (benchmarkSteps > 0) {
         return runBenchmark(topology, seed, benchmarkSteps, publishInterval, logLimit);
@@ -481,7 +500,7 @@ int main(int argc, char **argv)
         return 3;
     }
 
-    auto *service = new WorldService(topology, seed, publishInterval, logLimit, &app);
+    auto *service = new WorldService(topology, seed, publishInterval, logLimit, speed, &app);
     if (!bus.registerObject(QString::fromLatin1(kObjectPath), service,
                             QDBusConnection::ExportAllSlots | QDBusConnection::ExportAllSignals
                                 | QDBusConnection::ExportAllProperties)) {

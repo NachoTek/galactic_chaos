@@ -52,8 +52,10 @@ add_library(galactic-core STATIC
     src/core/topology.cpp
     src/core/world_sizing.cpp
     src/core/galaxy_catalog.cpp
+    src/core/cycle.cpp
     src/core/world.cpp
     src/core/viewmodel.cpp
+    src/core/speed.cpp
 )
 target_include_directories(galactic-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_features(galactic-core PUBLIC cxx_std_17)
@@ -126,3 +128,27 @@ add_executable(core-galaxy-collisions tests/core/test_galaxy_collisions.cpp)
 target_link_libraries(core-galaxy-collisions PRIVATE galactic-core)
 target_compile_features(core-galaxy-collisions PRIVATE cxx_std_17)
 add_test(NAME core-galaxy-collisions COMMAND core-galaxy-collisions)
+# --- Ticket #11: runtime debug speed control -------------------------------
+add_executable(core-speed-control tests/core/test_speed.cpp)
+target_link_libraries(core-speed-control PRIVATE galactic-core)
+target_compile_features(core-speed-control PRIVATE cxx_std_17)
+add_test(NAME core-speed-control COMMAND core-speed-control)
+
+# Ticket #11: the service adapter honours the same invariant (Qt Core only).
+add_executable(worldservice-speed tests/test_simhost_speed.cpp src/worldservice/simhost.cpp)
+target_include_directories(worldservice-speed PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/core)
+target_link_libraries(worldservice-speed PRIVATE galactic-core Qt6::Core)
+target_compile_features(worldservice-speed PRIVATE cxx_std_17)
+add_test(NAME worldservice-speed COMMAND worldservice-speed)
+
+# --- Tickets #12: cycle timing and endgame detection -----------------------
+add_executable(core-cycle-phases tests/core/test_cycle_phases.cpp)
+target_link_libraries(core-cycle-phases PRIVATE galactic-core)
+target_compile_features(core-cycle-phases PRIVATE cxx_std_17)
+add_test(NAME core-cycle-phases COMMAND core-cycle-phases)
+
+# --- Ticket #13: collapse, big-bang restart and fresh universe -------------
+add_executable(core-cycle-restart tests/core/test_cycle.cpp)
+target_link_libraries(core-cycle-restart PRIVATE galactic-core)
+target_compile_features(core-cycle-restart PRIVATE cxx_std_17)
+add_test(NAME core-cycle-restart COMMAND core-cycle-restart)

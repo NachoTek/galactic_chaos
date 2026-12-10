@@ -6,6 +6,7 @@
 #pragma once
 
 #include "core/black_hole.h"
+#include "core/cycle.h"
 #include "core/events.h"
 #include "core/galaxy.h"
 #include "core/nebula.h"
@@ -108,6 +109,8 @@ struct WorldConfig {
     double galaxyMergeRadiusFactor = 0.3;
     // Outward impulse stars receive when their galaxy is absorbed by a merge.
     double galaxyMergeFlingImpulse = 30.0;
+    // One-hour cycle, endgame and restart timing (#12/#13).
+    CycleConfig cycle;
 };
 
 // Scaled capture radius of a black hole: grows with the cube root of mass, so
@@ -136,11 +139,17 @@ public:
     const std::vector<Galaxy> &galaxies() const { return galaxies_; }
     std::vector<Galaxy> &galaxies() { return galaxies_; }
     const std::vector<Event> &events() const { return events_; }
+    std::vector<Event> &events() { return events_; }
     void clearEvents() { events_.clear(); }
+
+    // --- Cycle, endgame and restart (#12/#13) ------------------------------
+    const Cycle &cycle() const { return cycle_; }
+    CyclePhase cyclePhase() const { return cycle_.phase(); }
+    std::uint64_t cycleIndex() const { return cycle_.cycleIndex(); }
 
     // --- Finite cosmic dust (#6) -----------------------------------------
     const std::vector<Nebula> &nebulae() const { return nebulae_; }
-    // Total dust seeded at World generation from the World area.
+    // Total dust seeded at World generation from the covered display area.
     double initialDust() const { return initialDust_; }
     // Dust still held by nebulae. Never increases.
     double dustRemaining() const;
@@ -189,6 +198,9 @@ private:
     BlackHole *spawnBlackHole(const Star &progenitor, const Galaxy &galaxy);
     void feedBlackHole(BlackHole &blackHole, double mass, double gainCap);
     void absorbGalaxy(BlackHole &blackHole, Galaxy &galaxy, std::size_t galaxyIndex);
+    // Replace the world with a fresh dust-filled universe if the cycle's
+    // endgame collapse has finished (#13).
+    void restartUniverse();
 
     std::uint64_t seed_ = 0;
     std::uint64_t tick_ = 0;
@@ -212,6 +224,7 @@ private:
     std::uint64_t starsConsumed_ = 0;
     std::uint64_t galaxiesConsumed_ = 0;
     std::uint64_t galaxyMerges_ = 0;
+    Cycle cycle_;
 };
 
 } // namespace galactic

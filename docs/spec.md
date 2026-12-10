@@ -146,3 +146,34 @@ These are single-run indicative numbers, not a 60 fps/render claim (#16).
 **Proven by CTest:** `worldservice-clients-cpp` (real service: id stability, QueryDelta catch-up, future-cursor fallback signalling, live motion), `worldservice-seam` (two adjacent outputs, a body planted and stepped across the shared edge with continuous World coordinates and consistent half-open clipping on both views), `worldservice-benchmark` (objects, Delta/s, objects/Delta, CPU per step/publish, payload estimate), and `worldservice-qml-bridge` still green against the real service (Ready, many objects, Delta tick advance, live object motion, catch-up, snapshot refresh, topology/seam math, atomic hotplug). `main.qml` draws the live objects as kind-aware glowing points projected through the topology model; the static placeholder remains the fallback.
 
 **Not proven / out of scope:** live Plasma wallpaper loading, real compositor topology delivery (the topology is configured/injected, not discovered from KWin), multi-process continuity beyond one session bus, and visual polish (#15) / 60 fps (#16).
+
+## Ticket #11 — runtime debug speed control (implementation)
+
+`src/core/speed.h/.cpp` adds a Qt-free `SpeedControl`: a *pacing* multiplier that converts real elapsed time into a number of fixed logical steps. The logical timestep is always `kFixedTimestepSeconds` (1/120 s); speed only changes how many of those steps run per real second, so the logical step sequence — and therefore the state digest and event sequence — is identical at every speed. The multiplier can change at runtime between `advance()` calls, is bounded to 0.01–1000x (invalid values are rejected and leave pacing untouched), and a per-call `maxSteps` cap prevents an unbounded catch-up burst.
+
+**Service hook (additive).** The frozen v1 D-Bus interface gains one method: `SetSpeed(d speed) -> b` on `org.nachotek.GalacticChaos.World1`, plus a `speed` property on the service. A client that never calls it runs at 1x, so existing clients are unaffected. `SimulationHost::setSpeed()`/`speed()` drive it; `advanceTo()` accumulates `realDelta * speed` into the simulated clock and then emits whole fixed steps. Startup configuration: `--speed <x>` / `GALACTIC_CHAOS_SPEED` (default 1x).
+
+**Proven by CTest:** `core-speed-control` (0.25x/1x/8x/60x run the same 900 logical steps to an identical digest, a direct uncontrolled run matches, pacing scales 30/120/960/7200 steps per real second, runtime changes land on the same state as a direct run of the same step count, fractional time carries, invalid speeds rejected, timestep never scaled) and `worldservice-speed` (the same invariant through the service adapter plus runtime speed changes). #14 owns the full settings UI; this is the debug hook only.
+
+## Ticket #12 — cycle timing and endgame detection (implementation)
+
+`src/core/cycle.h/.cpp` adds a Qt-free `Cycle` that the World calls once per fixed step. `CycleConfig` defaults to a 3600 s arc with phase boundaries at 10 %/45 %/70 % (`DustFilled`, `Formation`, `Depletion`, `BlackHoleDominance`) and a 45 s endgame collapse. Every phase change appends `EventKind::CyclePhaseChanged` (new phase in `mass`, cycle time in `radius`); dust depletion appends `DustDepleted` once; the endgame appends `EndgameReached` (cycle time, black-hole count) once.
+
+**Endgame rule.** Dust must be depleted (`remaining <= endgameDustFraction * initial`, default 1 %), the black-hole epoch must have begun (`elapsed >= blackHoleStartFraction * duration`), and black holes must dominate (`blackHoleCount > 0` and at least `blackHoleDominanceFraction` of galaxies have a black-hole central mass, default 20 %). The cycle horizon (one full duration) is a hard ceiling so the one-hour arc always terminates even when the scene has not converged. During `Collapse`, remaining stars are pulled deterministically toward the nearest black hole.
+
+`Cycle::status(world)` exposes phase, cycle index, elapsed time, dust fraction, black-hole count/dominance and the endgame flag without advancing the clock; `world.cycle()`/`cyclePhase()`/`cycleIndex()` expose it through the core API. Everything is a deterministic function of seed, config and step sequence.
+
+**Proven by CTest:** `core-cycle-phases` (default 3600 s; compressed 4 s cycle hits Formation/Depletion/BlackHoleDominance at 25/50/75 % and Collapse at the horizon; a dust-limited compressed world emits DustDepleted before EndgameReached, and only after the reservoir is spent and during the black-hole epoch; dominance is a galaxy share, not merely "any hole"). Restart is #13.
+
+## Ticket #13 — big bang restart and fresh universe (implementation)
+
+When the cycle's collapse finishes, `World::step()` calls `World::restartUniverse()`. The next universe's seed is `deriveCycleSeed(seed, cycleIndex + 1)`, a deterministic SplitMix64 derivation of the base seed and the completed cycle (cycle 0 is the caller's seed); the base seed never changes, so the same seed always produces the same restart sequence. The fresh `World` is generated from that seed with the same topology and config: galaxies, stars, nebulae and the dust reservoir are re-created, per-cycle counters (`starsFormed`, `supernovaCount`) reset, and the cycle enters `DustFilled` at `elapsedInCycle = 0` with `cycleIndex` incremented. The authority tick and total elapsed time keep increasing (the service clock is monotone), and a `BigBang` event is appended (new cycle index in `objectId`, initial dust in `mass`, World diagonal in `radius`).
+
+During the `Collapse` phase that precedes the restart, every star is pulled deterministically toward the nearest black-hole central mass (or its galaxy's central mass when no black hole exists), so the remaining matter visibly falls in before the new universe begins.
+
+**Fresh login.** Each WorldService lifetime constructs its `World` once with `World::generate(...)`; nothing is persisted or resumed, so a new login always starts at `tick 0`, `cycleIndex 0`, `DustFilled`, with `dustRemaining == initialDust` and `starsFormed == 0`. The seed is explicit (`--seed` / `GALACTIC_CHAOS_SEED`, default `0x5EED`) to keep determinism a hard invariant; it is not time-derived.
+
+**Proven by CTest:** `core-cycle-restart` (a full compressed cycle reaches EndgameReached, collapses, emits BigBang and restarts with a fresh dust-filled universe whose seed is `deriveCycleSeed(seed,1)`; measurements show mean star-to-black-hole distance strictly decreases during the collapse; two same-seed runs step two compressed cycles with an identical event sequence and state digest at every compared index; a fresh World for a new service lifetime starts at tick 0 with full dust; seed derivation is deterministic and distinct per cycle).
+
+
+
