@@ -300,6 +300,12 @@ void galaxyColorRgb(GalaxyColor color, double &r, double &g, double &b)
     }
 }
 
+double blackHoleCaptureRadius(const BlackHole &blackHole, const WorldConfig &config)
+{
+    const double scaled = config.blackHoleCaptureScale * std::cbrt(std::max(blackHole.mass, 0.0));
+    return std::max(scaled, config.blackHoleCaptureRadiusMin);
+}
+
 World World::generate(const Topology &topology, std::uint64_t seed, const WorldConfig &config)
 {
     World world;
@@ -377,6 +383,14 @@ World World::generate(const Topology &topology, std::uint64_t seed, const WorldC
         galaxy.central.id = world.nextObjectId_++;
         galaxy.central.mass = rng.range(config.minCentralMass, config.maxCentralMass) * centralFactor;
         galaxy.central.position = galaxy.center;
+
+        // Seeded bulk motion, so galaxies drift and can meet inside the World
+        // (#10). Small by default; stars' own orbital speeds are of the same
+        // order, so slow drift never strips a swarm.
+        if (config.enableGalaxyDynamics && config.galaxyInitialSpeedMax > 0.0) {
+            galaxy.velocity =
+                unitFromAngle(rng.range(0.0, kTwoPi)) * rng.range(0.0, config.galaxyInitialSpeedMax);
+        }
 
         weights.push_back(galaxy.radius * galaxy.radius);
         world.galaxies_.push_back(std::move(galaxy));
@@ -554,20 +568,31 @@ void World::tryFormStar(double /*dtSeconds*/)
     }
 }
 
-void World::step()
+namespace {
+
+// Flag stars an encounter has unbound, emitting exactly one event per star.
+void markFlungStars(Galaxy &galaxy, std::uint64_t tick, std::vector<Event> &events)
 {
-    step(kFixedTimestepSeconds);
+    const double gm = kGravitationalConstant * galaxy.central.mass;
+    for (Star &star : galaxy.stars) {
+        if (star.flung) {
+            continue;
+        }
+        const double distance = std::max((star.position - galaxy.central.position).length(), 1e-9);
+        const double energy = 0.5 * star.velocity.lengthSquared() - gm / distance;
+        if (energy < 0.0) {
+            continue;
+        }
+        star.flung = true;
+        events.push_back(Event{EventKind::StarFlung, tick, star.id, star.position.x, star.position.y,
+                               star.mass, 0.0});
+    }
 }
 
-void World::step(double dtSeconds)
+} // namespace
+
+void World::stepRemnants(double dtSeconds)
 {
-    if (dtSeconds <= 0.0 || galaxies_.empty()) {
-        return;
-    }
-
-    ++tick_;
-    elapsed_ += dtSeconds;
-
     for (Galaxy &galaxy : galaxies_) {
         // Fade supernova dust clouds; they never add dust back.
         for (SupernovaRemnant &remnant : galaxy.remnants) {
@@ -577,13 +602,388 @@ void World::step(double dtSeconds)
             std::remove_if(galaxy.remnants.begin(), galaxy.remnants.end(),
                            [](const SupernovaRemnant &r) { return !r.alive(); }),
             galaxy.remnants.end());
+    }
+}
 
+void World::stepGalaxyDynamics(double dtSeconds)
+{
+    const std::size_t count = galaxies_.size();
+    std::vector<char> removed(count, 0);
+
+    if (count >= 2) {
+        for (std::size_t i = 0; i < count; ++i) {
+            if (removed[i]) {
+                continue;
+            }
+            for (std::size_t j = i + 1; j < count; ++j) {
+                if (removed[j]) {
+                    continue;
+                }
+                Galaxy &a = galaxies_[i];
+                Galaxy &b = galaxies_[j];
+                const Vec2 delta = b.center - a.center;
+                const double r2 = delta.lengthSquared();
+                // Softening keeps a close pair from producing a slingshot that
+                // a 1/120 s step cannot integrate.
+                const double softening = std::max(0.5 * (a.radius + b.radius), 1.0);
+                const double denom = r2 + softening * softening;
+                const double inv = 1.0 / std::sqrt(denom);
+                const double inv3 = inv * inv * inv;
+
+                a.velocity += delta * (kGravitationalConstant * b.central.mass * inv3 * dtSeconds);
+                b.velocity -= delta * (kGravitationalConstant * a.central.mass * inv3 * dtSeconds);
+
+                const double encounterRadius =
+                    config_.galaxyEncounterRadiusFactor * (a.radius + b.radius);
+                const std::pair<std::uint64_t, std::uint64_t> key{std::min(a.id, b.id),
+                                                                 std::max(a.id, b.id)};
+                const bool inContact = encounterRadius > 0.0 && r2 <= encounterRadius * encounterRadius;
+                const auto it = std::find(activeEncounters_.begin(), activeEncounters_.end(), key);
+                if (inContact && it == activeEncounters_.end()) {
+                    activeEncounters_.push_back(key);
+                    const Vec2 mid = a.center + delta * 0.5;
+                    events_.push_back(Event{EventKind::GalaxyCollision, tick_, std::min(a.id, b.id),
+                                            mid.x, mid.y, 0.0, encounterRadius});
+                } else if (!inContact && it != activeEncounters_.end()) {
+                    activeEncounters_.erase(it);
+                }
+                if (!inContact) {
+                    continue;
+                }
+
+                // Tidal energy exchange: each swarm is pulled toward the
+                // passer-by, so stars gain speed and some are flung clean out.
+                const Vec2 kickA = delta
+                    * (kGravitationalConstant * b.central.mass * config_.galaxyEncounterBoost * inv3
+                       * dtSeconds);
+                const Vec2 kickB = delta
+                    * (-kGravitationalConstant * a.central.mass * config_.galaxyEncounterBoost * inv3
+                       * dtSeconds);
+                for (Star &star : a.stars) {
+                    star.velocity += kickA;
+                }
+                for (Star &star : b.stars) {
+                    star.velocity += kickB;
+                }
+                markFlungStars(a, tick_, events_);
+                markFlungStars(b, tick_, events_);
+
+                const double mergeRadius = config_.galaxyMergeRadiusFactor * (a.radius + b.radius);
+                if (config_.galaxyMergeRadiusFactor > 0.0 && r2 <= mergeRadius * mergeRadius) {
+                    // Merge b into a. The surviving galaxy keeps the lower index
+                    // so the pair loop above stays valid for the rest of the step.
+                    const Vec2 mid = a.center + delta * 0.5;
+                    const double totalMass = a.central.mass + b.central.mass;
+                    const Vec2 momentum =
+                        a.velocity * a.central.mass + b.velocity * b.central.mass;
+                    if (totalMass > 0.0) {
+                        a.velocity = momentum * (1.0 / totalMass);
+                    }
+                    a.central.mass = totalMass;
+                    a.center = mid;
+                    a.central.position = mid;
+
+                    const double flingReach = std::max(a.radius, b.radius) * 2.0;
+                    for (Star &star : b.stars) {
+                        const Vec2 away = star.position - mid;
+                        const double distance = std::max(away.length(), 1e-9);
+                        const double falloff = std::clamp(1.0 - distance / std::max(flingReach, 1e-9), 0.0, 1.0);
+                        star.velocity += away.normalized() * (config_.galaxyMergeFlingImpulse * falloff);
+                        a.stars.push_back(star);
+                    }
+                    b.stars.clear();
+                    for (const SupernovaRemnant &remnant : b.remnants) {
+                        a.remnants.push_back(remnant);
+                    }
+                    b.remnants.clear();
+                    b.central.mass = 0.0;
+                    removed[j] = 1;
+                    ++galaxyMerges_;
+                    events_.push_back(
+                        Event{EventKind::GalaxyMerged, tick_, a.id, mid.x, mid.y, totalMass, encounterRadius});
+                }
+            }
+        }
+    }
+
+    // Move every surviving galaxy and keep its central mass at its centre.
+    for (Galaxy &galaxy : galaxies_) {
+        const double speed = galaxy.velocity.length();
+        if (speed > config_.galaxyMaxSpeed && speed > 0.0) {
+            galaxy.velocity = galaxy.velocity * (config_.galaxyMaxSpeed / speed);
+        }
+        galaxy.center += galaxy.velocity * dtSeconds;
+        galaxy.central.position = galaxy.center;
+    }
+
+    if (std::find(removed.begin(), removed.end(), 1) != removed.end()) {
+        compactRemovedGalaxies(removed);
+    }
+}
+
+void World::compactRemovedGalaxies(const std::vector<char> &removed)
+{
+    std::vector<Galaxy> kept;
+    kept.reserve(galaxies_.size());
+    for (std::size_t i = 0; i < galaxies_.size() && i < removed.size(); ++i) {
+        if (!removed[i]) {
+            kept.push_back(std::move(galaxies_[i]));
+        }
+    }
+    galaxies_.swap(kept);
+
+    // Forget encounters that involved a galaxy that no longer exists.
+    activeEncounters_.erase(
+        std::remove_if(activeEncounters_.begin(), activeEncounters_.end(),
+                       [this](const std::pair<std::uint64_t, std::uint64_t> &pair) {
+                           const auto exists = [this](std::uint64_t id) {
+                               for (const Galaxy &galaxy : galaxies_) {
+                                   if (galaxy.id == id) {
+                                       return true;
+                                   }
+                               }
+                               return false;
+                           };
+                           return !exists(pair.first) || !exists(pair.second);
+                       }),
+        activeEncounters_.end());
+
+    updateBlackHoleHosts();
+}
+
+BlackHole *World::spawnBlackHole(const Star &progenitor, const Galaxy &galaxy)
+{
+    if (!config_.enableBlackHoles || blackHoles_.size() >= config_.maxBlackHoles) {
+        return nullptr;
+    }
+    BlackHole hole;
+    hole.id = nextObjectId_++;
+    hole.mass = std::clamp(progenitor.mass * config_.blackHoleSeedMassFactor, config_.blackHoleMinMass,
+                           config_.blackHoleMaxMass);
+    hole.position = progenitor.position;
+    hole.velocity = galaxy.velocity
+        + unitFromAngle(rng_.range(0.0, kTwoPi)) * config_.blackHoleInitialDriftSpeed;
+    hole.hostGalaxyId = galaxy.id;
+    hole.originGalaxyId = galaxy.id;
+    blackHoles_.push_back(hole);
+    ++blackHolesFormed_;
+    events_.push_back(Event{EventKind::BlackHoleFormed, tick_, hole.id, hole.position.x, hole.position.y,
+                            hole.mass, blackHoleCaptureRadius(hole, config_)});
+    return &blackHoles_.back();
+}
+
+void World::feedBlackHole(BlackHole &blackHole, double mass, double gainCap)
+{
+    if (mass <= 0.0) {
+        return;
+    }
+    const double gain = std::min(mass * config_.blackHoleFeedGain, gainCap);
+    blackHole.mass = std::min(blackHole.mass + gain, config_.blackHoleMaxMass);
+    blackHole.secondsSinceMeal = 0.0;
+}
+
+void World::absorbGalaxy(BlackHole &blackHole, Galaxy &galaxy, std::size_t /*galaxyIndex*/)
+{
+    double stellarMass = 0.0;
+    for (const Star &star : galaxy.stars) {
+        stellarMass += star.mass;
+    }
+    feedBlackHole(blackHole, stellarMass + galaxy.central.mass, config_.blackHoleMaxGainPerGalaxy);
+    ++blackHole.consumedGalaxies;
+    ++galaxiesConsumed_;
+    events_.push_back(Event{EventKind::GalaxyConsumed, tick_, galaxy.id, galaxy.center.x, galaxy.center.y,
+                            stellarMass + galaxy.central.mass, galaxy.radius});
+    galaxy.stars.clear();
+    galaxy.remnants.clear();
+    galaxy.central.mass = 0.0;
+    galaxy.velocity = Vec2{};
+}
+
+void World::collapseCentralMasses()
+{
+    if (config_.blackHoleCentralCollapseSeconds < 0.0
+        || elapsed_ < config_.blackHoleCentralCollapseSeconds) {
+        return;
+    }
+    for (Galaxy &galaxy : galaxies_) {
+        if (galaxy.centralCollapsed) {
+            continue;
+        }
+        if (config_.blackHoleCentralCollapseRequiresBlackHoleType
+            && galaxy.central.type != CentralMassType::BlackHole) {
+            continue;
+        }
+        if (blackHoles_.size() >= config_.maxBlackHoles) {
+            return;
+        }
+        if (galaxy.central.mass < 2.0 * config_.blackHoleMinMass) {
+            continue;
+        }
+        BlackHole hole;
+        hole.id = nextObjectId_++;
+        hole.mass = std::clamp(galaxy.central.mass * config_.blackHoleCentralCollapseMassFraction,
+                               config_.blackHoleMinMass, config_.blackHoleMaxMass);
+        hole.position = galaxy.central.position;
+        hole.velocity = galaxy.velocity
+            + unitFromAngle(rng_.range(0.0, kTwoPi)) * config_.blackHoleInitialDriftSpeed;
+        hole.hostGalaxyId = galaxy.id;
+        hole.originGalaxyId = galaxy.id;
+        // Mass is conserved: the galaxy's remaining core keeps what the hole
+        // did not take.
+        galaxy.central.mass = std::max(galaxy.central.mass - hole.mass, config_.blackHoleMinMass);
+        galaxy.centralCollapsed = true;
+        blackHoles_.push_back(hole);
+        ++blackHolesFormed_;
+        events_.push_back(Event{EventKind::BlackHoleFormed, tick_, hole.id, hole.position.x, hole.position.y,
+                                hole.mass, blackHoleCaptureRadius(hole, config_)});
+    }
+}
+
+void World::updateBlackHoleHosts()
+{
+    for (BlackHole &hole : blackHoles_) {
+        hole.hostGalaxyId = 0;
+        for (const Galaxy &galaxy : galaxies_) {
+            if ((hole.position - galaxy.center).lengthSquared()
+                <= galaxy.radius * galaxy.radius) {
+                hole.hostGalaxyId = galaxy.id;
+                break;
+            }
+        }
+    }
+}
+
+void World::stepBlackHoles(double dtSeconds)
+{
+    if (blackHoles_.empty()) {
+        return;
+    }
+
+    // --- Drift: galaxy gravity curves each hole's path ---------------------
+    for (BlackHole &hole : blackHoles_) {
+        Vec2 accel{0.0, 0.0};
+        for (const Galaxy &galaxy : galaxies_) {
+            const Vec2 delta = galaxy.center - hole.position;
+            const double soft = std::max(0.25 * galaxy.radius, 20.0);
+            const double denom = delta.lengthSquared() + soft * soft;
+            const double inv = 1.0 / std::sqrt(denom);
+            accel += delta
+                * (kGravitationalConstant * galaxy.central.mass * config_.blackHoleGalaxyPull * inv * inv
+                   * inv);
+        }
+        hole.velocity += accel * dtSeconds;
+        const double speed = hole.velocity.length();
+        if (speed > config_.blackHoleMaxSpeed && speed > 0.0) {
+            hole.velocity = hole.velocity * (config_.blackHoleMaxSpeed / speed);
+        }
+        hole.position += hole.velocity * dtSeconds;
+        hole.age += dtSeconds;
+        hole.secondsSinceMeal += dtSeconds;
+    }
+
+    // --- A hole reaching a galaxy's core swallows the whole galaxy ---------
+    std::vector<char> galaxyRemoved(galaxies_.size(), 0);
+    bool anyGalaxyConsumed = false;
+    for (std::size_t gi = 0; gi < galaxies_.size(); ++gi) {
+        Galaxy &galaxy = galaxies_[gi];
+        for (BlackHole &hole : blackHoles_) {
+            // A hole never eats the galaxy that made it; it feeds on its stars.
+            if (hole.originGalaxyId == galaxy.id) {
+                continue;
+            }
+            const double swallowRadius = galaxy.radius * config_.blackHoleGalaxySwallowFactor;
+            if ((hole.position - galaxy.center).lengthSquared() > swallowRadius * swallowRadius) {
+                continue;
+            }
+            absorbGalaxy(hole, galaxy, gi);
+            galaxyRemoved[gi] = 1;
+            anyGalaxyConsumed = true;
+            break;
+        }
+    }
+    if (anyGalaxyConsumed) {
+        compactRemovedGalaxies(galaxyRemoved);
+    }
+
+    // --- Capture: stars inside the scaled capture radius are consumed ------
+    for (Galaxy &galaxy : galaxies_) {
+        std::vector<char> eaten(galaxy.stars.size(), 0);
+        bool anyEaten = false;
+        for (BlackHole &hole : blackHoles_) {
+            const double capture = blackHoleCaptureRadius(hole, config_);
+            const double reach = galaxy.radius + capture;
+            if ((hole.position - galaxy.center).lengthSquared() > reach * reach) {
+                continue;
+            }
+            for (std::size_t s = 0; s < galaxy.stars.size(); ++s) {
+                if (eaten[s]) {
+                    continue;
+                }
+                Star &star = galaxy.stars[s];
+                if ((star.position - hole.position).lengthSquared() > capture * capture) {
+                    continue;
+                }
+                eaten[s] = 1;
+                anyEaten = true;
+                feedBlackHole(hole, star.mass, config_.blackHoleMaxGainPerMeal);
+                ++hole.consumedStars;
+                ++starsConsumed_;
+                events_.push_back(Event{EventKind::StarConsumed, tick_, star.id, hole.position.x,
+                                        hole.position.y, star.mass, capture});
+            }
+        }
+        if (anyEaten) {
+            std::vector<Star> survivors;
+            survivors.reserve(galaxy.stars.size());
+            for (std::size_t s = 0; s < galaxy.stars.size(); ++s) {
+                if (!eaten[s]) {
+                    survivors.push_back(galaxy.stars[s]);
+                }
+            }
+            galaxy.stars.swap(survivors);
+        }
+    }
+
+    // --- Idle shrinkage and dissipation ------------------------------------
+    for (std::size_t i = 0; i < blackHoles_.size();) {
+        BlackHole &hole = blackHoles_[i];
+        if (hole.secondsSinceMeal > config_.blackHoleIdleSeconds) {
+            hole.mass = std::max(hole.mass - config_.blackHoleShrinkPerSecond * dtSeconds,
+                                 config_.blackHoleMinMass);
+        }
+        const bool starved = hole.secondsSinceMeal > config_.blackHoleDissipateIdleSeconds
+            && hole.mass <= config_.blackHoleMinMass * (1.0 + 1e-9);
+        if (starved) {
+            events_.push_back(Event{EventKind::BlackHoleDissipated, tick_, hole.id, hole.position.x,
+                                    hole.position.y, hole.mass, blackHoleCaptureRadius(hole, config_)});
+            blackHoles_.erase(blackHoles_.begin() + static_cast<std::ptrdiff_t>(i));
+            continue;
+        }
+        ++i;
+    }
+
+    updateBlackHoleHosts();
+}
+
+void World::stepSwarms(double dtSeconds)
+{
+    for (Galaxy &galaxy : galaxies_) {
         const Vec2 center = galaxy.central.position;
         const double gm = kGravitationalConstant * galaxy.central.mass;
         // Finite-size core: softening removes the 1/r^2 singularity so a star
         // on a near-radial plunge cannot be flung out by one bad timestep.
         const double softening = std::max(0.02 * galaxy.radius, 1.0);
         const double softeningSquared = softening * softening;
+
+        // Black holes in this neighbourhood add their own pull, which is what
+        // drags stars into the capture radius.
+        std::vector<const BlackHole *> nearbyHoles;
+        for (const BlackHole &hole : blackHoles_) {
+            const double reach = galaxy.radius + 8.0 * blackHoleCaptureRadius(hole, config_);
+            if ((hole.position - galaxy.center).lengthSquared() <= reach * reach) {
+                nearbyHoles.push_back(&hole);
+            }
+        }
 
         for (Star &star : galaxy.stars) {
             const Vec2 delta = star.position - center;
@@ -594,6 +994,18 @@ void World::step(double dtSeconds)
                 const double denom = r2 + softeningSquared;
                 const Vec2 accel = delta * (-gm / (denom * std::sqrt(denom)));
                 star.velocity += accel * dtSeconds;
+            }
+            for (const BlackHole *hole : nearbyHoles) {
+                const Vec2 toHole = star.position - hole->position;
+                const double d2 = toHole.lengthSquared();
+                if (d2 <= 1e-18) {
+                    continue;
+                }
+                const double holeSoft = std::max(blackHoleCaptureRadius(*hole, config_), 1.0);
+                const double denom = d2 + holeSoft * holeSoft;
+                star.velocity +=
+                    toHole * (-kGravitationalConstant * hole->mass / (denom * std::sqrt(denom)))
+                    * dtSeconds;
             }
             star.position += star.velocity * dtSeconds;
             star.age += dtSeconds;
@@ -639,7 +1051,8 @@ void World::step(double dtSeconds)
         }
 
         // Real state transition: the massive star is gone, a fading visual dust
-        // cloud takes its place, and events describe both.
+        // cloud takes its place, and events describe both. The most massive
+        // progenitors leave a black hole behind (#8).
         for (std::size_t idx : doomed) {
             const Star &star = galaxy.stars[idx];
 
@@ -656,6 +1069,10 @@ void World::step(double dtSeconds)
             events_.push_back(Event{EventKind::SupernovaDustCloud, tick_, remnant.id, star.position.x, star.position.y,
                                     star.mass, remnant.radius});
             ++supernovaCount_;
+
+            if (config_.enableBlackHoles && star.mass >= config_.blackHoleStarMassThreshold) {
+                spawnBlackHole(star, galaxy);
+            }
         }
 
         std::vector<Star> survivors;
@@ -666,6 +1083,38 @@ void World::step(double dtSeconds)
             }
         }
         galaxy.stars.swap(survivors);
+    }
+}
+
+void World::step()
+{
+    step(kFixedTimestepSeconds);
+}
+
+void World::step(double dtSeconds)
+{
+    if (dtSeconds <= 0.0) {
+        return;
+    }
+    if (galaxies_.empty() && blackHoles_.empty()) {
+        return;
+    }
+
+    ++tick_;
+    elapsed_ += dtSeconds;
+
+    stepRemnants(dtSeconds);
+    collapseCentralMasses();
+    if (config_.enableGalaxyDynamics) {
+        stepGalaxyDynamics(dtSeconds);
+    } else {
+        for (Galaxy &galaxy : galaxies_) {
+            galaxy.central.position = galaxy.center;
+        }
+    }
+    stepSwarms(dtSeconds);
+    if (config_.enableBlackHoles) {
+        stepBlackHoles(dtSeconds);
     }
 
     // Dust-gated star formation: rare, and impossible without dust (#6).
@@ -721,17 +1170,24 @@ std::uint64_t World::stateDigest() const
     hash = fnvMixU64(hash, nextObjectId_);
     hash = fnvMixU64(hash, starsFormed_);
     hash = fnvMixU64(hash, supernovaCount_);
+    hash = fnvMixU64(hash, blackHolesFormed_);
+    hash = fnvMixU64(hash, starsConsumed_);
+    hash = fnvMixU64(hash, galaxiesConsumed_);
+    hash = fnvMixU64(hash, galaxyMerges_);
     hash = fnvMixDouble(hash, initialDust_);
 
     for (const Galaxy &galaxy : galaxies_) {
         hash = fnvMixU64(hash, galaxy.id);
         hash = fnvMixDouble(hash, galaxy.center.x);
         hash = fnvMixDouble(hash, galaxy.center.y);
+        hash = fnvMixDouble(hash, galaxy.velocity.x);
+        hash = fnvMixDouble(hash, galaxy.velocity.y);
         hash = fnvMixDouble(hash, galaxy.radius);
         hash = fnvMixString(hash, galaxy.name);
         hash = fnvMixU64(hash, static_cast<std::uint64_t>(galaxy.morphology));
         hash = fnvMixU64(hash, static_cast<std::uint64_t>(galaxy.color));
         hash = fnvMixU64(hash, galaxy.anchor ? 1u : 0u);
+        hash = fnvMixU64(hash, galaxy.centralCollapsed ? 1u : 0u);
 
         hash = fnvMixU64(hash, galaxy.central.id);
         hash = fnvMixU64(hash, static_cast<std::uint64_t>(galaxy.central.type));
@@ -749,6 +1205,7 @@ std::uint64_t World::stateDigest() const
             hash = fnvMixDouble(hash, star.velocity.y);
             hash = fnvMixU64(hash, star.supernovaEmitted ? 1u : 0u);
             hash = fnvMixDouble(hash, star.lifeExpectancy);
+            hash = fnvMixU64(hash, star.flung ? 1u : 0u);
         }
 
         for (const SupernovaRemnant &remnant : galaxy.remnants) {
@@ -769,6 +1226,26 @@ std::uint64_t World::stateDigest() const
         hash = fnvMixDouble(hash, nebula.dust);
         hash = fnvMixDouble(hash, nebula.initialDust);
         hash = fnvMixU64(hash, nebula.depletedReported ? 1u : 0u);
+    }
+
+    for (const BlackHole &hole : blackHoles_) {
+        hash = fnvMixU64(hash, hole.id);
+        hash = fnvMixDouble(hash, hole.mass);
+        hash = fnvMixDouble(hash, hole.position.x);
+        hash = fnvMixDouble(hash, hole.position.y);
+        hash = fnvMixDouble(hash, hole.velocity.x);
+        hash = fnvMixDouble(hash, hole.velocity.y);
+        hash = fnvMixU64(hash, hole.hostGalaxyId);
+        hash = fnvMixU64(hash, hole.originGalaxyId);
+        hash = fnvMixDouble(hash, hole.age);
+        hash = fnvMixDouble(hash, hole.secondsSinceMeal);
+        hash = fnvMixU64(hash, hole.consumedStars);
+        hash = fnvMixU64(hash, hole.consumedGalaxies);
+    }
+
+    for (const std::pair<std::uint64_t, std::uint64_t> &pair : activeEncounters_) {
+        hash = fnvMixU64(hash, pair.first);
+        hash = fnvMixU64(hash, pair.second);
     }
 
     return hash;

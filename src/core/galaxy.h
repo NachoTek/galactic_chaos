@@ -61,6 +61,9 @@ struct Star {
     // massive enough ever to go supernova. Derived from mass, so the trigger
     // depends on both age and size.
     double lifeExpectancy = 0.0;
+    // A galaxy encounter flung this star out of its orbit. Set once so the
+    // encounter can report it exactly once (#10).
+    bool flung = false;
 };
 
 struct CentralMass {
@@ -93,6 +96,9 @@ struct SupernovaRemnant {
 struct Galaxy {
     std::uint64_t id = 0;
     Vec2 center;
+    // Bulk motion of the whole swarm through the World (#10). Central mass and
+    // stars move with it; 0 at rest.
+    Vec2 velocity;
     double radius = 0.0;   // nominal swarm radius in logical pixels
     CentralMass central;
     std::vector<Star> stars;
@@ -103,6 +109,8 @@ struct Galaxy {
     GalaxyColor color = GalaxyColor::White;
     // True when this galaxy was placed from the curated anchor catalog.
     bool anchor = false;
+    // A black-hole central mass already collapsed into a roaming hole (#9).
+    bool centralCollapsed = false;
     // Supernova dust clouds currently fading inside this galaxy.
     std::vector<SupernovaRemnant> remnants;
 };
