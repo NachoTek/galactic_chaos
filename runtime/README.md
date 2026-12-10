@@ -44,6 +44,9 @@ runtime/nested-plasma-check.sh --outputs 2 --no-build
 
 # a different virtual geometry / HiDPI attempt
 runtime/nested-plasma-check.sh --width 1920 --height 1080 --scale 2
+
+# #16 presented-frame pacing of the composed renderer (3 sizes x real/stress)
+runtime/measure-paced-frames.sh
 ```
 
 The build is isolated from `$REPO/build` (which other work may have configured
@@ -120,6 +123,13 @@ Exit status is 0 only when every check passed. Evidence lands in
   slicing judgement).
 - `image-world-overlap.py` — World-space intersection of two containment
   images; the real-phase slicing judgement.
+- `measure-paced-frames.sh` — #16 frame-pacing lane: builds
+  `galactic-chaos-frame-probe` from `frameprobe.cpp`, starts a private nested
+  compositor per size, and measures `QQuickWindow::frameSwapped` intervals of
+  the shipped `ComposedRenderer` for 30 s after a 3 s warm-up. Not part of
+  `nested-plasma-check.sh`.
+- `fixtures/scene-69.json` — real service `Snapshot()` fixture (seed 24301,
+  tick 1002): 81 objects, 69 stars, 3 clouds, 9 central masses.
 
 See `docs/runtime-verification.md` for the recorded results and the exact list
 of what is and is not proven.

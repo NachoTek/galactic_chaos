@@ -25,14 +25,29 @@ add_test(NAME world-coordinate COMMAND /usr/lib/qt6/bin/qmltestrunner -input ${C
 # --- Tickets #15/#16: stylized render components and frame meter (QML) -----
 # Each component is instantiated in isolation with fixture object lists; the
 # tests assert load, per-layer item counts, view clipping and the quality knob.
-foreach(_render_test starlayer nebulalayer centralmasslayer backgroundlayer framemeter composition)
+foreach(_render_test starlayer nebulalayer centralmasslayer backgroundlayer framemeter composition composedrenderer)
     add_test(NAME render-${_render_test}
              COMMAND /usr/lib/qt6/bin/qmltestrunner
                      -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml-components/tst_${_render_test}.qml
                      -platform offscreen)
 endforeach()
+# Package-root composition smoke test: main.qml (WallpaperItem) loads offscreen
+# with the four-layer ComposedRenderer. Needs the built QML module on the import
+# path for org.nachotek.galacticchaos.
+add_test(NAME render-mainload
+         COMMAND ${CMAKE_COMMAND} -E env "QML_IMPORT_PATH=${CMAKE_BINARY_DIR}/qml"
+                 "QML2_IMPORT_PATH=${CMAKE_BINARY_DIR}/qml"
+                 /usr/lib/qt6/bin/qmltestrunner
+                 -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml-components/tst_mainload.qml
+                 -platform offscreen)
 # Documentation only: QtDBus QML module is unavailable on supported host.
 # add_test(NAME worldservice-client-qml COMMAND ...)
+# #16 measurement probe: presented-frame pacing of the shipped composition on
+# a nested compositor. Built for the measurement lane, not installed, not a
+# ctest (it needs a display and a fixture; see runtime/measure-paced-frames.sh).
+add_executable(galactic-chaos-frame-probe runtime/frameprobe.cpp)
+target_link_libraries(galactic-chaos-frame-probe PRIVATE
+    galacticchaos-qmlbridge Qt6::Core Qt6::DBus Qt6::Gui Qt6::Qml Qt6::Quick)
 add_executable(worldservice-client-cpp tests/worldservice-client-cpp.cpp)
 target_link_libraries(worldservice-client-cpp PRIVATE Qt6::Core Qt6::DBus)
 add_test(NAME worldservice-clients-cpp COMMAND dbus-run-session -- ${CMAKE_COMMAND} -E env WORLDSERVICE=$<TARGET_FILE:galactic-chaos-worldservice> CLIENT=$<TARGET_FILE:worldservice-client-cpp> bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/run-worldservice-clients.sh)

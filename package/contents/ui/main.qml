@@ -1,14 +1,21 @@
 import QtQuick
 import org.kde.plasma.plasmoid
 import org.nachotek.galacticchaos 1.0
+import "components"
 
 // Galactic Chaos wallpaper root (one instance per Plasma containment).
 //
 // The WorldServiceClient is the project C++ D-Bus bridge (the host has no
 // QtDBus QML module). The service hosts the real headless simulation, so when
-// it is reachable we draw its live objects as glowing points, projected from
-// World space through the topology model. Otherwise the original static
-// placeholder is drawn unchanged.
+// it is reachable we draw its live objects with the stylized render layers,
+// projected from World space through the topology model. Otherwise the
+// original static placeholder is drawn unchanged.
+//
+// Composition (#15): the layers are stacked, bottom to top, exactly as
+// ComposedRenderer declares them:
+//   BackgroundLayer -> NebulaLayer -> CentralMassLayer -> StarLayer
+// That component is shared with the #16 measurement probe so the measured
+// renderer is the shipped renderer.
 //
 // Topology (#14/#19): the authoritative view set comes from
 // ScreenTopologySource, read in-process from QGuiApplication::screens() in the
@@ -21,8 +28,14 @@ import org.nachotek.galacticchaos 1.0
 // (`removed: true`), so a star that ends in a supernova and a black hole that
 // dissipates disappear from an already-connected wallpaper without waiting for
 // a re-snapshot. Faint matter (nebulae, supernova remnants) arrives in the same
-// object stream with `kind` `nebula` / `supernova-remnant` and is drawn behind
-// the stars through the same projection/clip path.
+// object stream with `kind` `nebula` / `supernova-remnant` and is drawn by the
+// nebula layer behind the stars through the same projection/clip path.
+//
+// Quality (#16): FrameMeter (inside ComposedRenderer) samples the render loop
+// and selects qualityLevel 0/1/2 with p95 hysteresis; that one level is bound
+// into every layer. `autoQuality` is on by default. Set `qualityPin` to 0, 1
+// or 2 to pin a level for measurement (disables the automatic policy); -1
+// restores it.
 //
 // Speed (#22): when the client reaches Ready, exactly one containment in this
 // process (the one that wins ScreenTopologySource::claimStartupSpeedWriter())
@@ -34,6 +47,16 @@ WallpaperItem {
     property real elapsed: 0
     property bool startupSpeedApplied: false
     property bool missingViewLogged: false
+
+    // Quality pin switch (#16 measurement). -1 = automatic, 0..2 = pinned.
+    property bool autoQuality: true
+    property int qualityPin: -1
+
+    // This containment's half-open view (World rect + DPR) or an empty map.
+    property var viewRect: ({})
+    readonly property bool hasView: viewRect && viewRect.w > 0 && viewRect.h > 0
+    readonly property bool sceneReady: world.status === WorldServiceClient.Ready
+    readonly property int qualityLevel: scene.activeQuality
 
     WorldServiceClient {
         id: world
@@ -47,7 +70,6 @@ WallpaperItem {
         id: topologySource
         onOutputsChanged: {
             root.checkView()
-            canvas.requestPaint()
         }
     }
     TopologyModel {
@@ -62,12 +84,35 @@ WallpaperItem {
         return topology.viewForScreen(Screen.name)
     }
 
+    // Refresh the object layers after a published frame. The background is
+    // static per size/quality and is only repainted when the view/size changes.
+    function refreshScene() {
+        if (!sceneReady || !hasView)
+            return
+        scene.refresh()
+    }
+
+    onViewRectChanged: {
+        if (!scene || !hasView)
+            return
+        scene.repaintBackground()
+        scene.refresh()
+    }
+
+    onSceneReadyChanged: {
+        if (scene && sceneReady) {
+            scene.repaintBackground()
+            refreshScene()
+        }
+    }
+
     // Cross-check this root's own Screen.* values against the matching output
     // and log any disagreement. Geometry is not inferred from the root; this
     // is a diagnostic for the authoritative provider.
     function checkView() {
         var view = localView()
         if (!view || !view.w || view.w <= 0) {
+            viewRect = ({})
             if (!missingViewLogged) {
                 missingViewLogged = true
                 console.warn("TOPOLOGY root screen='" + Screen.name + "' size="
@@ -78,6 +123,7 @@ WallpaperItem {
             return
         }
         missingViewLogged = false
+        viewRect = view
         var problems = []
         if (Math.abs(Number(view.w) - Number(Screen.width)) > 0.5
                 || Math.abs(Number(view.h) - Number(Screen.height)) > 0.5)
@@ -101,7 +147,7 @@ WallpaperItem {
     // #22: apply the persisted pace once, from a single elected writer in this
     // process. Called when the service becomes Ready.
     function applyStartupSpeed() {
-        if (startupSpeedApplied || world.status !== WorldServiceClient.Ready)
+        if (startupSpeedApplied || !sceneReady)
             return
         startupSpeedApplied = true
         if (!topologySource.claimStartupSpeedWriter()) {
@@ -122,11 +168,11 @@ WallpaperItem {
 
     Timer {
         interval: 33
-        running: world.status !== WorldServiceClient.Ready
+        running: !root.sceneReady
         repeat: true
         onTriggered: {
             root.elapsed += 0.033
-            canvas.requestPaint()
+            placeholder.requestPaint()
         }
     }
 
@@ -137,18 +183,19 @@ WallpaperItem {
                 root.checkView()
                 root.applyStartupSpeed()
             }
-            canvas.requestPaint()
+            if (!root.sceneReady)
+                placeholder.requestPaint()
         }
-        function onObjectsChanged() { canvas.requestPaint() }
-        function onTickChanged() {
-            if (world.status === WorldServiceClient.Ready)
-                canvas.requestPaint()
-        }
+        function onObjectsChanged() { root.refreshScene() }
+        function onTickChanged() { root.refreshScene() }
     }
 
+    // Placeholder while the service is not Ready. Unchanged from the original
+    // wallpaper: a slow breathing ring with a central glow.
     Canvas {
-        id: canvas
+        id: placeholder
         anchors.fill: parent
+        visible: !root.sceneReady
 
         function paintPlaceholder(c, w, h, t) {
             var cx = w * .5, cy = h * .51
@@ -165,115 +212,28 @@ WallpaperItem {
             c.arc(cx, cy, 8, 0, Math.PI * 2); c.fill(); c.shadowBlur = 0
         }
 
-        // Colour of a published object. Objects carry r/g/b (linear-ish 0..1);
-        // older/simple payloads fall back to the kind defaults.
-        function objectColor(o) {
-            if (o.r !== undefined && o.g !== undefined && o.b !== undefined) {
-                return Qt.rgba(o.r, o.g, o.b, 1)
-            }
-            if (o.kind === "central")
-                return "#ffd66b"
-            if (o.kind === "blackhole")
-                return "#8c59f2"
-            if (o.kind === "nebula")
-                return "#8c73d9"
-            if (o.kind === "supernova-remnant")
-                return "#ff8c66"
-            return "#9fe7ff"
-        }
-
-        function isCloud(kind) {
-            return kind === "nebula" || kind === "supernova-remnant"
-        }
-
         onPaint: {
             var c = getContext("2d"), w = width, h = height
-
-            if (world.status !== WorldServiceClient.Ready) {
-                paintPlaceholder(c, w, h, root.elapsed)
-                return
-            }
-
-            c.reset(); c.fillStyle = "#05070d"; c.fillRect(0, 0, w, h)
-
-            // Pick this containment's half-open output view by Screen.name.
-            // No matching view means the authoritative topology did not
-            // describe this output: render nothing (never the World origin).
-            var view = localView()
-            if (!view || !(view.w > 0) || !(view.h > 0))
-                return
-            var ox = view.x
-            var oy = view.y
-
-            var objects = world.objects
-            var i = 0
-
-            // Pass 1: faint matter (nebulae, supernova remnants) behind the
-            // stars, same projection and half-open per-view clip.
-            for (i = 0; i < objects.length; i++) {
-                var cloud = objects[i]
-                if (!isCloud(cloud.kind))
-                    continue
-                var clx = cloud.x - ox, cly = cloud.y - oy
-                var cradius = cloud.radius !== undefined ? cloud.radius : 20
-                // Draw when the glow circle intersects this half-open view.
-                // Canvas clips at the view edge, so an object straddling the
-                // seam is rendered (clipped) on both sides: deliberate seam
-                // continuity, never a duplicate object.
-                var cextent = Math.max(cradius, 4) + 34
-                if (clx + cextent < 0 || cly + cextent < 0 || clx - cextent >= w || cly - cextent >= h)
-                    continue
-                var cbrightness = cloud.brightness !== undefined ? cloud.brightness : 0.5
-                c.beginPath()
-                c.fillStyle = objectColor(cloud)
-                c.shadowColor = objectColor(cloud)
-                c.shadowBlur = 30
-                c.globalAlpha = Math.max(0.02, Math.min(1, cbrightness)) * 0.35
-                c.arc(clx, cly, Math.max(cradius, 4), 0, Math.PI * 2)
-                c.fill()
-            }
-
-            // Pass 2: stars, central masses and black holes.
-            for (i = 0; i < objects.length; i++) {
-                var o = objects[i]
-                if (isCloud(o.kind))
-                    continue
-                var lx = o.x - ox, ly = o.y - oy
-                var radius = o.radius !== undefined ? o.radius : 3
-                var brightness = o.brightness !== undefined ? o.brightness : 1
-                var central = o.kind === "central"
-                var hole = o.kind === "blackhole"
-                // Draw when the glow circle intersects this half-open view;
-                // the Canvas clips at the view edge (deliberate seam
-                // continuity for an object straddling two outputs).
-                var extent = Math.max(radius, central || hole ? 4 : radius) + 30
-                if (lx + extent < 0 || ly + extent < 0 || lx - extent >= w || ly - extent >= h)
-                    continue
-                c.beginPath()
-                c.fillStyle = objectColor(o)
-                if (hole) {
-                    c.shadowColor = "#7b3ff2"
-                } else {
-                    c.shadowColor = central ? "#ffb43b" : "#4fc3ff"
-                }
-                c.shadowBlur = central ? 26 : (hole ? 18 : 14)
-                c.globalAlpha = Math.max(0.15, Math.min(1, brightness))
-                c.arc(lx, ly, (central || hole) ? Math.max(radius, 4) : radius, 0, Math.PI * 2)
-                c.fill()
-                // A black hole reads as absence of light: punch a dark core out
-                // of the violet glow so it never looks like a bright star.
-                if (hole) {
-                    c.shadowBlur = 0
-                    c.globalAlpha = 1
-                    c.fillStyle = "#05070d"
-                    c.beginPath()
-                    c.arc(lx, ly, Math.max(radius * 0.55, 2), 0, Math.PI * 2)
-                    c.fill()
-                    c.fillStyle = objectColor(o)
-                }
-            }
-            c.globalAlpha = 1
-            c.shadowBlur = 0
+            paintPlaceholder(c, w, h, root.elapsed)
         }
+    }
+
+    // The shipped composition (#15). One instance per containment; the object
+    // list and the World->local offset are bound from the live client and the
+    // authoritative topology. Visibility enforces the two rendering rules:
+    // placeholder until Ready, and nothing at all without a matching view
+    // (never the World origin).
+    ComposedRenderer {
+        id: scene
+        objectName: "composedRenderer"
+        anchors.fill: parent
+        visible: root.sceneReady && root.hasView
+        objects: world.objects
+        viewX: root.hasView ? root.viewRect.x : 0
+        viewY: root.hasView ? root.viewRect.y : 0
+        autoQuality: root.autoQuality
+        qualityPin: root.qualityPin
+        meterRunning: root.autoQuality
+        driveFrames: false
     }
 }

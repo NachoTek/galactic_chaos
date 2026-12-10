@@ -3,7 +3,8 @@
 Self-contained, main.qml-independent QML layer components. Each takes a
 `RenderObject`-shaped object list (`{id, kind, x, y, radius, brightness, r, g,
 b}` — the dictionaries `WorldServiceClient.objects` publishes) and draws one
-kind family. Compose them in this order:
+kind family. Compose them in this order (or use `ComposedRenderer.qml`, which does exactly
+this and is what `main.qml` instantiates):
 
 ```qml
 BackgroundLayer { anchors.fill: parent }
@@ -14,11 +15,27 @@ StarLayer       { anchors.fill: parent; objects: world.objects; qualityLevel: me
 FrameMeter      { id: meter; running: true }
 ```
 
+```qml
+ComposedRenderer {
+    anchors.fill: parent
+    objects: world.objects          // live WorldServiceClient list
+    viewX: view.x; viewY: view.y    // World -> local from TopologyModel
+    qualityPin: -1                  // -1 = FrameMeter automatic; 0..2 = pinned
+    autoQuality: true
+}
+```
+
 Call `refresh()` on each layer when a new frame arrives (or bind a tick
 counter); layers do not animate themselves. `viewX` / `viewY` are subtracted
 from object coordinates (World → view) with the same half-open clip `main.qml`
 used. `StarLayer` accepts `paintEnabled: false` so the integration test can
 assert counts without rendering.
+
+`ComposedRenderer` adds: `activeQuality` (pinned level, else
+`FrameMeter.qualityLevel`), `starCount`, `cloudCount`, `massCount`,
+`centralCount`, `blackHoleCount`, `refresh()`, `repaintBackground()`,
+`resetMeter()`, `qualityPin`, `autoQuality`, `meterRunning`, and `driveFrames`
+(measurement only — repaints the object layers every rendered frame).
 
 ## Shared API
 
