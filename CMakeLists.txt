@@ -41,3 +41,8 @@ add_executable(core-walking-skeleton tests/core/test_walking_skeleton.cpp)
 target_link_libraries(core-walking-skeleton PRIVATE galactic-core)
 target_compile_features(core-walking-skeleton PRIVATE cxx_std_17)
 add_test(NAME core-walking-skeleton COMMAND core-walking-skeleton)
+
+add_executable(core-world-sizing tests/core/test_world_sizing.cpp)
+target_link_libraries(core-world-sizing PRIVATE galactic-core)
+target_compile_features(core-world-sizing PRIVATE cxx_std_17)
+add_test(NAME core-world-sizing COMMAND core-world-sizing)
