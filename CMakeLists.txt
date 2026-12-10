@@ -78,3 +78,9 @@ add_executable(core-galaxy-anchors tests/core/test_galaxy_anchors.cpp)
 target_link_libraries(core-galaxy-anchors PRIVATE galactic-core)
 target_compile_features(core-galaxy-anchors PRIVATE cxx_std_17)
 add_test(NAME core-galaxy-anchors COMMAND core-galaxy-anchors)
+
+# --- Ticket #6: finite dust, nebulae and dust-gated star formation ---------
+add_executable(core-dust-cycle tests/core/test_dust_cycle.cpp)
+target_link_libraries(core-dust-cycle PRIVATE galactic-core)
+target_compile_features(core-dust-cycle PRIVATE cxx_std_17)
+add_test(NAME core-dust-cycle COMMAND core-dust-cycle)

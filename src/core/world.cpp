@@ -296,12 +296,13 @@ World World::generate(const Topology &topology, std::uint64_t seed, const WorldC
     world.topology_ = topology;
     world.config_ = config;
     world.sizing_ = computeWorldSizing(topology, config.density);
+    world.rng_ = Rng(seed);
 
     if (!topology.isValid() || world.sizing_.expectedStars == 0) {
         return world;
     }
 
-    Rng rng(seed);
+    Rng &rng = world.rng_;
     const WorldBounds bounds = world.sizing_.bounds;
     const std::uint64_t galaxyCount = world.sizing_.expectedGalaxies;
     const std::uint64_t starBudget = world.sizing_.expectedStars;
@@ -413,7 +414,130 @@ World World::generate(const Topology &topology, std::uint64_t seed, const WorldC
         }
     }
 
+    // --- Phase 3: seed the finite dust budget and nebulae (#6) -------------
+    world.placeNebulae();
+
     return world;
+}
+
+void World::placeNebulae()
+{
+    const WorldBounds bounds = sizing_.bounds;
+    const double area = bounds.area();
+    if (area <= 0.0 || config_.dust.dustPerLogicalPixelSquared <= 0.0) {
+        initialDust_ = 0.0;
+        return;
+    }
+
+    const double rawDust = area * config_.dust.dustPerLogicalPixelSquared;
+    const double dustTotal = std::max(std::round(rawDust), 1.0);
+    initialDust_ = dustTotal;
+
+    std::uint64_t count = static_cast<std::uint64_t>(std::llround(area * config_.dust.nebulaePerLogicalPixelSquared));
+    count = std::max(count, config_.dust.minNebulae);
+    count = std::min(count, config_.dust.maxNebulae);
+    if (count == 0) {
+        return;
+    }
+
+    const double shorterSide = std::max(std::min(bounds.width(), bounds.height()), 1.0);
+    const double baseRadius = config_.dust.nebulaRadiusFactor * shorterSide;
+
+    const double baseDust = dustTotal / static_cast<double>(count);
+    double assigned = 0.0;
+
+    nebulae_.reserve(static_cast<std::size_t>(count));
+    for (std::uint64_t i = 0; i < count; ++i) {
+        Nebula nebula;
+        nebula.id = nextObjectId_++;
+
+        // Anchor nebulae near a galaxy so their star formation feeds a swarm.
+        if (!galaxies_.empty()) {
+            const std::size_t host = static_cast<std::size_t>(rng_.nextBounded(galaxies_.size()));
+            const Galaxy &galaxy = galaxies_[host];
+            const double angle = rng_.range(0.0, kTwoPi);
+            const double offset = rng_.range(0.0, galaxy.radius * 0.6);
+            nebula.position = galaxy.center + unitFromAngle(angle) * offset;
+        } else {
+            nebula.position = {rng_.range(bounds.minX, bounds.maxX), rng_.range(bounds.minY, bounds.maxY)};
+        }
+        nebula.position.x = std::clamp(nebula.position.x, bounds.minX, bounds.maxX);
+        nebula.position.y = std::clamp(nebula.position.y, bounds.minY, bounds.maxY);
+
+        nebula.radius = baseRadius * rng_.range(0.7, 1.3);
+        if (i + 1 == count) {
+            nebula.dust = std::max(dustTotal - assigned, 0.0);
+        } else {
+            nebula.dust = baseDust;
+            assigned += baseDust;
+        }
+        nebula.initialDust = nebula.dust;
+        nebulae_.push_back(nebula);
+    }
+}
+
+void World::tryFormStar(double /*dtSeconds*/)
+{
+    if (config_.dust.starFormationDustCost <= 0.0 || nebulae_.empty() || galaxies_.empty()) {
+        return;
+    }
+
+    std::vector<std::size_t> candidates;
+    candidates.reserve(nebulae_.size());
+    for (std::size_t i = 0; i < nebulae_.size(); ++i) {
+        if (nebulae_[i].dust + 1e-9 >= config_.dust.starFormationDustCost) {
+            candidates.push_back(i);
+        }
+    }
+    if (candidates.empty()) {
+        return;
+    }
+
+    Nebula &nebula = nebulae_[candidates[static_cast<std::size_t>(rng_.nextBounded(candidates.size()))]];
+
+    // Attach the new star to the nearest galaxy so it joins a swarm.
+    std::size_t host = 0;
+    double bestDistance = (galaxies_[0].center - nebula.position).lengthSquared();
+    for (std::size_t i = 1; i < galaxies_.size(); ++i) {
+        const double d = (galaxies_[i].center - nebula.position).lengthSquared();
+        if (d < bestDistance) {
+            bestDistance = d;
+            host = i;
+        }
+    }
+    Galaxy &galaxy = galaxies_[host];
+
+    // Mostly low-mass stars, as in a real initial mass function.
+    const double massU = rng_.nextDouble();
+    const double mass = config_.minStarMass
+        + (config_.maxStarMass - config_.minStarMass) * massU * massU;
+
+    const double angle = rng_.range(0.0, kTwoPi);
+    const double offset = rng_.range(0.0, nebula.radius * 0.4);
+    const Vec2 radial = unitFromAngle(angle);
+
+    Star star;
+    star.id = nextObjectId_++;
+    star.position = nebula.position + radial * offset;
+    star.mass = mass;
+    star.age = 0.0;
+
+    const double distance = std::max((star.position - galaxy.center).length(), 1e-9);
+    const double circular = std::sqrt(kGravitationalConstant * galaxy.central.mass / distance);
+    star.velocity = radial.perpendicular() * (circular * rng_.range(0.85, 1.0))
+        + radial * (circular * rng_.range(-0.05, 0.05));
+
+    nebula.dust = std::max(nebula.dust - config_.dust.starFormationDustCost, 0.0);
+    galaxy.stars.push_back(star);
+    ++starsFormed_;
+
+    Event formed{EventKind::StarFormed, tick_, star.id, star.position.x, star.position.y, star.mass};
+    events_.push_back(formed);
+
+    if (nebula.dust <= 1e-9 && !nebula.depletedReported) {
+        nebula.depletedReported = true;
+        events_.push_back(Event{EventKind::NebulaDepleted, tick_, nebula.id, nebula.position.x, nebula.position.y, 0.0});
+    }
 }
 
 void World::step()
@@ -459,7 +583,25 @@ void World::step(double dtSeconds)
         }
     }
 
+    // Dust-gated star formation: rare, and impossible without dust (#6).
+    if (config_.dust.starFormationMeanIntervalSeconds > 0.0) {
+        double probability = dtSeconds / config_.dust.starFormationMeanIntervalSeconds;
+        probability = std::min(probability, 1.0);
+        if (rng_.nextDouble() < probability) {
+            tryFormStar(dtSeconds);
+        }
+    }
+
     events_.push_back(Event{EventKind::TickAdvanced, tick_, 0});
+}
+
+double World::dustRemaining() const
+{
+    double total = 0.0;
+    for (const Nebula &nebula : nebulae_) {
+        total += nebula.dust;
+    }
+    return total;
 }
 
 std::uint64_t World::starCount() const
@@ -483,6 +625,8 @@ std::uint64_t World::stateDigest() const
     hash = fnvMixU64(hash, tick_);
     hash = fnvMixDouble(hash, elapsed_);
     hash = fnvMixU64(hash, nextObjectId_);
+    hash = fnvMixU64(hash, starsFormed_);
+    hash = fnvMixDouble(hash, initialDust_);
 
     for (const Galaxy &galaxy : galaxies_) {
         hash = fnvMixU64(hash, galaxy.id);
@@ -511,6 +655,17 @@ std::uint64_t World::stateDigest() const
             hash = fnvMixU64(hash, star.supernovaEmitted ? 1u : 0u);
         }
     }
+
+    for (const Nebula &nebula : nebulae_) {
+        hash = fnvMixU64(hash, nebula.id);
+        hash = fnvMixDouble(hash, nebula.position.x);
+        hash = fnvMixDouble(hash, nebula.position.y);
+        hash = fnvMixDouble(hash, nebula.radius);
+        hash = fnvMixDouble(hash, nebula.dust);
+        hash = fnvMixDouble(hash, nebula.initialDust);
+        hash = fnvMixU64(hash, nebula.depletedReported ? 1u : 0u);
+    }
+
     return hash;
 }
 

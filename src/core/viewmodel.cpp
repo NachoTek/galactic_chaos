@@ -59,6 +59,38 @@ void appendGalaxy(RenderFrame &frame, const Galaxy &galaxy, bool clip)
     }
 }
 
+void appendNebulae(RenderFrame &frame, const World &world, bool clip)
+{
+    for (const Nebula &nebula : world.nebulae()) {
+        if (!insideView(frame, clip, nebula.position.x, nebula.position.y)) {
+            continue;
+        }
+        RenderObject cloud;
+        cloud.id = nebula.id;
+        cloud.kind = RenderKind::Nebula;
+        cloud.x = nebula.position.x;
+        cloud.y = nebula.position.y;
+        const double fraction = nebula.brightness();
+        cloud.radius = nebula.radius * (0.65 + 0.35 * fraction);
+        // Fade with the reservoir, but keep a whisper of glow so depleted
+        // nebulae still read as spent clouds.
+        cloud.brightness = std::clamp(0.08 + 0.92 * fraction, 0.0, 1.0);
+        cloud.red = 0.55;
+        cloud.green = 0.45;
+        cloud.blue = 0.85;
+        frame.clouds.push_back(cloud);
+    }
+}
+
+void appendDustBudget(RenderFrame &frame, const World &world)
+{
+    frame.dustRemaining = world.dustRemaining();
+    frame.initialDust = world.initialDust();
+    frame.dustFraction = world.initialDust() > 0.0
+        ? std::clamp(frame.dustRemaining / frame.initialDust, 0.0, 1.0)
+        : 0.0;
+}
+
 } // namespace
 
 RenderFrame buildViewModel(const World &world)
@@ -75,6 +107,8 @@ RenderFrame buildViewModel(const World &world)
     for (const Galaxy &galaxy : world.galaxies()) {
         appendGalaxy(frame, galaxy, false);
     }
+    appendNebulae(frame, world, false);
+    appendDustBudget(frame, world);
     return frame;
 }
 
@@ -97,6 +131,8 @@ RenderFrame buildViewModel(const World &world, std::size_t displayIndex)
     for (const Galaxy &galaxy : world.galaxies()) {
         appendGalaxy(frame, galaxy, true);
     }
+    appendNebulae(frame, world, true);
+    appendDustBudget(frame, world);
     return frame;
 }
 
