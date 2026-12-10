@@ -1,4 +1,6 @@
-# Proposed ticket breakdown (draft; no tracker issues created)
+# Proposed ticket breakdown (filed 2026-12-10 as Forgejo #17–#22; this file is the historical draft)
+
+Tracker: `NachoTek/galactic-chaos` on code.nachotek.com. #17 (packaging/API) and #18 (coordinate model) filed closed-done; #19 (shared WorldService) open `ready-for-agent` (slice 1 done, bridge/polish remains); #20–#22 open `needs-triage`.
 
 1. **Resolve Plasma wallpaper packaging/runtime API and establish CI build** — document supported Plasma 6 baseline, headers/registration ABI and package install paths; build and load a package in disposable Plasma session. Blocks 2–4.
 2. **Define World/display coordinate model** — determine output geometry, scale and topology source; specify transforms and behavior for gaps, negative origins, hotplug and mixed DPR; prove cross-display object continuity with a test harness. Blocks 3–5.
