@@ -5,9 +5,14 @@ import org.nachotek.galacticchaos 1.0
 // Galactic Chaos wallpaper root (one instance per Plasma containment).
 //
 // The WorldServiceClient is the project C++ D-Bus bridge (the host has no
-// QtDBus QML module). When the service is reachable we draw its fixture
-// objects as glowing points, projected from World space using the topology
-// model. Otherwise the original static placeholder is drawn unchanged.
+// QtDBus QML module). The service hosts the real headless simulation, so when
+// it is reachable we draw its live objects as glowing points, projected from
+// World space through the topology model. Otherwise the original static
+// placeholder is drawn unchanged.
+//
+// Real compositor topology delivery is out of scope for this ticket: the
+// topology model is fed through its injectable source. With no matching view,
+// World coordinates are used directly for this containment.
 //
 // No settings UI is added in this slice.
 WallpaperItem {
@@ -96,13 +101,15 @@ WallpaperItem {
                 // Half-open per-view clip: only draw inside this view.
                 if (lx < 0 || ly < 0 || lx >= w || ly >= h)
                     continue
-                var radius = o.radius !== undefined ? o.radius : 4
+                var radius = o.radius !== undefined ? o.radius : 3
+                var brightness = o.brightness !== undefined ? o.brightness : 1
+                var central = o.kind === "central"
                 c.beginPath()
-                c.fillStyle = "#9fe7ff"
-                c.shadowColor = "#4fc3ff"
-                c.shadowBlur = 18
-                c.globalAlpha = 0.9
-                c.arc(lx, ly, radius, 0, Math.PI * 2)
+                c.fillStyle = central ? "#ffd66b" : "#9fe7ff"
+                c.shadowColor = central ? "#ffb43b" : "#4fc3ff"
+                c.shadowBlur = central ? 26 : 14
+                c.globalAlpha = Math.max(0.15, Math.min(1, brightness))
+                c.arc(lx, ly, central ? Math.max(radius, 4) : radius, 0, Math.PI * 2)
                 c.fill()
             }
             c.globalAlpha = 1

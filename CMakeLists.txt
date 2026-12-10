@@ -10,6 +10,8 @@ set(CMAKE_AUTOMOC ON)
 find_package(Qt6 REQUIRED COMPONENTS Core DBus Qml Quick QuickTest)
 add_executable(galactic-chaos-worldservice src/worldservice/main.cpp)
 target_link_libraries(galactic-chaos-worldservice PRIVATE Qt6::Core Qt6::DBus)
+# Service-side simulation adapter (consumes the Qt-free core as-is), wired
+# below once the galactic-core target exists.
 install(TARGETS galactic-chaos-worldservice RUNTIME DESTINATION ${KDE_INSTALL_BINDIR})
 configure_file(dbus/org.nachotek.GalacticChaos.WorldService.service.in ${CMAKE_CURRENT_BINARY_DIR}/org.nachotek.GalacticChaos.WorldService.service @ONLY)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/org.nachotek.GalacticChaos.WorldService.service DESTINATION ${CMAKE_INSTALL_DATADIR}/dbus-1/services)
@@ -56,6 +58,24 @@ add_library(galactic-core STATIC
 )
 target_include_directories(galactic-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_features(galactic-core PUBLIC cxx_std_17)
+
+# Ticket #20: the WorldService hosts the real core simulation. Attach the
+# service-side adapter and link the core after it exists.
+target_sources(galactic-chaos-worldservice PRIVATE src/worldservice/simhost.cpp)
+target_link_libraries(galactic-chaos-worldservice PRIVATE galactic-core)
+
+# Performance / payload sanity: step 1200 fixed ticks (10 simulated seconds),
+# publish at ~30 Hz and print objects, ticks/s, CPU time and payload estimate.
+add_test(NAME worldservice-benchmark COMMAND galactic-chaos-worldservice --benchmark 1200)
+set_tests_properties(worldservice-benchmark PROPERTIES TIMEOUT 120)
+
+# Ticket #20: cross-display seam continuity over two adjacent outputs. Uses the
+# real core simulation and view model; a body is stepped across the shared edge
+# and asserted continuous in World space on both sides.
+add_executable(worldservice-seam tests/test_seam_continuity.cpp)
+target_link_libraries(worldservice-seam PRIVATE galactic-core)
+target_compile_features(worldservice-seam PRIVATE cxx_std_17)
+add_test(NAME worldservice-seam COMMAND worldservice-seam)
 
 add_executable(core-walking-skeleton tests/core/test_walking_skeleton.cpp)
 target_link_libraries(core-walking-skeleton PRIVATE galactic-core)
