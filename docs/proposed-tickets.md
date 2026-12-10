@@ -1,4 +1,14 @@
-# Proposed ticket breakdown (filed 2026-12-10 as Forgejo #17–#22; this file is the historical draft)
+# Proposed ticket breakdown (historical draft — do not use as tracker state)
+
+> **Historical document, 2026-12-10.** This was the pre-filing draft of the
+> ticket breakdown. Every ticket in it was filed as Forgejo #17–#22 and **all of
+> them are now closed**; this file is kept only to show how the epic was
+> decomposed. It is not a status report and must not be read as one:
+> - The tracker (`NachoTek/galactic-chaos`) is the only source of ticket state.
+> - The paragraph below still says #19 is open `ready-for-agent` and #20–#22 are
+>   open `needs-triage`; that was true at filing time and is now stale.
+> - Current deliverable state and open items: `docs/qa/2026-12-10-compliance-matrix.md`
+>   and `docs/perf/2026-12-10-paced-frames.md`.
 
 Tracker: `NachoTek/galactic-chaos` on code.nachotek.com. #17 (packaging/API) and #18 (coordinate model) filed closed-done; #19 (shared WorldService) open `ready-for-agent` (slice 1 done, bridge/polish remains); #20–#22 open `needs-triage`.
 

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(GalacticChaosWallpaper VERSION 0.1.0 LANGUAGES CXX)
+project(GalacticChaosWallpaper VERSION 0.2.0 LANGUAGES CXX)
 
 find_package(ECM REQUIRED NO_MODULE)
 set(CMAKE_MODULE_PATH ${ECM_MODULE_PATH} ${CMAKE_MODULE_PATH})
@@ -13,6 +13,9 @@ target_link_libraries(galactic-chaos-worldservice PRIVATE Qt6::Core Qt6::DBus)
 # Service-side simulation adapter (consumes the Qt-free core as-is), wired
 # below once the galactic-core target exists.
 install(TARGETS galactic-chaos-worldservice RUNTIME DESTINATION ${KDE_INSTALL_BINDIR})
+# Session-bus activation file. Installed to <prefix>/share/dbus-1/services with
+# the default prefix (/usr from KDEInstallDirs6), or ~/.local/share/dbus-1/services
+# with -DCMAKE_INSTALL_PREFIX=$HOME/.local; the Exec= template follows the prefix.
 configure_file(dbus/org.nachotek.GalacticChaos.WorldService.service.in ${CMAKE_CURRENT_BINARY_DIR}/org.nachotek.GalacticChaos.WorldService.service @ONLY)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/org.nachotek.GalacticChaos.WorldService.service DESTINATION ${CMAKE_INSTALL_DATADIR}/dbus-1/services)
 # Project-owned QML extension module (WorldService D-Bus bridge + topology).

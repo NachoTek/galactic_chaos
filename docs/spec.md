@@ -14,7 +14,7 @@ Use the terms in `GLOSSARY.md`. ADRs 0001–0004 are accepted: native wallpaper 
 ## Implementation decisions
 - Use KPackage structure `Plasma/Wallpaper`, package metadata ID `org.nachotek.galactic-chaos`, QML root `Plasma::WallpaperItem`.
 - Qt Quick draws the placeholder. C++ builds a Qt QML extension module that registers `WallpaperItem` (the runtime-provided root type) for the package QML.
-- CMake install prefix defaults to `/usr/local`; build/install can override with `-DCMAKE_INSTALL_PREFIX=...`.
+- CMake install prefix defaults to `/usr` (KDE's `KDEInstallDirs6`, resolved in a pristine configure — not `/usr/local` as an earlier draft of this line claimed); build/install can override with `-DCMAKE_INSTALL_PREFIX=...`, e.g. `$HOME/.local` for a rootless install. See `README.md` for the full install/uninstall recipe.
 - No settings, simulation loop, persistence, shader, or live desktop activation in this slice.
 
 ## Verification plan
@@ -22,9 +22,9 @@ Use the terms in `GLOSSARY.md`. ADRs 0001–0004 are accepted: native wallpaper 
 - Install into an isolated prefix; verify KPackage recognizes the installed package and its metadata.
 - Do not activate or change the user's wallpaper. Full runtime loading and multi-monitor behavior require a disposable/test Plasma session.
 
-## Ticket 1 API / packaging verdict (research on Plasma 6.8.3)
+## Ticket 1 API / packaging verdict (research; host Plasma 6.8.4)
 
-**Supported baseline:** declare Plasma 6.0 as the compatibility floor only for the documented wallpaper QML contract (`WallpaperItem` is a Plasma-provided QML type since Plasma 6.0). This is a project policy, not proof that this package has been tested on every 6.x release. Validate against the oldest supported runtime in CI before claiming compatibility. This host runs Plasma 6.8.3, Qt 6.12 and ECM 6.32.
+**Supported baseline:** declare Plasma 6.0 as the compatibility floor only for the documented wallpaper QML contract (`WallpaperItem` is a Plasma-provided QML type since Plasma 6.0). This is a project policy, not proof that this package has been tested on every 6.x release. Validate against the oldest supported runtime in CI before claiming compatibility. This host runs Plasma 6.8.4, Qt 6.12 and ECM 6.32 (corrected 2026-12-10: this line said 6.8.3; `plasmashell`/`kwin` report 6.8.4).
 
 **Package versus code plugin:** A normal wallpaper is a QML KPackage: `KPackageStructure: Plasma/Wallpaper`, `metadata.json`, and `contents/ui/main.qml`, installed to `${KDE_INSTALL_DATADIR}/plasma/wallpapers/<plugin-id>` (system runtime path `/usr/share/plasma/wallpapers`; user path `~/.local/share/plasma/wallpapers`). `WallpaperItem` is supplied by Plasma; importing `org.kde.plasma.wallpaper 2.0` is incorrect for the supported documented import. Use `import org.kde.plasma.plasmoid` and `WallpaperItem {}` as the root, as the installed `org.kde.image` example does. No project C++ wallpaper module is required for QML-only rendering.
 
@@ -34,7 +34,15 @@ C++ is appropriate only for additional functionality implemented by this project
 
 **Lifecycle:** Plasma owns/disposes each wallpaper item as the containment/wallpaper changes; QML `Component.onCompleted`/`Component.onDestruction` are suitable for per-instance setup/cleanup only. The reviewed public `WallpaperItem` contract does not document a suspend signal or a cross-instance world lifetime. Preview creation, suspend/resume, configuration changes, screen hotplug, duplicate instances and teardown semantics remain unproven and must be exercised in Ticket 2/3. Do not rely on `Qt.application` lifecycle or process-global state as a substitute for a documented shell event.
 
-**Verification performed:** host reports `plasmashell 6.8.3`; installed `org.kde.image` package uses `import org.kde.plasma.plasmoid` and `WallpaperItem`; `kpackagetool6 --type=Plasma/Wallpaper --list` recognizes the package family. Unversioned `qml`/`qmlscene` are absent but versioned `qml6`/`qmlscene6` exist (Qml Runtime 6.12.0, verified 2026-12-09) and the `org.kde.plasma.plasmoid` QML module is installed locally (`/usr/lib/qt6/qml/org/kde/plasma/plasmoid/` with qmldir + libplasmoidplugin.so). No local public WallpaperItem C++ header exists (searched /usr/include), so a disposable runtime load test still could not be performed in this slice. The previous scaffold build/install/KPackage recognition establishes packaging only, not successful QML instantiation. Do not claim runtime proof.
+**Verification performed:** host reports `plasmashell 6.8.4`; installed `org.kde.image` package uses `import org.kde.plasma.plasmoid` and `WallpaperItem`; `kpackagetool6 --type=Plasma/Wallpaper --list` recognizes the package family. Unversioned `qml`/`qmlscene` are absent but versioned `qml6`/`qmlscene6` exist (Qml Runtime 6.12.0, verified 2026-12-09) and the `org.kde.plasma.plasmoid` QML module is installed locally (`/usr/lib/qt6/qml/org/kde/plasma/plasmoid/` with qmldir + libplasmoidplugin.so). No local public WallpaperItem C++ header exists (searched /usr/include), so a disposable runtime load test could not be performed **in this Ticket 1 slice**; the previous scaffold build/install/KPackage recognition establishes packaging only, not QML instantiation.
+
+> **Superseded, 2026-12-10.** The limitation above is historical (Ticket 1). A
+> disposable nested `plasmashell` proof now exists and is reproducible:
+> `runtime/nested-plasma-check.sh --outputs 2` → **51/51 checks, 0 failed**
+> (2026-12-10 run, `runtime/evidence/20261210T175616Z/`), including package
+> instantiation, `Snapshot()` from inside the shell and per-view slicing. Do not
+> cite this paragraph as the current verification state; see
+> `docs/runtime-verification.md`.
 
 ### Remaining questions / gates before Ticket 2
 1. What supported API/service provides output global geometry, scale and arrangement (including negative coordinates) to QML or the World service?
@@ -48,6 +56,19 @@ C++ is appropriate only for additional functionality implemented by this project
 ### Geometry/API verdict (Ticket 3 gate resolution)
 
 **Selected provider: KWin's live `KWin::Output` API, not KScreen `GetConfigOperation` and not Qt `QScreen`.** In a supported Plasma/KWin integration, read each enabled compositor output's `KWin::Output::geometry()` (`QRect`, global logical geometry), `KWin::Output::devicePixelRatio()`, `KWin::Output::name()` and lifecycle signals `geometryChanged()`, `enabledChanged()`, and `scaleChanged()`. These are KWin scripting API names (KWin 6.0+); `KWin::Output` describes the actual compositor output, unlike KScreen's configuration snapshot. KScreen remains a control/configuration API; `KScreen::Output::geometry()`, `pos()`, `scale()`, `explicitLogicalSize()` and `KScreen::GetConfigOperation` are not selected as runtime authority. Qt `QScreen::geometry()`/`devicePixelRatio()` are also not selected because there is no supported wallpaper containment-wide topology contract.
+
+> **Superseded in part, 2026-12-10 — the QScreen reversal.** This verdict is
+> kept as written because it is what was decided in Ticket 2. It was not
+> followed: the shipped provider is `ScreenTopologySource` over
+> `QGuiApplication::screens()` inside the `plasmashell` process (Slice 2,
+> below), and #19 was closed on it, while KWin's `KWin::Output` proved not
+> injectable into wallpaper QML. The QML-only fallback paragraph earlier in this
+> section already anticipated that per-view `Screen` could be the only reachable
+> authority; the verdict text simply was never revised and re-approved. Read the
+> "not selected" sentences above as the Ticket 2 position, and
+> `ScreenTopologySource` as the implemented one; the consequences are recorded
+> in ADR 0003's 2026-12-10 amendment. Do not treat this paragraph as describing
+> the shipped topology provider.
 
 **Bridge verdict: no supported plugin-owned injection hook was found; direct bridge is unavailable to an ordinary KPackage.** Read-only shallow upstream source checkout (libplasma HEAD `cc49af85ac453e807fe95174348c3fa61e2d0eea`, plasma-workspace HEAD `570da1d018b0a57f3c99294536830f161a32b3d6`): `src/plasmaquick/plasmoid/containmentitem.cpp:731-748` loads a wallpaper for each containment; `src/plasmaquick/plasmoid/wallpaperitem.cpp:109-124` loads the package component and creates a `QQmlContext` parented to that containment; lines 142-158 create the root and set only Plasma's `wallpaper` context property; lines 177-185 set parent/width/height/configuration/pluginName. Contrary to the earlier claim, current upstream `wallpaperitem.cpp` does **not** construct `SharedQmlEngine` there. The engine is `PlasmaQuick::globalEngine()` (wallpaperitem.cpp:121; `plasmaquick.cpp:12-25`), a weak/shared process-global QQmlEngine, while the contexts and WallpaperItems are per-containment. Therefore the precise confirmed statement is **one QML root/context per containment, shared process engine**, not a distinct SharedQmlEngine per containment. This does not create a package-owned engine factory or callback: no injection hook or package C++ callback appears in the loader path. Ordinary extension QML types cannot recover the host's private context before root creation. The plasma-workspace wallpaper tree contains the stock package implementations, not a generic applet-bridge or multi-screen wallpaper hook. KWin scripting/output objects are outside this QML context. No store.kde.org archive/catalog proof of a useful multi-screen precedent was available, so this is not claimed as an exhaustive audit of every third-party wallpaper.
 
@@ -73,17 +94,29 @@ The available Qt/KDE APIs inspected here do not bridge that gap: Qt `QScreen` ex
 
 No process-global singleton and no filesystem/shared-memory coordination between Plasma processes. Once a supported topology source exists, use one **WorldService QObject per Plasma engine/process**, owned by that engine/root context and exposed as an explicit dependency to each wallpaper root. The service owns simulation state and topology snapshot; roots own only view bindings and clipping. Within an engine, a reference-counted coordinator owns the service while wallpaper and preview roots use it; final root release tears it down. A separate Plasma process necessarily has a separate World and cannot be guaranteed synchronized without a supported cross-process broker, which is explicitly out of scope for this model. This is a proposed ownership design, not yet runtime-proven: Plasma preview duplication, teardown order, engine recreation and hotplug must be exercised before implementation. If Plasma provides no supported engine-scoped injection hook, stop and revise the design rather than introduce an unsafe static global.
 
+> **Amended 2026-12-10 — the broker superseded per-engine ownership.** The
+> paragraph above describes the per-engine, ref-counted `QObject` design. What
+> shipped is the brokered `WorldService`: one session-bus service process owns
+> the authoritative World and every wallpaper root (and every other process on
+> the same bus) is a client. There is still no process-global singleton and no
+> filesystem/shared-memory state; the service is the single owner and the
+> two-client rule is exercised by `worldservice-clients-cpp` and
+> `worldservice-activation`. Per-engine ownership was never implemented and the
+> spec text was not revised to match the broker; read it as the rejected
+> alternative. Multi-process continuity beyond one session bus remains out of
+> scope (spec, #19, #20). See ADR 0003's 2026-12-10 amendment.
+
 ### Disposable continuity harness
 
 A pure QML harness with synthetic output rectangles and an explicitly shared World object is sufficient to prove the transform/continuity math, but not the Plasma topology provider or WallpaperItem loading. Fixture includes negative origins, a gap and mixed DPR; assert forward/inverse transforms and a moving marker crossing a shared edge with unchanged World position. Run with `/usr/lib/qt6/bin/qmltestrunner -input tests/world-coordinate-harness.qml -platform offscreen`; qml6/qmlscene6 are not reliable harness runners on this host. The harness is a Qt Quick Test `TestCase` and pass/fail execution is demonstrated. This proves the abstract model only, not the selected provider/injection bridge or Plasma-owned lifecycle.
 
-## Ticket 2 — World/display coordinate model (verdict)
+### Bridge options and the continuity verdict (Ticket 2, part 2)
 
-### Geometry/API verdict (Ticket 3 gate resolution)
-
-**Selected provider: KWin's live `KWin::Output` API, not KScreen `GetConfigOperation` and not Qt `QScreen`.** In a supported Plasma/KWin integration, read each enabled compositor output's `KWin::Output::geometry()` (`QRect`, global logical geometry), `KWin::Output::devicePixelRatio()`, `KWin::Output::name()` and lifecycle signals `geometryChanged()`, `enabledChanged()`, and `scaleChanged()`. These are KWin scripting API names (KWin 6.0+); `KWin::Output` describes the actual compositor output, unlike KScreen's configuration snapshot. KScreen remains a control/configuration API; `KScreen::Output::geometry()`, `pos()`, `scale()`, `explicitLogicalSize()` and `KScreen::GetConfigOperation` are not selected as runtime authority. Qt `QScreen::geometry()`/`devicePixelRatio()` are also not selected because there is no supported wallpaper containment-wide topology contract.
-
-**Bridge verdict: no supported plugin-owned injection hook was found; direct bridge is unavailable to an ordinary KPackage.** Read-only shallow upstream source checkout (libplasma HEAD `cc49af85ac453e807fe95174348c3fa61e2d0eea`, plasma-workspace HEAD `570da1d018b0a57f3c99294536830f161a32b3d6`): `src/plasmaquick/plasmoid/containmentitem.cpp:731-748` loads a wallpaper for each containment; `src/plasmaquick/plasmoid/wallpaperitem.cpp:109-124` loads the package component and creates a `QQmlContext` parented to that containment; lines 142-158 create the root and set only Plasma's `wallpaper` context property; lines 177-185 set parent/width/height/configuration/pluginName. Contrary to the earlier claim, current upstream `wallpaperitem.cpp` does **not** construct `SharedQmlEngine` there. The engine is `PlasmaQuick::globalEngine()` (wallpaperitem.cpp:121; `plasmaquick.cpp:12-25`), a weak/shared process-global QQmlEngine, while the contexts and WallpaperItems are per-containment. Therefore the precise confirmed statement is **one QML root/context per containment, shared process engine**, not a distinct SharedQmlEngine per containment. This does not create a package-owned engine factory or callback: no injection hook or package C++ callback appears in the loader path. Ordinary extension QML types cannot recover the host's private context before root creation. The plasma-workspace wallpaper tree contains the stock package implementations, not a generic applet-bridge or multi-screen wallpaper hook. KWin scripting/output objects are outside this QML context. No store.kde.org archive/catalog proof of a useful multi-screen precedent was available, so this is not claimed as an exhaustive audit of every third-party wallpaper.
+> **Duplicate removed, 2026-12-10.** This spot held a second copy of the
+> "Ticket 2 — World/display coordinate model (verdict)" heading whose
+> geometry/API and bridge verdict paragraphs were byte-identical to the section
+> above. The duplicated text is deleted; the unique material (broker, lockstep,
+> ranking) is retained below, still inside the Ticket 2 section.
 
 **Broker verdict: CAN, technically, via a session-bus WorldService.** A throwaway `dbus-run-session` demo launched a Python D-Bus state owner and separate Python client processes. With the exact disposable files under `/home/terminalsausage/.hermes/cache/scratch/worldservice_demo.py` and `worldclient_demo.py`, command:
 
@@ -105,9 +138,25 @@ The broker does not itself establish authoritative output geometry. Keep the pre
 
 ## Ticket 3 — Brokered WorldService Slice 1 (implementation)
 
-Slice 1 implements a C++ QtDBus session-bus owner and D-Bus activation service, with an attempted QML client proof (blocked by the missing QtDBus QML module on this host). User installation path: install the executable in PATH and the service definition as `~/.local/share/dbus-1/services/org.nachotek.GalacticChaos.WorldService.service`; its `Exec=` must name the absolute executable path. For staging use `cmake -S . -B build -DCMAKE_INSTALL_PREFIX="$PWD/stage"`, then build/install. `DBUS_SESSION_BUS_ADDRESS` must identify the same user session bus for all wallpaper processes.
+Slice 1 implements a C++ QtDBus session-bus owner and D-Bus activation service, with an attempted QML client proof (blocked by the missing QtDBus QML module on this host). Installation is a plain `cmake --install`: the executable goes to `${prefix}/bin`, and the service definition to `${CMAKE_INSTALL_DATADIR}/dbus-1/services/org.nachotek.GalacticChaos.WorldService.service`, i.e. **`/usr/share/dbus-1/services/` with the default prefix `/usr`** (corrected 2026-12-10 — this line previously named the user path only) or **`~/.local/share/dbus-1/services/` when installed with `-DCMAKE_INSTALL_PREFIX=$HOME/.local`**; its `Exec=` must name the absolute executable path, which the template derives from the same prefix. For staging use `cmake -S . -B build -DCMAKE_INSTALL_PREFIX="$PWD/stage"`, then build/install. `DBUS_SESSION_BUS_ADDRESS` must identify the same user session bus for all wallpaper processes. Full install/removal recipes: `README.md`.
 
-Frozen v1 protocol: bus name `org.nachotek.GalacticChaos.WorldService`; object `/org/nachotek/GalacticChaos/World`; interface `org.nachotek.GalacticChaos.World1`. `Snapshot() -> a{sv}` gives `tick: t`, `elapsedUsec: t`, `revision: u`, `objects: aa{sv}`. `QueryDelta(sinceTick: t) -> a{sv}` gives `fromTick`, `toTick` and `deltas`; a client whose cursor predates retained changes must fetch a full snapshot (slice 1 retains current state only). Signal `Delta(tick:t, elapsedUsec:t, changes:aa{sv})` is emitted on each authoritative tick. Tick is monotonically increasing within a service lifetime; elapsedUsec is monotonic service uptime. Restart creates a fresh authority epoch and resets tick/uptime; clients detect owner change and discard cursors, reconnect and fetch Snapshot. Single-owner rule: one process registers the well-known name, second owner exits without competing. Objects are keyed by stable string `id`; World positions and object properties are in signed logical desktop coordinates; clients clip locally. This first helper's single `star-1` is protocol fixture state, not the simulation.
+Frozen v1 protocol: bus name `org.nachotek.GalacticChaos.WorldService`; object `/org/nachotek/GalacticChaos/World`; interface `org.nachotek.GalacticChaos.World1`. `Snapshot() -> a{sv}` gives `tick: t`, `elapsedUsec: t`, `revision: u`, `objects: aa{sv}`. `QueryDelta(sinceTick: t) -> a{sv}` gives `fromTick`, `toTick` and `deltas`; a client whose cursor predates retained changes must fetch a full snapshot (slice 1 retains current state only). Signal `Delta(tick:t, elapsedUsec:t, changes:aa{sv})` is emitted on each authoritative tick. Tick is monotonically increasing within a service lifetime; elapsedUsec is monotonic service uptime. Restart creates a fresh authority epoch and resets tick/uptime; clients detect owner change and discard cursors, reconnect and fetch Snapshot. Single-owner rule: one process registers the well-known name, second owner exits without competing. Objects are keyed by stable string `id`; World positions and object properties are in signed logical desktop coordinates; clients clip locally. This first helper's `star-1` is protocol fixture state, not the simulation.
+
+> **What "frozen v1" means, precisely (2026-12-10).** Frozen = the bus name
+> `org.nachotek.GalacticChaos.WorldService`, the object path
+> `/org/nachotek/GalacticChaos/World`, the interface name
+> `org.nachotek.GalacticChaos.World1`, and the name, signature and meaning of
+> every method and signal published at v1 (`Snapshot`, `QueryDelta`, `Delta`).
+> None of those changed. Later work added, without altering any existing
+> signature or its semantics: method `SetSpeed(d) -> b`, method
+> `SetTopology(av) -> b`, the `views` key in `Snapshot()`, the
+> `topologyConfigured` key in `Snapshot()`, and new optional keys inside the
+> open `a{sv}` object/change dicts (`removed`, `kind`, `radius`, `brightness`,
+> `r`/`g`/`b`). These are compatible additions under the **v1.1** label: an
+> existing v1 client keeps working because it ignores keys it does not know,
+> and no caller of a v1 method observes a different result. The contract is
+> additive-extended, not broken — but a reader should not assume the interface
+> has exactly the three members slice 1 shipped.
 
 Slice 2 owns a project C++ QtDBus bridge module (the host has Qt6DBus C++ but no QtDBus QML module), wallpaper QML client using that bridge, authoritative topology source and ingestion (including output IDs/rectangles/DPR), robust owner-change/re-subscribe behavior, and disposable Plasma end-to-end verification. Do not build the bridge in Slice 1. Slice 1 does not claim global topology discovery or Plasma wallpaper loading.
 
@@ -132,9 +181,9 @@ Slice 2 adds the project-owned QML extension module and wires the wallpaper pack
 
 **Proven by CTest:** `qmlbridge-topology` (C++ Qt Test: negative origins, gap, mixed DPR, half-open seam clipping, atomic hotplug with coordinate preservation, invalid-input rejection, JSON provider), `qmlbridge-screentopology` (C++ Qt Test over the live `QGuiApplication` screen list: rects/DPR match, deterministic ids, model ingestion, no-match yields empty, single speed-writer election) and `worldservice-qml-bridge` (dbus-run-session, real `galactic-chaos-worldservice` binary, QML module imported from the build tree: Ready state, object receipt, delta tick advance, QueryDelta catch-up, snapshot refresh, topology/seam math, atomic hotplug). All tests are discovered and run.
 
-**Runtime proof (disposable nested Plasma, `runtime/nested-plasma-check.sh --outputs 2`, 37/37):** two containments on two virtual outputs each ingest the authoritative output view, render only their own half-open slice (deterministic red/green probe coverage; 0.0 % World-space content overlap on the real render), and a seam-straddling body appears on both sides at the same vertical position. Persisted speed is applied once at shell startup by one elected containment. See `docs/runtime-verification.md`.
+**Runtime proof (disposable nested Plasma, `runtime/nested-plasma-check.sh --outputs 2`, 51/51):** two containments on two virtual outputs each ingest the authoritative output view, render only their own half-open slice (deterministic red/green probe coverage; 0.0 % World-space content overlap on the real render), and a seam-straddling body appears on both sides at the same vertical position. Persisted speed is applied once at shell startup by one elected containment. Re-run on `4782ca0` (2026-12-10): **51 checks, 0 failed**, 50 s bounded teardown, World bounds `0 0 2560 800`. See `docs/runtime-verification.md`. (This line previously said 37/37, from an earlier harness revision.)
 
-**Not proven / not done:** runtime output hotplug (the virtual compositor's output count is fixed), DPR > 1 and mixed-DPR rasterisation (KWin's `--virtual --scale` enlarges logical size at `dpr=1`), multi-process World continuity beyond the shared bus, and visual polish (#15).
+**Not proven / not done:** runtime output hotplug (the virtual compositor's output count is fixed), DPR > 1 and mixed-DPR rasterisation (KWin's `--virtual --scale` enlarges logical size at `dpr=1`), and visual polish (#15). Multi-process continuity beyond one session bus is **out of scope** by design (slice 1/2 and #19/#20), not an untested gap.
 
 ## Ticket 20 — real simulation behind the WorldService (implementation)
 
@@ -144,15 +193,19 @@ The session-bus WorldService now hosts the real headless simulation from `src/co
 
 **D-Bus traffic control:** physics stays at 1/120 s; publication is decimated to ~30 Hz and coalesced. Each `Delta(t, t, aa{sv})` carries only objects whose rendered state changed since the previous publish. A bounded ring of the last 600 published ticks backs `QueryDelta`; a cursor older than the retained window returns `fromTick > cursor` so the client falls back to `Snapshot()`, and a cursor ahead of the authority returns `toTick < cursor` (epoch mismatch → Snapshot). The frozen v1 bus/object/interface names and method signatures are unchanged; object dicts keep `id` + `x` + `y` (signed logical World coordinates) and add `kind`/`radius`/`brightness`. `Snapshot()` additionally returns a `views` array (configured output rectangles); the frozen decoder ignores unknown keys.
 
-**Measured payload/CPU sanity** (`worldservice-benchmark`, 3600 fixed ticks = 30 simulated seconds, CPU time via `std::clock`):
-- default two-output world: 78 objects, 850 published ticks (28.33 Delta/s), 69.0 objects per Delta, ≈129 KB/s approximate marshalled payload, 25.9 µs CPU per physics step, 109.8 µs CPU per publish.
-- three-output (≈6.4 M logical px²) world: 174 objects, 154.0 objects per Delta, ≈290 KB/s, 57.3 µs CPU per physics step, 242.5 µs CPU per publish.
+**Measured payload/CPU sanity** (`worldservice-benchmark`; CPU time via `std::clock`, single run, indicative only). Numbers below were printed by the binaries on `4782ca0`, 2026-12-10, seed 24301, built-in two-output fixture:
+
+- **Registered ctest invocation — `--benchmark 1200` (10 simulated seconds, `CMakeLists.txt:110`):** 81 objects, 297 published ticks (29.70 Delta/s), 78.01 objects per Delta, ≈152.8 KB/s approximate marshalled payload, 58.9 µs CPU per physics step, 237.9 µs CPU per publish.
+- **`--benchmark 3600` (30 simulated seconds, run by hand):** 81 objects, 850 published ticks (28.33 Delta/s), 78.00 objects per Delta, ≈145.8 KB/s, 56.5 µs CPU per physics step, 239.3 µs CPU per publish.
+- **Three-output (≈6.4 M logical px²) world** (measured on `9caf526` at 3600 ticks, not re-run here): 174 objects, 154.0 objects per Delta, ≈290 KB/s, 57.3 µs CPU per physics step, 242.5 µs CPU per publish.
+
+The table quoted before 2026-12-10 (78 objects, 69.0 objects/Delta, 25.9 µs/step, 109.8 µs/publish, ≈129 KB/s "for 3600 fixed ticks") no longer matched the binary; it is superseded by the figures above. CPU-per-step varies with host load and is not a like-for-like comparison across machines. The registered ctest is the 1200-tick run; a 3600-tick registration is Lane B's call.
 
 These are single-run indicative numbers, not a 60 fps/render claim (#16).
 
 **Proven by CTest:** `worldservice-clients-cpp` (real service: id stability, QueryDelta catch-up, future-cursor fallback signalling, live motion), `worldservice-seam` (two adjacent outputs, a body planted and stepped across the shared edge with continuous World coordinates and consistent half-open clipping on both views), `worldservice-benchmark` (objects, Delta/s, objects/Delta, CPU per step/publish, payload estimate), and `worldservice-qml-bridge` still green against the real service (Ready, many objects, Delta tick advance, live object motion, catch-up, snapshot refresh, topology/seam math, atomic hotplug). `main.qml` draws the live objects as kind-aware glowing points projected through the topology model; the static placeholder remains the fallback.
 
-**Not proven / out of scope:** live Plasma wallpaper loading, real compositor topology delivery (the topology is configured/injected, not discovered from KWin), multi-process continuity beyond one session bus, and visual polish (#15) / 60 fps (#16).
+**Not proven / out of scope:** live Plasma wallpaper loading (now proven separately by the nested lane, see the #14/#19/#22 section), real compositor topology delivery from KWin (the topology is client-published, not read from `KWin::Output`), visual polish (#15) and frame rate (#16). Multi-process continuity beyond one session bus is explicitly out of scope.
 
 ## Ticket #11 — runtime debug speed control (implementation)
 
@@ -167,6 +220,16 @@ These are single-run indicative numbers, not a 60 fps/render claim (#16).
 `src/core/cycle.h/.cpp` adds a Qt-free `Cycle` that the World calls once per fixed step. `CycleConfig` defaults to a 3600 s arc with phase boundaries at 10 %/45 %/70 % (`DustFilled`, `Formation`, `Depletion`, `BlackHoleDominance`) and a 45 s endgame collapse. Every phase change appends `EventKind::CyclePhaseChanged` (new phase in `mass`, cycle time in `radius`); dust depletion appends `DustDepleted` once; the endgame appends `EndgameReached` (cycle time, black-hole count) once.
 
 **Endgame rule.** Dust must be depleted (`remaining <= endgameDustFraction * initial`, default 1 %), the black-hole epoch must have begun (`elapsed >= blackHoleStartFraction * duration`), and black holes must dominate (`blackHoleCount > 0` and at least `blackHoleDominanceFraction` of galaxies have a black-hole central mass, default 20 %). The cycle horizon (one full duration) is a hard ceiling so the one-hour arc always terminates even when the scene has not converged. During `Collapse`, remaining stars are pulled deterministically toward the nearest black hole.
+
+> **Open at defaults — 2026-12-10.** This rule is implemented and unit-tested,
+> but it is not reachable in the shipped configuration: the dust reservoir
+> floors at ~6 % of its initial value, so `endgameDustFraction = 0.01` never
+> fires and the 3600 s horizon is what actually ends the cycle (see #26 and the
+> #25 five-seed run: dust 0.060 at 3600 s, then the 45 s collapse). ADR 0004's
+> "dust depleted **and** black holes dominate" narrative is therefore
+> condition-described but horizon-driven in practice. Whether to lower the dust
+> floor, raise `endgameDustFraction`, or restate the arc as time-based is a
+> **product decision for DK, still open**; this spec does not decide it.
 
 `Cycle::status(world)` exposes phase, cycle index, elapsed time, dust fraction, black-hole count/dominance and the endgame flag without advancing the clock; `world.cycle()`/`cyclePhase()`/`cycleIndex()` expose it through the core API. Everything is a deterministic function of seed, config and step sequence.
 
@@ -247,7 +310,7 @@ install each abort the run (FAIL + non-zero exit) instead of continuing into
 misleading checks. A broken install previously surfaced as
 `module "org.nachotek.galacticchaos" is not installed` only.
 
-**Proven (2 outputs, 37/37 checks, `docs/runtime-verification.md`):** package
+**Proven (2 outputs, 51/51 checks, `docs/runtime-verification.md`):** package
 recognition, wallpaper selection, `Snapshot()` from the nested shell (package
 instantiated + QML module imported), no QML/module errors, and one containment
 image per output. The wallpaper root ingests the authoritative
@@ -267,3 +330,12 @@ deferral) without opening the settings page (#22).
 fixed for its lifetime), DPR > 1 / mixed-DPR rasterisation (KWin's
 `--virtual --scale` enlarges logical size at `dpr=1`), preview teardown
 semantics, and real-HiDPI visual behaviour.
+
+**#22 scope — delivered vs still open (2026-12-10).** #22 asked for four things.
+Delivered: the debug speed control wired to the engine, the single startup-speed
+writer, and packaging/install/uninstall guidance (`README.md`, this section).
+**Still open, explicitly:** pause/suspend behaviour (no code path exists;
+`WallpaperItem` documents no suspend signal — also recorded in ADR 0001's
+amendment) and mixed-display/DPR>1 validation (no HiDPI output available on this
+host). Neither is silently claimed as done; see
+`docs/qa/2026-12-10-compliance-matrix.md` A-22.2/A-22.3.

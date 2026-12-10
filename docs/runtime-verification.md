@@ -1,12 +1,18 @@
 # Runtime verification — nested Plasma lane (#14, #19, #22)
 
 Status: harness repaired and executed on this host (Plasma 6.8.4 / KWin 6.8.4 /
-Qt 6.12.1). All 37 checks pass on two virtual outputs, including per-view World
-slicing with deterministic probe objects, disjoint World-space content in the
-real render, authoritative topology ingestion, and persisted-speed application
-at shell startup. The live desktop session was never touched: no
-`plasmashell --replace`, no signals to the user's plasma or kwin processes, no
-writes to the real `~/.config`, `~/.local/share` or `/run/user/<uid>`.
+Qt 6.12.1). All **51 checks pass** on two virtual outputs, including per-view
+World slicing with deterministic probe objects, disjoint World-space content in
+the real render, authoritative topology ingestion, the ordinary bus-activation
+path, and persisted-speed application at shell startup. The live desktop session
+was never touched: no `plasmashell --replace`, no signals to the user's plasma or
+kwin processes, no writes to the real `~/.config`, `~/.local/share` or
+`/run/user/<uid>`.
+
+Latest recorded run: **2026-12-10, commit `4782ca0`**, `--outputs 2`, exit 0,
+51 passed / 0 failed, bounded teardown 50 s. (This document previously said 37
+checks in one place and 51 in another; 51 is the current harness inventory, and
+the 51-line block below is the real output of the recorded run.)
 
 ## How it runs
 
@@ -54,8 +60,9 @@ runtime/nested-plasma-check.sh --outputs 2
 
 ## Recorded results
 
-Two outputs, `1280x800` each, `--output-count 2`
-(evidence `runtime/evidence/20261210T163613Z`, git-ignored), exit status 0:
+Two outputs, `1280x800` each, `--output-count 2` (evidence
+`runtime/evidence/20261210T175616Z/`, git-ignored), exit status 0, 51 checks /
+0 failed, teardown 50 s:
 
 ```
 PASS  cmake configure (isolated .../runtime/build, relative install dirs)
@@ -75,12 +82,23 @@ PASS  probe phase: no wallpaper root fell back to a missing view
 PASS  probe containment image for Virtual-0: PNG image data, 1280 x 800
 PASS  probe containment image for Virtual-1: PNG image data, 1280 x 800
 PASS  per-view slicing: each containment renders only its own half-open World slice
+PASS  activation: private bus has the normal .service file (Exec has no arguments)
+PASS  activation phase: nested plasmashell started with no service running
+PASS  activation phase: wallpaper selected; its client must trigger activation
+PASS  activation: the wallpaper's client activated the service (pid 349584) with no topology injection
+PASS  activation phase: wallpaper root fetched a Snapshot from the activated service
+PASS  activation: service reports a topology configured by the client
+PASS  activation: service views match the nested output count (2)
+PASS  activation: World bounds equal the union of the nested outputs (0 0 2560 800)
+PASS  activation phase: every wallpaper root matched an authoritative output (4 matched, 2 output(s))
+PASS  activation phase: root Screen.* values agree with the authoritative output view
+PASS  activation phase: no wallpaper root fell back to a missing view
 PASS  kpackagetool6 --type=Plasma/Wallpaper --list recognises the package (isolated data dir)
 PASS  real WorldService owns org.nachotek.GalacticChaos.WorldService on the private bus
 PASS  nested plasmashell started on the private bus
 PASS  plasmashell created 2 desktop containment(s) for 2 output(s)
 PASS  Plasma reports org.nachotek.galactic-chaos as the selected wallpaper
-PASS  wallpaper root issued Snapshot() from the nested plasmashell (sender :1.39)
+PASS  wallpaper root issued Snapshot() from the nested plasmashell (sender :1.52)
 PASS  no QML/module errors in the plasmashell log
 PASS  real phase: every wallpaper root matched an authoritative output (4 matched, 2 output(s))
 PASS  real phase: root Screen.* values agree with the authoritative output view
@@ -96,14 +114,17 @@ PASS  restart phase: root Screen.* values agree with the authoritative output vi
 PASS  restart phase: no wallpaper root fell back to a missing view
 PASS  settings page (configGeneral.qml) drives SetSpeed on the live service
 PASS  service reports the settings-page multiplier (20.0x, was 4.0x)
-PASS  simulation pace changed with the setting (4.01 -> 20.07 sim-s per wall-s)
-passed: 37  failed: 0
+PASS  simulation pace changed with the setting (4.01 -> 20.08 sim-s per wall-s)
+passed: 51  failed: 0
 PASS  teardown: no processes remain in the private session
 PASS  teardown: no process holds the private Wayland socket
+PASS  teardown completed in 50s (bounded < 600s)
 ```
 
-`ctest --test-dir runtime/build`: **23/23 pass** (22 pre-existing + the new
-`qmlbridge-screentopology` provider test).
+Test inventory, same head: `ctest` in a host build runs **33/33** (33 includes
+ECM's `appstreamtest` and the host-only `render-mainload`; Plasma-free CI
+registers 31 and CI guards that list). An earlier revision of this document said
+"23/23", from before the core/service suites were registered.
 
 ## #14/#19 — per-view slicing evidence
 
@@ -118,38 +139,46 @@ qml: TOPOLOGY root screen='Virtual-0' view=Virtual-0 rect=0,0 1280x800 dpr=1 mat
 qml: TOPOLOGY root screen='Virtual-1' view=Virtual-1 rect=1280,0 1280x800 dpr=1 matched
 ```
 
-**Deterministic coverage check** (`slicing.log`, probe phase). Objects were
-placed at World `(300,300)`, `(900,650)` (left/red), `(2260,300)`, `(1900,650)`
-(right/green) and `(1280,300)` (white, centred on the seam):
+**Deterministic coverage check** (`slicing.log`, probe phase, 2026-12-10 run).
+Objects were placed at World `(300,300)`, `(900,650)` (left/red), `(2260,300)`,
+`(1900,650)` (right/green) and `(1280,300)` (white, centred on the seam):
 
 ```
-coverage {"left": {"red": 1232, "green": 0, "white": 5652},
-          "right": {"red": 0, "green": 1248, "white": 5652}}
+{"left": [1280, 800], "right": [1280, 800], "seamX": 1280.0}
+coverage {"left": {"red": 4093, "green": 0, "white": 18351},
+          "right": {"red": 0, "green": 4048, "white": 18349}}
 PASS  red probe probe-left at world (300,300) -> local (300,300) present in left image
 PASS  red probe probe-left2 at world (900,650) -> local (900,650) present in left image
 PASS  green probe probe-right at world (2260,300) -> local (980,300) present in right image
 PASS  green probe probe-right2 at world (1900,650) -> local (620,650) present in right image
 PASS  left image contains no green (right-side) pixels (got 0)
 PASS  right image contains no red (left-side) pixels (got 0)
-PASS  left image shows the red probes (1232 red pixels)
-PASS  right image shows the green probes (1248 green pixels)
-PASS  left image shows the seam-crossing object at its right edge (5202 white px)
-PASS  right image shows the seam-crossing object at its left edge (5202 white px)
+PASS  left image shows the red probes (4093 red pixels)
+PASS  right image shows the green probes (4048 green pixels)
+PASS  left image shows the seam-crossing object at its right edge (10413 white px)
+PASS  right image shows the seam-crossing object at its left edge (10413 white px)
 PASS  seam object has the same vertical position on both sides (left y=299.5, right y=299.5)
 passed: 11  failed: 0
 ```
+
+An earlier revision of this section quoted `1232`/`5652` white pixels and a
+`20261210T163613Z` evidence directory that does not exist in the tree; those
+numbers were from a superseded probe fixture and are replaced by the run above.
 
 **Real render, World-space difference.** The two real containment images are
 intersected after mapping every bright pixel back to World coordinates:
 
 ```
-world-space content overlap (Virtual-0 vs Virtual-1): both=0 onlyA=46126 onlyB=31955 overlap=0.0%
+world-space content overlap (Virtual-0 vs Virtual-1): both=0 onlyA=570 onlyB=533 overlap=0.0%
+same-local-image overlap (diagnostic only): both=9 onlyA=561 onlyB=524 overlap=0.8%
 ```
 
-The same-local-pixel diagnostic reports 51.8 % because different objects happen
-to sit at similar local positions in the two halves; it is kept only as a
-comparison and is not a slicing judgement. Mapping to World space is the correct
-test, and it is 0.0 %.
+The same-local-pixel diagnostic is kept only as a comparison and is not a
+slicing judgement; mapping to World space is the correct test, and it is 0.0 %.
+Note the absolute pixel counts: the real-phase grabs are **very dark** (a few
+hundred bright pixels per output), so this check rules out duplicated bright
+content but is a weak test of "objects written by one view only". Seam
+continuity with real simulation bodies is still unproven (see Residual limits).
 
 Seam continuity: an object whose glow circle intersects a view is drawn and
 clipped by that view's Canvas, so an object straddling the seam appears (halved)
@@ -222,8 +251,9 @@ activated owner receives topology again and reports the re-applied 4x pace.
 
 Teardown is bounded: children are wrapped in `timeout -k 15`, process groups get
 TERM then KILL, bus-activated services are killed by pid, and the run records
-`teardown completed in <N>s (bounded)`; the 2026-12-10 run exited 0 in 87 s
-(51 checks, 0 failed).
+`teardown completed in <N>s (bounded)`; the recorded 2026-12-10 run on
+`4782ca0` exited 0 with 51 checks, 0 failed and a 50 s bounded teardown (an
+earlier revision said 87 s / 37 checks, from a smaller harness).
 
 ## Residual limits
 
