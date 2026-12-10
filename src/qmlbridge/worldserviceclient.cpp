@@ -1,5 +1,6 @@
 #include "worldserviceclient.h"
 #include "dbusdecode.h"
+#include "topology.h"
 
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
@@ -7,6 +8,7 @@
 #include <QDBusMessage>
 #include <QDBusReply>
 #include <QDBusVariant>
+#include <QGuiApplication>
 #include <QMetaObject>
 
 namespace {
@@ -102,17 +104,10 @@ void WorldServiceClient::start()
 
     m_watcher->addWatchedService(QString::fromLatin1(kService));
 
-    const bool present = bus.interface()
-                             ? bus.interface()->isServiceRegistered(QString::fromLatin1(kService)).value()
-                             : false;
-    if (present) {
-        setStatus(Connecting);
-        refresh();
-    } else {
-        // The watcher will drive us into Connecting when the owner appears.
-        clearObjects();
-        setStatus(Disconnected);
-    }
+    // Begin the epoch immediately. The SetTopology call doubles as the trigger
+    // for D-Bus activation when no owner exists yet, so a normally activated
+    // service (no argv/env) receives the real topology as its very first input.
+    beginEpoch();
 }
 
 void WorldServiceClient::stop()
@@ -189,6 +184,8 @@ void WorldServiceClient::setSpeedValue(double speed)
 
 void WorldServiceClient::setSpeed(double speed)
 {
+    m_desiredSpeed = speed;
+    m_speedExplicit = true;
     m_pendingSpeed = speed;
     QDBusMessage message = QDBusMessage::createMethodCall(
         QString::fromLatin1(kService), QString::fromLatin1(kPath),
@@ -275,13 +272,158 @@ void WorldServiceClient::onServiceOwnerChanged(const QString &service, const QSt
         return;
     }
 
-    // New authority epoch (first start or restart): reset the cursor and
-    // refetch a full Snapshot as required by the protocol. The pace multiplier
-    // is service state, so read the new epoch's value back too.
+    // New authority epoch (first start or restart): reset the cursor, publish
+    // the authoritative topology again (a restarted service has no World until
+    // a client supplies one), restore the pace this client last set, then
+    // refetch a full Snapshot as required by the protocol.
+    beginEpoch();
+}
+
+void WorldServiceClient::beginEpoch()
+{
     setCursor(0);
     setStatus(Connecting);
+    setTopologyPublished(false);
+
+    const QVariantList views = gatherTopology();
+    if (views.isEmpty()) {
+        // No topology is available in this process (e.g. a QCoreApplication
+        // test client). The service may already have an explicit topology;
+        // do not block the snapshot on a topology we cannot supply.
+        restoreSpeedThenRefresh();
+        return;
+    }
+
+    QDBusMessage message = QDBusMessage::createMethodCall(
+        QString::fromLatin1(kService), QString::fromLatin1(kPath),
+        QString::fromLatin1(kInterface), QStringLiteral("SetTopology"));
+    message << QVariant::fromValue(views);
+    if (!QDBusConnection::sessionBus().callWithCallback(
+            message, this, SLOT(onTopologyReply(QDBusMessage)),
+            SLOT(onTopologyError(QDBusError,QDBusMessage)))) {
+        setError(QStringLiteral("SetTopology call could not be dispatched"));
+        restoreSpeedThenRefresh();
+    }
+}
+
+void WorldServiceClient::setTopologyPublished(bool published)
+{
+    if (m_topologyPublished == published) {
+        return;
+    }
+    m_topologyPublished = published;
+    Q_EMIT topologyPublishedChanged();
+}
+
+void WorldServiceClient::setTopologySource(QObject *source)
+{
+    if (m_topologySource.data() == source) {
+        return;
+    }
+    m_topologySource = source;
+    Q_EMIT topologySourceChanged();
+}
+
+void WorldServiceClient::ensureInternalTopology()
+{
+    if (m_internalTopology || m_topologySource) {
+        return;
+    }
+    // Only meaningful in a GUI process (plasmashell). A QCoreApplication test
+    // client has no screens and must not fabricate a topology.
+    if (qobject_cast<QGuiApplication *>(QCoreApplication::instance())) {
+        m_internalTopology = new ScreenTopologySource(this);
+    }
+}
+
+QVariantList WorldServiceClient::gatherTopology()
+{
+    ensureInternalTopology();
+    QObject *source = m_topologySource ? m_topologySource.data() : m_internalTopology;
+    auto *topology = dynamic_cast<TopologySource *>(source);
+    if (!topology) {
+        return {};
+    }
+    QVariantList views;
+    const QList<OutputSnapshot> outputs = topology->outputs();
+    views.reserve(outputs.size());
+    for (const OutputSnapshot &output : outputs) {
+        QVariantMap view;
+        view.insert(QStringLiteral("id"), output.id);
+        view.insert(QStringLiteral("x"), output.rect.x());
+        view.insert(QStringLiteral("y"), output.rect.y());
+        view.insert(QStringLiteral("w"), output.rect.width());
+        view.insert(QStringLiteral("h"), output.rect.height());
+        view.insert(QStringLiteral("dpr"), output.dpr);
+        views.append(view);
+    }
+    return views;
+}
+
+void WorldServiceClient::onTopologyReply(const QDBusMessage &message)
+{
+    // A false reply means the service already has a topology (explicit CLI or
+    // an earlier client): harmless, continue with the epoch.
+    const bool accepted = message.type() == QDBusMessage::ReplyMessage
+        && !message.arguments().isEmpty() && message.arguments().first().toBool();
+    afterTopology(accepted);
+}
+
+void WorldServiceClient::onTopologyError(const QDBusError &error, const QDBusMessage &message)
+{
+    Q_UNUSED(message)
+    // An older service without SetTopology must still work: fall back to the
+    // snapshot path rather than failing the epoch.
+    setError(error.message().isEmpty() ? QStringLiteral("SetTopology failed") : error.message());
+    afterTopology(false);
+}
+
+void WorldServiceClient::afterTopology(bool accepted)
+{
+    Q_UNUSED(accepted)
+    setTopologyPublished(true);
+    restoreSpeedThenRefresh();
+}
+
+void WorldServiceClient::restoreSpeedThenRefresh()
+{
+    if (!m_speedExplicit) {
+        // Learn the new owner's pace (e.g. explicit --speed) but never
+        // overwrite a pace this client set.
+        refreshSpeed();
+        refresh();
+        return;
+    }
+
+    QDBusMessage message = QDBusMessage::createMethodCall(
+        QString::fromLatin1(kService), QString::fromLatin1(kPath),
+        QString::fromLatin1(kInterface), QStringLiteral("SetSpeed"));
+    message << m_desiredSpeed;
+    if (!QDBusConnection::sessionBus().callWithCallback(
+            message, this, SLOT(onRestoreSpeedReply(QDBusMessage)),
+            SLOT(onRestoreSpeedError(QDBusError,QDBusMessage)))) {
+        setError(QStringLiteral("SetSpeed restore could not be dispatched"));
+        refresh();
+    }
+}
+
+void WorldServiceClient::onRestoreSpeedReply(const QDBusMessage &message)
+{
+    if (message.type() == QDBusMessage::ReplyMessage && !message.arguments().isEmpty()
+        && message.arguments().first().toBool()) {
+        setSpeedValue(m_desiredSpeed);
+        setError(QString());
+    } else {
+        setError(QStringLiteral("SetSpeed restore was rejected by the service"));
+    }
     refresh();
-    refreshSpeed();
+}
+
+void WorldServiceClient::onRestoreSpeedError(const QDBusError &error, const QDBusMessage &message)
+{
+    Q_UNUSED(message)
+    setError(error.message().isEmpty() ? QStringLiteral("SetSpeed restore failed") : error.message());
+    refresh();
 }
 
 void WorldServiceClient::applySnapshot(const QVariantMap &snapshot)

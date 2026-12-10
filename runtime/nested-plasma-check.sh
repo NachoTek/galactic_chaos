@@ -15,7 +15,11 @@
 #      `plasmashell --no-respawn`, selects the wallpaper through Plasma's own
 #      scripting D-Bus API, grabs one containment image per output and asserts
 #      by pixel coverage that each view renders only its own slice,
-#   5. REAL PHASE: runs the real WorldService binary, restarts the nested
+#   5. ACTIVATION PHASE: no service is started by hand; the private bus holds
+#      the normal .service file in the isolated XDG_DATA_HOME, so the wallpaper
+#      client's SetTopology() activates the service with no topology injected.
+#      The service's reported World bounds must equal the nested output union,
+#   6. REAL PHASE: runs the real WorldService binary, restarts the nested
 #      shell, captures real containment images, checks the authoritative
 #      QScreen topology ingestion/cross-check, proves the persisted speed is
 #      applied once at shell startup (#22), then drives the real settings page
@@ -43,7 +47,21 @@ REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # Outer half: create the private session bus, then re-exec below it.
 # ---------------------------------------------------------------------------
 if [ -z "${GC_NESTED_INNER:-}" ]; then
-    exec dbus-run-session -- env GC_NESTED_INNER=1 bash "${BASH_SOURCE[0]}" "$@"
+    # The bus daemon scans XDG_DATA_HOME/dbus-1/services at startup, so the
+    # service description must exist BEFORE dbus-run-session starts. The
+    # activation phase later relies on this file (not on a hand-started
+    # service) to prove the normally activated path.
+    GC_NEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/gc-nested-XXXXXX")
+    mkdir -p "$GC_NEST_ROOT/run" "$GC_NEST_ROOT/config" "$GC_NEST_ROOT/share/dbus-1/services" \
+             "$GC_NEST_ROOT/cache" "$GC_NEST_ROOT/home"
+    cat > "$GC_NEST_ROOT/share/dbus-1/services/org.nachotek.GalacticChaos.WorldService.service" <<EOF
+[D-BUS Service]
+Name=org.nachotek.GalacticChaos.WorldService
+Exec=$REPO/runtime/stage/bin/galactic-chaos-worldservice
+EOF
+    export XDG_DATA_HOME="$GC_NEST_ROOT/share"
+    exec dbus-run-session -- env GC_NESTED_INNER=1 GC_NEST_ROOT="$GC_NEST_ROOT" \
+        XDG_DATA_HOME="$XDG_DATA_HOME" bash "${BASH_SOURCE[0]}" "$@"
 fi
 
 WIDTH=1280
@@ -79,6 +97,7 @@ record() { # record PASS|FAIL <message>
 }
 
 summary_and_exit() { # summary_and_exit <status>
+    teardown
     note ""
     note "== summary =="
     for line in ${PASSED[@]+"${PASSED[@]}"}; do note "PASS  $line"; done
@@ -92,7 +111,7 @@ summary_and_exit() { # summary_and_exit <status>
 # Private filesystem/display environment. Nothing here is shared with the live
 # session: separate XDG_RUNTIME_DIR (mode 0700), config, data, cache, HOME.
 # ---------------------------------------------------------------------------
-NEST=$(mktemp -d "${TMPDIR:-/tmp}/gc-nested-XXXXXX")
+NEST="${GC_NEST_ROOT:?GC_NEST_ROOT missing from the private bus environment}"
 export XDG_RUNTIME_DIR="$NEST/run"
 export XDG_CONFIG_HOME="$NEST/config"
 export XDG_DATA_HOME="$NEST/share"
@@ -100,6 +119,7 @@ export XDG_CACHE_HOME="$NEST/cache"
 export HOME="$NEST/home"
 mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$HOME"
 chmod 700 "$XDG_RUNTIME_DIR"
+SECONDS=0
 export WAYLAND_DISPLAY="gc-nested-runtime"
 export QT_QPA_PLATFORM=wayland
 export KDE_FULL_SESSION=true
@@ -122,9 +142,18 @@ note "build: $BUILD  stage: $STAGE"
 # ---------------------------------------------------------------------------
 NESTED_PIDS=()
 LAST_PID=""
+GROUP_TIMEOUT=420
 start_group() { # start_group <log-basename> <command...>
     local log="$1"; shift
-    setsid "$@" > "$EV/$log.log" 2>&1 &
+    local -a cmd=("$@")
+    # SIGKILL fallback: a child that ignores TERM must still die when its
+    # budget expires (the coordinator saw a run outlive a bare `timeout 420`).
+    if [ "${cmd[0]:-}" = timeout ]; then
+        cmd=(timeout -k 15 "${cmd[@]:1}")
+    else
+        cmd=(timeout -k 15 "$GROUP_TIMEOUT" "${cmd[@]}")
+    fi
+    setsid "${cmd[@]}" > "$EV/$log.log" 2>&1 &
     LAST_PID=$!
     NESTED_PIDS+=("$LAST_PID")
 }
@@ -133,14 +162,75 @@ stop_group() { # stop_group <pid>
     local pid="${1:-}"
     [ -n "$pid" ] || return 0
     kill -TERM -- "-$pid" 2>/dev/null
-    for _ in $(seq 1 40); do
+    for _ in $(seq 1 30); do
         kill -0 -- "-$pid" 2>/dev/null || break
         sleep 0.1
     done
     kill -KILL -- "-$pid" 2>/dev/null
+    for _ in $(seq 1 30); do
+        kill -0 -- "-$pid" 2>/dev/null || break
+        sleep 0.1
+    done
     wait "$pid" 2>/dev/null
     return 0
 }
+
+bus_owner_pid() { # bus_owner_pid <bus-name> -> pid or empty
+    gdbus call --session --dest org.freedesktop.DBus \
+        --object-path /org/freedesktop/DBus \
+        --method org.freedesktop.DBus.GetConnectionUnixProcessID "$1" 2>/dev/null \
+        | sed -n 's/^(uint32 \([0-9]*\),)$/\1/p'
+}
+
+TEARDOWN_DONE=""
+teardown() {
+    [ -n "$TEARDOWN_DONE" ] && return 0
+    TEARDOWN_DONE=1
+    trap - EXIT INT TERM
+
+    # A bus-activated service is a child of dbus-daemon, not of this script's
+    # process groups; it inherits the bus's stdout/stderr and can keep the
+    # caller's pipe open after everything else exits. Kill it by pid.
+    local svc_pid
+    svc_pid=$(bus_owner_pid org.nachotek.GalacticChaos.WorldService)
+    if [ -n "$svc_pid" ]; then
+        kill -TERM "$svc_pid" 2>/dev/null
+        sleep 0.3
+        kill -KILL "$svc_pid" 2>/dev/null
+    fi
+
+    for pid in ${NESTED_PIDS[@]+"${NESTED_PIDS[@]}"}; do
+        stop_group "$pid"
+    done
+    sleep 0.3
+    local leftovers
+    leftovers=$(remaining_private_processes)
+    if [ -n "$leftovers" ]; then
+        note "FAIL  teardown: processes still alive in the private session: $leftovers"
+        FAILED+=("teardown left processes in the private session")
+        for pid in $leftovers; do kill -KILL "$pid" 2>/dev/null; done
+    else
+        note "PASS  teardown: no processes remain in the private session"
+        PASSED+=("teardown: no processes remain in the private session")
+    fi
+    if fuser -s "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" 2>/dev/null; then
+        note "FAIL  teardown: a process still holds the private Wayland socket"
+        FAILED+=("private Wayland socket still held after teardown")
+    else
+        note "PASS  teardown: no process holds the private Wayland socket"
+        PASSED+=("teardown: private Wayland socket released")
+    fi
+    if [ "${SECONDS:-9999}" -lt 600 ]; then
+        note "PASS  teardown completed in ${SECONDS}s (bounded < 600s)"
+        PASSED+=("teardown completed in ${SECONDS}s (bounded)")
+    else
+        note "FAIL  teardown completed only after ${SECONDS}s"
+        FAILED+=("teardown exceeded its bounded time")
+    fi
+    rm -rf "$NEST" 2>/dev/null
+}
+trap teardown EXIT INT TERM
+
 
 remaining_private_processes() {
     # PIDs (other than this script and its parent) whose environment carries
@@ -164,29 +254,8 @@ remaining_private_processes() {
 }
 
 cleanup() {
-    trap - EXIT INT TERM
-    for pid in ${NESTED_PIDS[@]+"${NESTED_PIDS[@]}"}; do
-        stop_group "$pid"
-    done
-    sleep 0.3
-    local leftovers
-    leftovers=$(remaining_private_processes)
-    if [ -n "$leftovers" ]; then
-        note "FAIL  teardown: processes still alive in the private session: $leftovers"
-        FAILED+=("teardown left processes in the private session")
-        for pid in $leftovers; do kill -KILL "$pid" 2>/dev/null; done
-    else
-        note "PASS  teardown: no processes remain in the private session"
-    fi
-    if fuser -s "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" 2>/dev/null; then
-        note "FAIL  teardown: a process still holds the private Wayland socket"
-        FAILED+=("private Wayland socket still held after teardown")
-    else
-        note "PASS  teardown: no process holds the private Wayland socket"
-    fi
-    rm -rf "$NEST" 2>/dev/null
+    teardown
 }
-trap cleanup EXIT INT TERM
 
 # ---------------------------------------------------------------------------
 # 1. Configure/build/install into the isolated build + stage trees.
@@ -474,6 +543,105 @@ if [ "$SCREEN_COUNT" -ge 2 ]; then
 else
     note "only one output; skipping the two-view slicing proof"
 fi
+
+# ---------------------------------------------------------------------------
+# 3b. ACTIVATION PHASE — the normally activated service, no topology injected.
+#     The private bus already knows the .service file (written into the private
+#     XDG_DATA_HOME before dbus-run-session started). Nothing starts the
+#     service here: the wallpaper client's SetTopology() is what both activates
+#     it and gives it the real output union. The service's reported World
+#     extent must equal the nested compositor's outputs.
+# ---------------------------------------------------------------------------
+note ""
+note "== activation phase: bus-activated WorldService, no --topology, no env =="
+
+# Make sure no service owns the name going into the phase.
+if bus_has_owner org.nachotek.GalacticChaos.WorldService; then
+    stale_pid=$(bus_owner_pid org.nachotek.GalacticChaos.WorldService)
+    [ -n "$stale_pid" ] && kill -KILL "$stale_pid" 2>/dev/null
+    sleep 0.5
+fi
+
+SVC_FILE="$XDG_DATA_HOME/dbus-1/services/org.nachotek.GalacticChaos.WorldService.service"
+if grep -q '^Exec=.*galactic-chaos-worldservice$' "$SVC_FILE" 2>/dev/null \
+        && ! grep -q '^Exec=.*--' "$SVC_FILE"; then
+    record PASS "activation: private bus has the normal .service file (Exec has no arguments)"
+    note "  $(grep '^Exec=' "$SVC_FILE")"
+else
+    record FAIL "activation: the private .service file is missing or has arguments"
+fi
+
+start_group dbus-monitor-activation timeout 120s dbus-monitor --session \
+    "type='method_call',interface='org.nachotek.GalacticChaos.World1'"
+MON_ACT_PID=$LAST_PID
+sleep 0.5
+
+if start_plasmashell plasmashell-activation; then
+    record PASS "activation phase: nested plasmashell started with no service running"
+else
+    record FAIL "activation phase: nested plasmashell failed to start"
+fi
+if select_wallpaper activation-select; then
+    record PASS "activation phase: wallpaper selected; its client must trigger activation"
+else
+    record FAIL "activation phase: wallpaper selection failed"
+fi
+
+if wait_for_owner org.nachotek.GalacticChaos.WorldService 120; then
+    activated_pid=$(bus_owner_pid org.nachotek.GalacticChaos.WorldService)
+    record PASS "activation: the wallpaper's client activated the service (pid ${activated_pid:-?}) with no topology injection"
+else
+    record FAIL "activation: no WorldService owner appeared (wallpaper did not activate it)"
+fi
+
+if wait_for_snapshot dbus-monitor-activation 80; then
+    record PASS "activation phase: wallpaper root fetched a Snapshot from the activated service"
+else
+    record FAIL "activation phase: no Snapshot() from the wallpaper root"
+fi
+
+sleep 1
+timeout 30s python3 "$REPO/runtime/activation-views.py" > "$EV/activation-views.txt" 2>&1
+if [ -s "$EV/activation-views.txt" ]; then
+    note "activation views:"
+    sed -n '1,20p' "$EV/activation-views.txt" | while read -r line; do note "  $line"; done
+    act_configured=$(sed -n 's/^CONFIGURED //p' "$EV/activation-views.txt")
+    act_count=$(sed -n 's/^COUNT //p' "$EV/activation-views.txt")
+    act_bounds=$(sed -n 's/^BOUNDS //p' "$EV/activation-views.txt")
+    if [ "${act_configured:-0}" = 1 ]; then
+        record PASS "activation: service reports a topology configured by the client"
+    else
+        record FAIL "activation: service still has no configured topology"
+    fi
+    if [ "${act_count:-0}" = "$SCREEN_COUNT" ]; then
+        record PASS "activation: service views match the nested output count ($act_count)"
+    else
+        record FAIL "activation: service views ($act_count) != nested outputs ($SCREEN_COUNT)"
+    fi
+    expected_bounds=$(awk '
+        { if (NR == 1 || $5 < minx) minx = $5; if (NR == 1 || $6 < miny) miny = $6
+          if ($5 + $2 > maxx) maxx = $5 + $2; if ($6 + $3 > maxy) maxy = $6 + $3 }
+        END { printf "%.0f %.0f %.0f %.0f", minx, miny, maxx, maxy }' "$EV/views.txt")
+    note "  activation World bounds: ${act_bounds:-none}; nested-output union: $expected_bounds"
+    if [ "${act_bounds:-}" = "$expected_bounds" ]; then
+        record PASS "activation: World bounds equal the union of the nested outputs ($act_bounds)"
+    else
+        record FAIL "activation: World bounds '${act_bounds:-}' != nested-output union '$expected_bounds'"
+    fi
+else
+    record FAIL "activation: could not read the activated service's Snapshot"
+fi
+
+check_topology_log "activation phase" plasmashell-activation
+
+stop_group "$MON_ACT_PID"
+stop_plasmashell
+if [ -n "${activated_pid:-}" ]; then
+    kill -TERM "$activated_pid" 2>/dev/null
+    sleep 0.3
+    kill -KILL "$activated_pid" 2>/dev/null
+fi
+sleep 0.5
 
 # ---------------------------------------------------------------------------
 # 4. REAL PHASE — package recognition, real service, topology, speed.

@@ -10,7 +10,7 @@ set -euo pipefail
 
 ulimit -c 0
 
-"$WORLDSERVICE" &
+"$WORLDSERVICE" --default-topology &
 svc=$!
 cleanup() {
     kill "$svc" 2>/dev/null || true
