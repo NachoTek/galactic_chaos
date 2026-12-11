@@ -70,7 +70,10 @@ probe exits non-zero.
 The build is isolated from `$REPO/build` (which other work may have configured
 with another prefix). `KDE_INSTALL_QMLDIR=lib/qml` and
 `KDE_INSTALL_DATADIR=share` are installed **relative to the stage prefix**, so
-nothing can land in `/usr`.
+nothing can land in `/usr`. The native module is also installed *inside* the
+package (`share/plasma/wallpapers/org.nachotek.galactic-chaos/contents/ui/imports/galacticchaos/`),
+and the run unsets `QML_IMPORT_PATH`/`QML2_IMPORT_PATH` before anything starts:
+the package is proven self-contained, not environment-assisted.
 
 Exit status is 0 only when every check passed — the process status *is* the
 verdict, not the status of whatever wrapper invoked the script. Every run also
@@ -110,9 +113,21 @@ Evidence lands in `runtime/evidence/<UTC timestamp>/` (git-ignored):
 | `real-seam-<screen>.png` | the two real containment images captured at that frozen tick |
 | `real-seam-pixels.log` | per-side pixel counts, peaks, centroids and the same-y assertion |
 | `settings-probe.log` | the settings-page test run |
+| `installed-import.log` | the direct directory-import proof run against the installed package |
+| `probes/` | the staged probes; `probes/../package` symlinks the installed KPackage |
 
 ## What each check means
 
+- **pristine QML env** — `QML_IMPORT_PATH` and `QML2_IMPORT_PATH` are unset for
+  the entire run. No build-tree fallback exists.
+- **bundled module present** — the installed KPackage contains
+  `contents/ui/imports/galacticchaos/qmldir` and `libgalacticchaosplugin.so`.
+- **installed directory import** — `installed-import-probe.qml` runs offscreen
+  from a directory whose `../package` symlink is the *installed* KPackage. It
+  instantiates `WorldServiceClient`, `ScreenTopologySource`, `JsonTopologySource`
+  and `TopologyModel`, all implemented in C++ in `src/qmlbridge`. If the plugin
+  did not load those types would be unknown and the file would fail to compile;
+  a copied `.so` cannot fake this.
 - **package recognised** — `kpackagetool6 --list` against the isolated
   `XDG_DATA_HOME` lists `org.nachotek.galactic-chaos`.
 - **selected** — Plasma's own `org.kde.PlasmaShell.wallpaper` reports the
@@ -189,8 +204,15 @@ Evidence lands in `runtime/evidence/<UTC timestamp>/` (git-ignored):
   the slicing proof (fixed objects, same frozen D-Bus protocol).
 - `check-slicing.py` — pixel-coverage assertions for the probe containment
   images.
-- `settings-probe.qml` — QtTest case that instantiates the settings page and
-  asserts the multiplier reaches the running WorldService.
+- `settings-probe.qml` — QtTest case that instantiates the installed settings
+  page and asserts the multiplier reaches the running WorldService. The harness
+  stages it next to a `package` symlink so its package-relative import resolves
+  to the installed bundled module.
+- `installed-import-probe.qml` — direct proof that the installed package's
+  directory import loads the native plugin and registers its C++ types.
+- `dbus-discovery-probe.sh` — disposable-bus investigation of a `.service` file
+  that appears before vs after bus start (`ListActivatableNames`, activation
+  result, reload). See `docs/runtime-verification.md`.
 - `image-overlap.py` — same-local-pixel diagnostic (kept for comparison; not a
   slicing judgement).
 - `image-world-overlap.py` — World-space intersection of two containment
