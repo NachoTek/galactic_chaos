@@ -1,7 +1,12 @@
 # Live-session verification — DK's real Plasma session (#16, #19, #22)
 
-Status: **not executed.** Everything in this document is a runbook for checks
-that need DK's real GPU, real outputs, real HiDPI/DPR and real hotplug event.
+Status: **partially executed.** On 2026-12-10 the real-GPU presented-frame
+probe (Check 1) was run on DK's live session at `00743c9` with explicit approval;
+Checks 2–4 remain unexecuted because Galactic Chaos is **not installed or
+selected** as the live wallpaper on this machine (no package, no bus owner) and
+because both connected outputs run at scale 1. See "Results — 2026-12-10"
+below. Everything in the rest of this document is a runbook for checks that need
+DK's real GPU, real outputs, real HiDPI/DPR and real hotplug event.
 No live-session command has been run by an agent, and none may be run without
 DK's explicit approval. The disposable nested lane
 (`runtime/nested-plasma-check.sh`, `runtime/measure-paced-frames.sh`) remains
@@ -219,3 +224,62 @@ suspend: before tick/elapsedUsec, after, wall gap:
 hotplug: before/after outputs, journal, visible result:
 findings / open questions:
 ```
+
+## Results — 2026-12-10 (Check 1 only)
+
+**Authorization.** DK approved the live run in-session on 2026-12-10 21:32 EST
+("now", answering a direct question about running the live-session test). The
+sentence form above was **not** used; that is recorded rather than glossed. No
+install, wallpaper selection, display-config change or suspend was performed.
+
+**Preconditions (read-only; captured in `/tmp/gc-live-20261211T023442Z/` and
+copied to the vault):**
+
+- host `cachyai`, commit `00743c9`, GPU NVIDIA RTX 3070 (driver `nvidia`),
+  session Wayland (`wayland-1`), `plasmashell` PID **2114**, `kwin_wayland` PID
+  **2101** — both alive before and after, same PIDs.
+- outputs: DP-3 1920×1080@100 Hz and DP-2 1920×1080@240 Hz, both **scale 1**.
+- GC package: **not installed** (`kpackagetool6 -t Plasma/Wallpaper`); service
+  bus name: **no owner**; no `TOPOLOGY` lines in the journal.
+- config baseline: `~/.config/plasma-org.kde.plasma.desktop-appletsrc`
+  sha256 `76989f0b…e6818` (69,019 bytes), unchanged after both probes.
+
+**Check 1 — real-GPU presented-frame pacing** (`runtime/live-build/…-frame-probe`,
+shipped `ComposedRenderer.qml`, `scene-69.json`, quality 0, 3 s warm-up, 30 s):
+
+| run | scene | frames | p50 | p95 | p99 | max | >20 ms |
+|---|---|---|---|---|---|---|---|
+| 1 output (DP-3) | 1920×1080 | 2600 | 10.52 ms | **17.51 ms** | 20.64 | 36.18 | 42 (1.6 %) |
+| 2 outputs | 3840×2112 | 3612 | 16.40 ms | **28.71 ms** | 34.08 | 59.21 | 893 (24.7 %) |
+| — DP-3 view | 1920×1080 | 1976 | 15.43 | 26.30 | 30.32 | 42.32 | 365 (18.5 %) |
+| — DP-1 view | 1920×1080 | 1636 | 17.38 | 30.82 | 35.41 | 59.21 | 528 (32.3 %) |
+
+**Verdicts.** Single output: p95 17.51 ms is inside the project's 19 ms decision
+bound (16.7 ms = one 60 Hz interval), ~57 fps at p95. **Two 1080p outputs: p95
+28.71 ms, ~35 fps — outside the bound**; this is the first real-GPU evidence at
+two 1920×1080 outputs. The nested two-output figure (18.10 ms p95) was measured
+at 2×1280×800, 2.02× fewer pixels, and does not transfer. This is a finding, not
+a pass: either the renderer needs work at 1080p×2 or the criterion needs an
+explicit 1080p×2 carve-out, and that choice belongs to DK.
+
+**Observation for Check 2.** The probe reports the second view's Qt screen as
+`DP-1` while `kscreen-doctor` lists `DP-2`; the wallpaper matches outputs by
+name, so this must be confirmed against the `TOPOLOGY` journal lines when the
+wallpaper actually runs. Do not conclude a mapping bug from the probe alone.
+
+**Not tested / blocked.**
+
+- **Mixed DPR (Check 2): SKIP** — both connected outputs are scale 1. Changing
+  display scaling is not sanctioned and needs a HiDPI panel or DK's own change.
+- **Suspend/resume observation (Check 3): SKIP** — no service is running to
+  read `tick`/`elapsedUsec`, and suspending is DK's action. The deterministic
+  proof (`worldservice-resume`: 6 h gap → 29 steps / 0.2417 s) stands.
+- **Hotplug (Check 4): BLOCKED** — it needs GC selected and the service owning
+  the bus; neither is true, and this runbook contains no selection step. A
+  software output-disable was deliberately not substituted.
+
+**Restoration.** Probe exited 0 on both runs; config hash identical; live PIDs
+unchanged; no nested compositors or stray probe processes. Evidence:
+`/tmp/gc-live-20261211T023442Z/` (copy in
+`2-Life/Projects/galactic_chaos/state/gc-live-20261211T023442Z/`).
+
