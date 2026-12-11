@@ -22,8 +22,10 @@
 #   6. REAL PHASE: runs the real WorldService binary, restarts the nested
 #      shell, captures real containment images, checks the authoritative
 #      QScreen topology ingestion/cross-check, proves the persisted speed is
-#      applied once at shell startup (#22), then drives the real settings page
-#      and measures the pace change.
+#      applied once at shell startup (#22), drives the real settings page and
+#      measures the pace change, and captures each output twice >= 5 s apart to
+#      prove the shipped wallpaper VISIBLY MOVES (fails when the simulation is
+#      frozen, e.g. --motion-speed 0.01).
 #
 # Safety: it never touches the live session. No `plasmashell --replace`, no
 # writes to ~/.config, ~/.local/share or /run/user/<uid>, no `systemctl --user`
@@ -36,6 +38,7 @@
 # Usage:
 #   runtime/nested-plasma-check.sh [--width N] [--height N] [--scale F]
 #                                  [--outputs N] [--no-build] [--self-test]
+#                                  [--motion-speed F] [--motion-seconds S]
 #
 # Exit status: 0 when every check passed, 1 otherwise (the verdict is also
 # written to $EV/summary.txt and printed last on stdout as
@@ -76,12 +79,16 @@ SCALE=1
 OUTPUTS=1
 DO_BUILD=1
 SELF_TEST=0
+MOTION_SPEED=1.0     # shipping default speed; the check is not a fast-forward
+MOTION_SECONDS=5     # >= 5 s of paced time between the two captures
 while [ $# -gt 0 ]; do
     case "$1" in
         --width)    WIDTH="$2"; shift 2 ;;
         --height)   HEIGHT="$2"; shift 2 ;;
         --scale)    SCALE="$2"; shift 2 ;;
         --outputs)  OUTPUTS="$2"; shift 2 ;;
+        --motion-speed) MOTION_SPEED="$2"; shift 2 ;;
+        --motion-seconds) MOTION_SECONDS="$2"; shift 2 ;;
         --no-build) DO_BUILD=0; shift ;;
         --self-test) SELF_TEST=1; shift ;;
         -h|--help)  sed -n '2,47p' "$0"; exit 0 ;;
@@ -454,6 +461,31 @@ awk 'BEGIN { printf "["; first = 1 }
 END { printf "]\n" }' "$EV/views.txt" > "$TOPO"
 note "topology: $(cat "$TOPO")"
 
+# Qt vs kscreen output names. A live two-output probe reported the second
+# screen as DP-1 while kscreen-doctor listed DP-2; the wallpaper selects its
+# view by QScreen::name, so the TOPOLOGY journal lines are the authority.
+# Log both name sets here so a naming disagreement is visible in evidence
+# instead of being inferred from a screenshot.
+timeout 20s kscreen-doctor -o 2>&1 \
+    | sed -r 's/\x1B\[[0-9;]*[mK]//g' > "$EV/kscreen-outputs.txt" || true
+awk '$1 == "Output:" { print $3 }' "$EV/kscreen-outputs.txt" | sort -u > "$EV/kscreen-names.txt"
+{
+    echo "qt:"
+    awk '{ print $1 }' "$EV/views.txt" | sort -u
+    echo "kscreen:"
+    cat "$EV/kscreen-names.txt"
+} > "$EV/screen-names.txt"
+note "screen names (Qt then kscreen): $(tr '\n' ' ' < "$EV/screen-names.txt")"
+qt_names=$(awk '{ print $1 }' "$EV/views.txt" | sort -u)
+ks_names=$(cat "$EV/kscreen-names.txt")
+if [ -z "$ks_names" ]; then
+    record PASS "screen names: kscreen-doctor produced no output; the Qt probe names are authoritative ($(echo "$qt_names" | tr '\n' ' '))"
+elif [ "$qt_names" = "$ks_names" ]; then
+    record PASS "screen names: Qt and kscreen agree ($(echo "$qt_names" | tr '\n' ' '))"
+else
+    record FAIL "screen names: Qt [$(echo "$qt_names" | tr '\n' ' ')] != kscreen [$(echo "$ks_names" | tr '\n' ' ')] (see screen-names.txt)"
+fi
+
 # ---------------------------------------------------------------------------
 # Shared helpers.
 # ---------------------------------------------------------------------------
@@ -762,6 +794,12 @@ svc_prop() { # svc_prop <property>
         | sed -n 's/.*<\(.*\)>.*/\1/p' | awk '{print $NF}'
 }
 
+svc_set_speed() { # svc_set_speed <multiplier>
+    gdbus call --session --dest org.nachotek.GalacticChaos.WorldService \
+        --object-path /org/nachotek/GalacticChaos/World \
+        --method org.nachotek.GalacticChaos.World1.SetSpeed "$1" >/dev/null 2>&1
+}
+
 start_group dbus-monitor timeout 240s dbus-monitor --session \
     "type='method_call',interface='org.nachotek.GalacticChaos.World1'"
 MON_PID=$LAST_PID
@@ -841,6 +879,61 @@ if [ "$SCREEN_COUNT" -ge 2 ] && command -v python3 >/dev/null 2>&1; then
 fi
 
 # ---------------------------------------------------------------------------
+# 4a. Visible motion — the shipped wallpaper must MOVE.
+#     Every prior check inspected a frozen frame (the pacing probe renders a
+#     frozen fixture; the slicing checks grab one image). Two real containment
+#     captures of each output, MOTION_SECONDS apart at the shipping speed, are
+#     asserted from pixels: a defensible fraction of lit pixels changed AND a
+#     threshold fraction of those lit pixels has no counterpart within a small
+#     radius in the other frame (displacement, not encoder noise).
+#     With the service frozen (e.g. --motion-speed 0.01) the frames are still
+#     in place and this check FAILS, which is how the negative case is proven.
+# ---------------------------------------------------------------------------
+phase "visible motion: the shipped wallpaper moves"
+
+# Authority chain for the screen-name question: the wallpaper selects by
+# QScreen::name, so the names in its own TOPOLOGY lines must be exactly the Qt
+# probe's names. kscreen's names are logged separately in screen-names.txt.
+topo_names=$(grep -o "TOPOLOGY root screen='[^']*'" "$EV/plasmashell.log" 2>/dev/null \
+    | sed -n "s/.*screen='\([^']*\)'.*/\1/p" | sort -u)
+if [ -n "$topo_names" ] && [ "$topo_names" = "$qt_names" ]; then
+    record PASS "screen names: TOPOLOGY journal names equal the Qt probe names ($(echo "$topo_names" | tr '\n' ' '))"
+else
+    record FAIL "screen names: TOPOLOGY journal names [$(echo "${topo_names:-none}" | tr '\n' ' ')] != Qt probe names [$(echo "$qt_names" | tr '\n' ' ')]"
+fi
+
+if ! command -v python3 >/dev/null 2>&1; then
+    record FAIL "visible motion: python3 is required for the two-frame pixel check"
+else
+    svc_set_speed "$MOTION_SPEED"
+    sleep 0.5
+    note "motion window: ${MOTION_SECONDS}s wall at ${MOTION_SPEED}x = $(awk -v s="$MOTION_SECONDS" -v m="$MOTION_SPEED" 'BEGIN{printf "%.0f", s*m}') simulated seconds"
+    grab_containments motion-before
+    sleep "$MOTION_SECONDS"
+    grab_containments motion-after
+    while read -r name _rest; do
+        before="$EV/motion-before-$name.png"
+        after="$EV/motion-after-$name.png"
+        if [ ! -s "$before" ] || [ ! -s "$after" ]; then
+            record FAIL "visible motion ($name): capture pair missing"
+            continue
+        fi
+        if python3 "$REPO/runtime/check-motion.py" "$before" "$after" --label "$name" \
+                > "$EV/motion-$name.log" 2>&1; then
+            fraction=$(sed -n 's/.*changed_fraction=\([0-9.]*\).*/\1/p' "$EV/motion-$name.log" | head -1)
+            shift=$(sed -n 's/.*centroid shift=\([0-9.]*\)px.*/\1/p' "$EV/motion-$name.log" | head -1)
+            record PASS "visible motion ($name): ${fraction:-?} of lit pixels changed and the bright centroid moved ${shift:-?}px over ${MOTION_SECONDS}s at ${MOTION_SPEED}x"
+        else
+            record FAIL "visible motion ($name): containment did not change coherently (see motion-$name.log)"
+        fi
+        sed -n '1,12p' "$EV/motion-$name.log" | while read -r line; do note "  $line"; done
+    done < "$EV/views.txt"
+    # Restore real time for everything that follows.
+    svc_set_speed 1.0
+    sleep 0.5
+fi
+
+# ---------------------------------------------------------------------------
 # 4b. Seam crossing by a REAL simulation body — acceptance evidence.
 #     The probe phase used synthetic fixture objects: fast, but not the shipped
 #     World. Here the live, seeded World is fast-forwarded with the service's
@@ -850,12 +943,6 @@ fi
 #     both sides of one seam. When no body enters the band inside the bounded
 #     simulated window the check says so and skips; it never invents a pass.
 # ---------------------------------------------------------------------------
-svc_set_speed() { # svc_set_speed <multiplier>
-    gdbus call --session --dest org.nachotek.GalacticChaos.WorldService \
-        --object-path /org/nachotek/GalacticChaos/World \
-        --method org.nachotek.GalacticChaos.World1.SetSpeed "$1" >/dev/null 2>&1
-}
-
 if [ "$SCREEN_COUNT" -lt 2 ]; then
     record_skip "real seam crossing needs two outputs (got $SCREEN_COUNT)"
 elif ! command -v python3 >/dev/null 2>&1; then

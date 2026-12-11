@@ -58,7 +58,7 @@ endif()
 # ctest (it needs a display and a fixture; see runtime/measure-paced-frames.sh).
 add_executable(galactic-chaos-frame-probe runtime/frameprobe.cpp)
 target_link_libraries(galactic-chaos-frame-probe PRIVATE
-    galacticchaos-qmlbridge Qt6::Core Qt6::DBus Qt6::Gui Qt6::Qml Qt6::Quick)
+    galacticchaos-qmlbridge galactic-core Qt6::Core Qt6::DBus Qt6::Gui Qt6::Qml Qt6::Quick)
 add_executable(worldservice-client-cpp tests/worldservice-client-cpp.cpp)
 target_link_libraries(worldservice-client-cpp PRIVATE Qt6::Core Qt6::DBus)
 add_test(NAME worldservice-clients-cpp COMMAND dbus-run-session -- ${CMAKE_COMMAND} -E env WORLDSERVICE=$<TARGET_FILE:galactic-chaos-worldservice> CLIENT=$<TARGET_FILE:worldservice-client-cpp> bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/run-worldservice-clients.sh)
