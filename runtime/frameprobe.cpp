@@ -21,9 +21,26 @@
 // Modes:
 //   --capture <file>   Run a WorldServiceClient, wait for a representative
 //                      tick, write its published object list as a JSON fixture.
+//   --animate          Measure an ANIMATED workload: an in-process
+//                      galactic::World is generated from the outputs' real
+//                      topology and advanced on the shipped ~30 Hz publish
+//                      cadence, rebuilding the render object list from the
+//                      core's own view model (buildViewModel) each publish.
+//                      No bus and no service are involved. The RESULT reports
+//                      per-view displacement (objects_moved,
+//                      mean_displacement_px, max_displacement_px), the number
+//                      of scene updates and a determinism self-check that
+//                      re-runs the same seed/schedule and compares the final
+//                      World state digest.
 //   (default)          Measure the composition against --fixture.
 //
 // Build target: galactic-chaos-frame-probe (not installed, not a ctest).
+// The Qt-free core headers come FIRST: Qt's `emit` keyword macro would
+// otherwise rewrite Cycle::emit() and break the parse.
+#include "core/topology.h"
+#include "core/viewmodel.h"
+#include "core/world.h"
+
 #include "worldserviceclient.h"
 
 #include <QCoreApplication>
@@ -36,10 +53,12 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QList>
+#include <QPointF>
 #include <QQmlEngine>
 #include <QQmlError>
 #include <QQuickItem>
 #include <QQuickView>
+#include <QRectF>
 #include <QScreen>
 #include <QTimer>
 #include <QUrl>
@@ -51,6 +70,10 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
 
 namespace {
 
@@ -71,6 +94,10 @@ struct Options
     int multiply = 1;
     double warmupSeconds = 3.0;
     double durationSeconds = 30.0;
+    bool animate = false;
+    unsigned long long animateSeed = 24301;
+    double animateSpeed = 1.0;
+    int animateHz = 30;      // the shipped publish cadence (WorldService default)
     qulonglong atTick = 850; // capture: representative published tick
     int captureTimeoutMs = 60000;
 };
@@ -163,7 +190,8 @@ void usage(const char *argv0)
         "usage: %s [--qml FILE] [--fixture FILE] [--capture FILE]\n"
         "          [--capture-width N] [--capture-height N] [--at-tick T]\n"
         "          [--outputs N] [--quality 0|1|2] [--auto] [--multiply N]\n"
-        "          [--warmup S] [--duration S] [--label NAME] [--raw-dir DIR]\n",
+        "          [--warmup S] [--duration S] [--label NAME] [--raw-dir DIR]\n"
+        "          [--animate [--animate-seed N] [--animate-speed F] [--animate-hz N]]\n",
         argv0);
 }
 
@@ -192,6 +220,10 @@ bool parseArgs(int argc, char **argv, Options *opt, QString *error)
         else if (arg == "--duration") opt->durationSeconds = value(i, arg).toDouble();
         else if (arg == "--at-tick") opt->atTick = value(i, arg).toULongLong();
         else if (arg == "--capture-timeout") opt->captureTimeoutMs = value(i, arg).toInt();
+        else if (arg == "--animate") opt->animate = true;
+        else if (arg == "--animate-seed") opt->animateSeed = value(i, arg).toULongLong();
+        else if (arg == "--animate-speed") opt->animateSpeed = value(i, arg).toDouble();
+        else if (arg == "--animate-hz") opt->animateHz = value(i, arg).toInt();
         else if (arg == "--auto") opt->autoQuality = true;
         else if (arg == "-h" || arg == "--help") { usage(argv[0]); std::exit(0); }
         else { *error = "unknown option: " + arg; return false; }
@@ -202,8 +234,20 @@ bool parseArgs(int argc, char **argv, Options *opt, QString *error)
         *error = "measurement mode needs --qml (ComposedRenderer.qml)";
         return false;
     }
+    if (opt->capturePath.isEmpty() && !opt->animate && opt->fixturePath.isEmpty()) {
+        *error = "measurement mode needs --fixture or --animate";
+        return false;
+    }
     if (opt->outputs < 1) {
         *error = "--outputs must be >= 1";
+        return false;
+    }
+    if (opt->animate && (opt->animateHz < 1 || opt->animateHz > 240)) {
+        *error = "--animate-hz must be between 1 and 240";
+        return false;
+    }
+    if (opt->animate && !(opt->animateSpeed > 0.0)) {
+        *error = "--animate-speed must be > 0";
         return false;
     }
     return true;
@@ -225,6 +269,147 @@ bool readFixture(const QString &path, QVariantList *objects, QString *error)
     *objects = doc.array().toVariantList();
     return !objects->isEmpty();
 }
+
+// ---------------------------------------------------------------------------
+// --animate support.
+//
+// The animated workload is the SHIPPED simulation, not a fixture translation:
+// galactic::World is generated from the outputs' real topology and advanced on
+// the shipped 30 Hz publish cadence, and the object list handed to the renderer
+// is the core's own view model (reusing src/core/viewmodel.cpp). The Wallpaper
+// client receives exactly this shape from the service (see src/worldservice/
+// simhost.cpp objectToMap), so the composition renders the same dictionaries.
+// ---------------------------------------------------------------------------
+const char *renderKindName(galactic::RenderKind kind)
+{
+    switch (kind) {
+    case galactic::RenderKind::Star:
+        return "star";
+    case galactic::RenderKind::CentralMass:
+        return "central";
+    case galactic::RenderKind::Nebula:
+        return "nebula";
+    case galactic::RenderKind::SupernovaRemnant:
+        return "supernova-remnant";
+    case galactic::RenderKind::BlackHole:
+        return "blackhole";
+    }
+    return "star";
+}
+
+QVariantMap renderObjectMap(const galactic::RenderObject &object)
+{
+    QVariantMap map;
+    map.insert(QStringLiteral("id"), QString::number(object.id));
+    map.insert(QStringLiteral("kind"), QString::fromLatin1(renderKindName(object.kind)));
+    map.insert(QStringLiteral("x"), object.x);
+    map.insert(QStringLiteral("y"), object.y);
+    map.insert(QStringLiteral("radius"), object.radius);
+    map.insert(QStringLiteral("brightness"), object.brightness);
+    map.insert(QStringLiteral("r"), object.red);
+    map.insert(QStringLiteral("g"), object.green);
+    map.insert(QStringLiteral("b"), object.blue);
+    return map;
+}
+
+QVariantList frameObjects(const galactic::RenderFrame &frame)
+{
+    QVariantList list;
+    list.reserve(int(frame.objects.size() + frame.clouds.size()));
+    for (const galactic::RenderObject &object : frame.objects)
+        list.push_back(renderObjectMap(object));
+    for (const galactic::RenderObject &cloud : frame.clouds)
+        list.push_back(renderObjectMap(cloud));
+    return list;
+}
+
+// Advance a World to the simulated time of publish index `n` (1-based) at the
+// shipped publish cadence and speed. Shared by the measured World and the
+// determinism reference so both take exactly the same fixed steps.
+void stepWorldTo(galactic::World &world, int n, int hz, double speed)
+{
+    const double target = double(n) / double(hz) * speed;
+    // The fixed 1/120 s timestep means a 30 Hz publish is 4 steps; the epsilon
+    // only absorbs floating-point representation, never a whole step.
+    while (world.elapsedSeconds() + 1.0e-9 < target)
+        world.step();
+}
+
+struct MotionStats
+{
+    int matched = 0;  // bodies present in both the first and last publish
+    int moved = 0;    // of those, bodies displaced by more than 0.01 logical px
+    double mean = 0.0;
+    double max = 0.0;
+};
+
+MotionStats displacementStats(const std::map<unsigned long long, QPointF> &first,
+                              const std::map<unsigned long long, QPointF> &last,
+                              const QRectF *viewRect)
+{
+    MotionStats stats;
+    double sum = 0.0;
+    for (const auto &entry : first) {
+        const auto it = last.find(entry.first);
+        if (it == last.end())
+            continue;
+        if (viewRect && !viewRect->contains(entry.second))
+            continue;
+        ++stats.matched;
+        const double dx = it->second.x() - entry.second.x();
+        const double dy = it->second.y() - entry.second.y();
+        const double distance = std::hypot(dx, dy);
+        sum += distance;
+        stats.max = std::max(stats.max, distance);
+        if (distance > 0.01)
+            ++stats.moved;
+    }
+    if (stats.matched > 0)
+        stats.mean = sum / stats.matched;
+    return stats;
+}
+
+struct Animator
+{
+    galactic::Topology topology;
+    unsigned long long seed = 0;
+    int hz = 30;
+    double speed = 1.0;
+    std::unique_ptr<galactic::World> world;
+    int updates = 0;
+    std::map<unsigned long long, QPointF> first;
+    std::map<unsigned long long, QPointF> last;
+
+    void start(const galactic::Topology &topo, unsigned long long worldSeed, int publishHz,
+               double worldSpeed)
+    {
+        topology = topo;
+        seed = worldSeed;
+        hz = publishHz;
+        speed = worldSpeed;
+        world = std::make_unique<galactic::World>(galactic::World::generate(topo, seed));
+        capture(first);
+        capture(last);
+    }
+
+    void capture(std::map<unsigned long long, QPointF> &into) const
+    {
+        const galactic::RenderFrame frame = galactic::buildViewModel(*world);
+        for (const galactic::RenderObject &object : frame.objects)
+            into[object.id] = QPointF(object.x, object.y);
+        for (const galactic::RenderObject &cloud : frame.clouds)
+            into[cloud.id] = QPointF(cloud.x, cloud.y);
+    }
+
+    void advance()
+    {
+        stepWorldTo(*world, updates + 1, hz, speed);
+        ++updates;
+        capture(last);
+    }
+
+    QVariantList objects() const { return frameObjects(galactic::buildViewModel(*world)); }
+};
 
 int runCapture(int argc, char **argv)
 {
@@ -305,11 +490,18 @@ int runMeasure(int argc, char **argv)
         std::fprintf(stderr, "frameprobe: %s\n", qPrintable(error));
         return 2;
     }
+    if (opt.animate && opt.multiply != 1) {
+        // Animation owns the object list; stress tiling would not be a scene.
+        std::fprintf(stderr, "frameprobe: --multiply ignored with --animate\n");
+        opt.multiply = 1;
+    }
 
     QVariantList objects;
-    if (!readFixture(opt.fixturePath, &objects, &error)) {
-        std::fprintf(stderr, "frameprobe: %s\n", qPrintable(error));
-        return 2;
+    if (!opt.animate) {
+        if (!readFixture(opt.fixturePath, &objects, &error)) {
+            std::fprintf(stderr, "frameprobe: %s\n", qPrintable(error));
+            return 2;
+        }
     }
 
     QList<QScreen *> screens = QGuiApplication::screens();
@@ -344,6 +536,35 @@ int runMeasure(int argc, char **argv)
     const double sx = captureW > 0.0 ? (worldX1 - worldX0) / captureW : 1.0;
     const double sy = captureH > 0.0 ? (worldY1 - worldY0) / captureH : 1.0;
 
+    // Animated mode owns its workload: one real World generated from exactly
+    // these outputs' topology, advanced on the shipped publish cadence.
+    std::unique_ptr<Animator> animator;
+    if (opt.animate) {
+        std::vector<galactic::DisplayRect> displays;
+        displays.reserve(std::size_t(opt.outputs));
+        for (int i = 0; i < opt.outputs; ++i) {
+            const QScreen *screen = screens[i];
+            const QRect g = screen->geometry();
+            galactic::DisplayRect display;
+            display.id = screen->name().toStdString();
+            display.x = double(g.x());
+            display.y = double(g.y());
+            display.width = double(g.width());
+            display.height = double(g.height());
+            display.devicePixelRatio = screen->devicePixelRatio();
+            displays.push_back(display);
+        }
+        animator = std::make_unique<Animator>();
+        animator->start(galactic::Topology(std::move(displays)),
+                        static_cast<unsigned long long>(opt.animateSeed), opt.animateHz,
+                        opt.animateSpeed);
+        std::fprintf(stderr,
+                     "frameprobe: animate seed=%llu speed=%.3f hz=%d objects=%d\n",
+                     opt.animateSeed, opt.animateSpeed, opt.animateHz,
+                     int(animator->objects().size()));
+        std::fflush(stderr);
+    }
+
     std::fprintf(stderr, "frameprobe: screens=%lld choosing outputs=%d\n",
                  static_cast<long long>(screens.size()), opt.outputs);
     std::fflush(stderr);
@@ -354,13 +575,16 @@ int runMeasure(int argc, char **argv)
     QElapsedTimer clock;
     clock.start();
 
-    const int cols = 2;
-    for (int i = 0; i < opt.outputs; ++i) {
-        QScreen *screen = screens[i];
-        const QRect geo = screen->geometry();
-
-        QVariantList scaled;
-        scaled.reserve(objects.size() * opt.multiply);
+    // The object list every view renders. Identical for all views: the layers
+    // clip to their own World rectangle, exactly as with the service's
+    // published list. Animated mode rebuilds it on every publish instead.
+    QVariantList baseObjects;
+    if (animator) {
+        objects = animator->objects();
+        baseObjects = objects;
+    } else {
+        const int cols = 2;
+        baseObjects.reserve(objects.size() * opt.multiply);
         // Stress copies are tiled across quadrants of the World and the base
         // scene is shrunk into each tile, so all copies cover distinct pixels
         // rather than overdrawing the same ones.
@@ -373,9 +597,14 @@ int runMeasure(int argc, char **argv)
                 const double tileY = ((k / cols) % cols) * (worldY1 - worldY0) / cols;
                 obj["x"] = obj.value("x").toDouble() * sx / shrink + worldX0 + tileX;
                 obj["y"] = obj.value("y").toDouble() * sy / shrink + worldY0 + tileY;
-                scaled.push_back(obj);
+                baseObjects.push_back(obj);
             }
         }
+    }
+
+    for (int i = 0; i < opt.outputs; ++i) {
+        QScreen *screen = screens[i];
+        const QRect geo = screen->geometry();
 
         QQuickView *view = new QQuickView(&engine, nullptr);
         view->setColor(Qt::black);
@@ -393,7 +622,7 @@ int runMeasure(int argc, char **argv)
             std::fprintf(stderr, "frameprobe: no QML root object\n");
             return 1;
         }
-        rootItem->setProperty("objects", scaled);
+        rootItem->setProperty("objects", baseObjects);
         rootItem->setProperty("viewX", double(geo.x()));
         rootItem->setProperty("viewY", double(geo.y()));
         rootItem->setProperty("qualityPin", opt.autoQuality ? -1 : opt.quality);
@@ -417,6 +646,21 @@ int runMeasure(int argc, char **argv)
     qint64 filterStartNs = 0;
     qint64 filterEndNs = 0;
     QVector<int> qualityTrace;
+    // Per-view drawn counts sampled DURING the measured window. Reading them
+    // only after the event loop is what produced the misleading `stars:4`
+    // header: the layers recompute on every size/publish change, and a final
+    // resize/close can recompute against a zero-sized item. These samples are
+    // the per-view numbers; the workload totals come from the fed object list.
+    struct DrawnSnapshot
+    {
+        int stars = 0;
+        int clouds = 0;
+        int masses = 0;
+        int holes = 0;
+        int width = 0;
+        int height = 0;
+    };
+    QVector<DrawnSnapshot> drawnLast(views.size());
     QTimer qualityTimer;
     qualityTimer.setInterval(250);
     QObject::connect(&qualityTimer, &QTimer::timeout, [&]() {
@@ -425,8 +669,39 @@ int runMeasure(int argc, char **argv)
         const int q = views.first()->rootObject()->property("activeQuality").toInt();
         if (qualityTrace.isEmpty() || qualityTrace.last() != q)
             qualityTrace.push_back(q);
+        for (int i = 0; i < views.size(); ++i) {
+            QQuickItem *root = views[i]->rootObject();
+            DrawnSnapshot snapshot;
+            snapshot.stars = root->property("starCount").toInt();
+            snapshot.clouds = root->property("cloudCount").toInt();
+            snapshot.masses = root->property("massCount").toInt();
+            snapshot.holes = root->property("blackHoleCount").toInt();
+            snapshot.width = int(root->width());
+            snapshot.height = int(root->height());
+            drawnLast[i] = snapshot;
+        }
     });
     qualityTimer.start();
+
+    // Animated workload: publish a new object list on the shipped 30 Hz
+    // cadence. The schedule is index-based (simulated time = index / hz *
+    // speed), so timer jitter cannot change any published state.
+    const int totalUpdates = animator
+        ? int(std::ceil((opt.warmupSeconds + opt.durationSeconds) * double(opt.animateHz)))
+        : 0;
+    QTimer animateTimer;
+    if (animator) {
+        animateTimer.setInterval(std::max(1, 1000 / opt.animateHz));
+        QObject::connect(&animateTimer, &QTimer::timeout, [&]() {
+            if (!animator || animator->updates >= totalUpdates)
+                return;
+            animator->advance();
+            const QVariantList list = animator->objects();
+            for (QQuickView *view : views)
+                view->rootObject()->setProperty("objects", list);
+        });
+        animateTimer.start();
+    }
     QTimer::singleShot(int(opt.warmupSeconds * 1000.0), &app, [&]() {
         filterStartNs = clock.nsecsElapsed();
         filterEndNs = filterStartNs + qint64(opt.durationSeconds * 1.0e9);
@@ -450,6 +725,7 @@ int runMeasure(int argc, char **argv)
 
     QVector<double> all;
     QJsonArray viewJson;
+    auto r2 = [](double v) { return std::round(v * 100.0) / 100.0; };
     for (int i = 0; i < recorders.size(); ++i) {
         QVector<double> values = recorders[i]->between(filterStartNs, filterEndNs);
         Stats s = Stats::from(values);
@@ -459,6 +735,34 @@ int runMeasure(int argc, char **argv)
         vj["logical_width"] = views[i]->screen()->geometry().width();
         vj["logical_height"] = views[i]->screen()->geometry().height();
         vj["dpr"] = views[i]->screen()->devicePixelRatio();
+        // Per-view drawn counts sampled while the measured window was running.
+        const DrawnSnapshot &ds = drawnLast[i];
+        vj["drawn_stars"] = ds.stars;
+        vj["drawn_clouds"] = ds.clouds;
+        vj["drawn_masses"] = ds.masses;
+        vj["drawn_holes"] = ds.holes;
+        vj["drawn_item_width"] = ds.width;
+        vj["drawn_item_height"] = ds.height;
+        vj["animated"] = bool(animator);
+        if (animator) {
+            const QRect g = screens[i]->geometry();
+            const QRectF rect(double(g.x()), double(g.y()), double(g.width()),
+                              double(g.height()));
+            MotionStats ms = displacementStats(animator->first, animator->last, &rect);
+            QString basis = QStringLiteral("view_rect");
+            if (ms.matched == 0) {
+                // A view that contains none of the moving bodies still gets an
+                // honest number: report the whole-World displacement and say so.
+                ms = displacementStats(animator->first, animator->last, nullptr);
+                basis = QStringLiteral("world_fallback");
+            }
+            vj["scene_updates"] = animator->updates;
+            vj["objects_matched"] = ms.matched;
+            vj["objects_moved"] = ms.moved;
+            vj["mean_displacement_px"] = r2(ms.mean);
+            vj["max_displacement_px"] = r2(ms.max);
+            vj["displacement_basis"] = basis;
+        }
         viewJson.append(vj);
         all += values;
         if (!opt.rawDir.isEmpty() && !values.isEmpty()) {
@@ -471,20 +775,71 @@ int runMeasure(int argc, char **argv)
         }
     }
 
+    // Workload totals come from the object list actually handed to the views,
+    // never from one view's post-clip layer counters. That counter mix-up is
+    // what made a two-output run print `stars:4, masses:1` next to
+    // `objects:81`: it was view 0's clipped drawnCount, not the workload.
+    const QVariantList workload = animator ? animator->objects() : baseObjects;
     const Stats total = Stats::from(all);
     QQuickItem *first = views.isEmpty() ? nullptr : views.first()->rootObject();
     const int activeQuality = first ? first->property("activeQuality").toInt() : -1;
-    const int stars = first ? first->property("starCount").toInt() : 0;
-    const int clouds = first ? first->property("cloudCount").toInt() : 0;
-    const int masses = first ? first->property("massCount").toInt() : 0;
+    int stars = 0, clouds = 0, masses = 0, holes = 0, other = 0;
+    for (const QVariant &v : workload) {
+        const QString kind = v.toMap().value("kind").toString();
+        if (kind == "star") ++stars;
+        else if (kind == "nebula" || kind == "supernova-remnant") ++clouds;
+        else if (kind == "central" || kind == "central-mass") ++masses;
+        else if (kind == "blackhole" || kind == "black-hole") ++holes;
+        else ++other;
+    }
+
+    // Determinism self-check: regenerate the same World from the same seed and
+    // topology and replay exactly the published schedule. Identical final state
+    // digest means identical displacement for identical timestamps.
+    bool deterministic = true;
+    QString stateDigest;
+    if (animator) {
+        galactic::World reference =
+            galactic::World::generate(animator->topology, animator->seed);
+        for (int n = 1; n <= animator->updates; ++n)
+            stepWorldTo(reference, n, animator->hz, animator->speed);
+        deterministic = reference.stateDigest() == animator->world->stateDigest()
+            && reference.tick() == animator->world->tick();
+        stateDigest = QString::number(animator->world->stateDigest());
+        std::fprintf(stderr,
+                     "frameprobe: animate self-check updates=%d tick=%llu digest=%s %s\n",
+                     animator->updates,
+                     static_cast<unsigned long long>(animator->world->tick()),
+                     qPrintable(stateDigest),
+                     deterministic ? "IDENTICAL" : "MISMATCH");
+        std::fflush(stderr);
+    }
 
     QJsonObject result = total.toJson();
     result["label"] = opt.label;
     result["outputs"] = opt.outputs;
     result["scene"] = QStringLiteral("%1x%2").arg(int(worldX1 - worldX0)).arg(int(worldY1 - worldY0));
-    result["fixture"] = opt.fixturePath;
+    result["fixture"] = animator ? QString() : opt.fixturePath;
     result["multiply"] = opt.multiply;
-    result["objects"] = int(objects.size()) * opt.multiply;
+    result["objects"] = int(workload.size());
+    result["stars"] = stars;
+    result["clouds"] = clouds;
+    result["masses"] = masses;
+    result["blackholes"] = holes;
+    result["other"] = other;
+    result["animated"] = bool(animator);
+    if (animator) {
+        result["animate_seed"] = QString::number(animator->seed);
+        result["animate_speed"] = r2(animator->speed);
+        result["animate_hz"] = animator->hz;
+        result["scene_updates"] = animator->updates;
+        result["deterministic"] = deterministic;
+        result["state_digest"] = stateDigest;
+        const MotionStats world = displacementStats(animator->first, animator->last, nullptr);
+        result["objects_moved"] = world.moved;
+        result["mean_displacement_px"] = r2(world.mean);
+        result["max_displacement_px"] = r2(world.max);
+    }
     result["quality_pin"] = opt.autoQuality ? -1 : opt.quality;
     result["active_quality"] = activeQuality;
     QJsonArray trace;
@@ -492,9 +847,6 @@ int runMeasure(int argc, char **argv)
         trace.append(q);
     result["quality_trace"] = trace;
     result["auto_quality"] = opt.autoQuality;
-    result["stars"] = stars;
-    result["clouds"] = clouds;
-    result["masses"] = masses;
     result["warmup_s"] = opt.warmupSeconds;
     result["duration_s"] = opt.durationSeconds;
     result["views"] = viewJson;
@@ -505,7 +857,7 @@ int runMeasure(int argc, char **argv)
     for (QQuickView *v : views)
         v->close();
     qDeleteAll(views);
-    return 0;
+    return deterministic ? 0 : 1;
 }
 
 } // namespace

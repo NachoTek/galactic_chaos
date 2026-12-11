@@ -1,21 +1,23 @@
 # Runtime verification — nested Plasma lane (#14, #19, #22)
 
 Status: harness repaired and executed on this host (Plasma 6.8.4 / KWin 6.8.4 /
-Qt 6.12.1). All **55 checks pass** on two virtual outputs, including per-view
+Qt 6.12.1). All **63 checks pass** on two virtual outputs, including per-view
 World slicing with deterministic probe objects, disjoint World-space content in
 the real render, authoritative topology ingestion, the ordinary bus-activation
-path, and persisted-speed application at shell startup. The live desktop session
-was never touched: no `plasmashell --replace`, no signals to the user's plasma or
-kwin processes, no writes to the real `~/.config`, `~/.local/share` or
+path, persisted-speed application at shell startup, and a two-frame visible-
+motion proof of the shipped wallpaper. The live desktop session was never
+touched: no `plasmashell --replace`, no signals to the user's plasma or kwin
+processes, no writes to the real `~/.config`, `~/.local/share` or
 `/run/user/<uid>`.
 
-Latest recorded run: **2026-12-10, commit `c50b05b`** (wave 9), `--outputs 2`,
-exit 0, 55 passed / 0 failed / 0 skipped, bounded teardown 71 s, evidence
-`runtime/evidence/20261210T210410Z`. The same head runs **39/39** host CTest
-(38 before wave 9 plus `core-dust-pacing`) and 37 names in the runner guard.
-(This document previously said 37 checks in one place and 51 in another; 55 is
-the current harness inventory, and the 55-line block below is the real output of
-a recorded run.)
+Latest recorded run: **2026-12-11, branch `gc/animation-proof`**, `--outputs 2`,
+exit 0, 63 passed / 0 failed / 0 skipped, evidence
+`runtime/evidence/20261211T031917Z`. The same head runs **39/39** host CTest
+(38 before wave 9 plus `core-dust-pacing`) and the CI test-name guard is
+unchanged (the harness is not a CTest; CI registers the same 39 names). The
+negative control (`--motion-speed 0.01`) exits 1 with `RESULT: FAIL 58/60`
+(only the two visible-motion checks fail), evidence
+`runtime/evidence/20261211T031156Z`.
 
 ## How it runs
 
@@ -63,18 +65,18 @@ runtime/nested-plasma-check.sh --outputs 2
 
 ## Recorded results
 
-Two outputs, `1280x800` each, `--output-count 2` (merged-head evidence
-`runtime/evidence/20261210T180954Z/`, git-ignored), exit status 0, 55 checks /
-0 failed, teardown 58 s:
+Current head (`gc/animation-proof`, 2026-12-11), two outputs, 1280x800 each,
+`--output-count 2`, evidence `runtime/evidence/20261211T031917Z/`
+(git-ignored), exit status 0, **63 checks / 0 failed / 0 skipped**, bounded
+teardown 49 s:
 
 ```
-PASS  cmake configure (isolated .../runtime/build, relative install dirs)
+PASS  cmake configure (isolated /home/terminalsausage/repos/gc-wt-anim/runtime/build, relative install dirs)
 PASS  cmake build
 PASS  cmake install into private prefix
 PASS  nested kwin_wayland --virtual started (socket gc-nested-runtime, 2 output(s))
 PASS  output probe: 2 output(s) reported by Qt
-      PROBE screen=Virtual-0 logical=1280x800 dpr=1 origin=0,0
-      PROBE screen=Virtual-1 logical=1280x800 dpr=1 origin=1280,0
+PASS  screen names: Qt and kscreen agree (Virtual-0 Virtual-1 )
 PASS  probe WorldService owns the bus name with fixed probe objects
 PASS  nested plasmashell started (probe phase)
 PASS  probe phase: Plasma reports org.nachotek.galactic-chaos as the wallpaper
@@ -82,13 +84,13 @@ PASS  probe phase: wallpaper root issued Snapshot() (package + QML module ran)
 PASS  probe phase: every wallpaper root matched an authoritative output (4 matched, 2 output(s))
 PASS  probe phase: root Screen.* values agree with the authoritative output view
 PASS  probe phase: no wallpaper root fell back to a missing view
-PASS  probe containment image for Virtual-0: PNG image data, 1280 x 800
-PASS  probe containment image for Virtual-1: PNG image data, 1280 x 800
+PASS  probe containment image for Virtual-0: PNG image data, 1280 x 800, 8-bit/color RGBA, non-interlaced
+PASS  probe containment image for Virtual-1: PNG image data, 1280 x 800, 8-bit/color RGBA, non-interlaced
 PASS  per-view slicing: each containment renders only its own half-open World slice
 PASS  activation: private bus has the normal .service file (Exec has no arguments)
 PASS  activation phase: nested plasmashell started with no service running
 PASS  activation phase: wallpaper selected; its client must trigger activation
-PASS  activation: the wallpaper's client activated the service (pid 349584) with no topology injection
+PASS  activation: the wallpaper's client activated the service (pid 748669) with no topology injection
 PASS  activation phase: wallpaper root fetched a Snapshot from the activated service
 PASS  activation: service reports a topology configured by the client
 PASS  activation: service views match the nested output count (2)
@@ -101,14 +103,25 @@ PASS  real WorldService owns org.nachotek.GalacticChaos.WorldService on the priv
 PASS  nested plasmashell started on the private bus
 PASS  plasmashell created 2 desktop containment(s) for 2 output(s)
 PASS  Plasma reports org.nachotek.galactic-chaos as the selected wallpaper
-PASS  wallpaper root issued Snapshot() from the nested plasmashell (sender :1.52)
+PASS  wallpaper root issued Snapshot() from the nested plasmashell (sender :1.53): package instantiated and QML module imported
 PASS  no QML/module errors in the plasmashell log
 PASS  real phase: every wallpaper root matched an authoritative output (4 matched, 2 output(s))
 PASS  real phase: root Screen.* values agree with the authoritative output view
 PASS  real phase: no wallpaper root fell back to a missing view
-PASS  containment containment image for Virtual-0: PNG image data, 1280 x 800
-PASS  containment containment image for Virtual-1: PNG image data, 1280 x 800
+PASS  containment containment image for Virtual-0: PNG image data, 1280 x 800, 8-bit/color RGBA, non-interlaced
+PASS  containment containment image for Virtual-1: PNG image data, 1280 x 800, 8-bit/color RGBA, non-interlaced
 PASS  real phase: the two containment images occupy disjoint World regions (0.0% overlap)
+PASS  screen names: TOPOLOGY journal names equal the Qt probe names (Virtual-0 Virtual-1 )
+PASS  motion-before containment image for Virtual-0: PNG image data, 1280 x 800, 8-bit/color RGBA, non-interlaced
+PASS  motion-before containment image for Virtual-1: PNG image data, 1280 x 800, 8-bit/color RGBA, non-interlaced
+PASS  motion-after containment image for Virtual-0: PNG image data, 1280 x 800, 8-bit/color RGBA, non-interlaced
+PASS  motion-after containment image for Virtual-1: PNG image data, 1280 x 800, 8-bit/color RGBA, non-interlaced
+PASS  visible motion (Virtual-0): 0.673 of lit pixels changed and the bright centroid moved 8.60px over 5s at 1.0x
+PASS  visible motion (Virtual-1): 0.593 of lit pixels changed and the bright centroid moved 6.61px over 5s at 1.0x
+PASS  real seam crossing: simulation object '22' (star) straddles seam x=1280 at tick 16251 (t=135.425s, world 1279.509,260.431, offset -0.491px; held at 0.010x)
+PASS  real-seam containment image for Virtual-0: PNG image data, 1280 x 800, 8-bit/color RGBA, non-interlaced
+PASS  real-seam containment image for Virtual-1: PNG image data, 1280 x 800, 8-bit/color RGBA, non-interlaced
+PASS  real seam crossing: the same body is visible in both containments at the same y (pixels; see real-seam-pixels.log)
 PASS  nested plasmashell restarted for the startup-speed check
 PASS  #22 startup: persisted config speed (4x) reached the service without opening settings
 PASS  #22 single writer: exactly one containment applied the startup speed (1 applied, 1 deferred)
@@ -117,17 +130,22 @@ PASS  restart phase: root Screen.* values agree with the authoritative output vi
 PASS  restart phase: no wallpaper root fell back to a missing view
 PASS  settings page (configGeneral.qml) drives SetSpeed on the live service
 PASS  service reports the settings-page multiplier (20.0x, was 4.0x)
-PASS  simulation pace changed with the setting (4.01 -> 20.08 sim-s per wall-s)
-passed: 51  failed: 0
+PASS  simulation pace changed with the setting (4.02 -> 20.09 sim-s per wall-s)
 PASS  teardown: no processes remain in the private session
-PASS  teardown: no process holds the private Wayland socket
-PASS  teardown completed in 50s (bounded < 600s)
+PASS  teardown: private Wayland socket released
+PASS  teardown completed in 49s (bounded)
+
+passed: 63  failed: 0  skipped: 0
+exit code: 0
+RESULT: PASS 63/63
 ```
 
-Test inventory, same head: `ctest` in a host build runs **33/33** (33 includes
-ECM's `appstreamtest` and the host-only `render-mainload`; Plasma-free CI
-registers 31 and CI guards that list). An earlier revision of this document said
-"23/23", from before the core/service suites were registered.
+Test inventory, same head: `ctest` in a host build runs **39/39** (includes ECM's
+`appstreamtest` and the host-only `render-mainload`). The CI test-name guard in
+`.forgejo/workflows/ci.yml` lists the tests that must exist; this change adds no
+CTest, so that guard is intentionally unchanged. An earlier revision of this
+document said "23/23" and then "33/33", from before the core/service suites were
+registered.
 
 ## #14/#19 — per-view slicing evidence
 
@@ -204,6 +222,133 @@ qml: TOPOLOGY startup speed: another containment is the writer
 
 then the settings page changes it to 20x and the measured pace follows:
 `4.01 -> 20.07` simulated seconds per wall second.
+
+## Animated workload — `--animate`
+
+The pacing probe used to render one frozen fixture for its whole window, so the
+numbers measured composition cost on a still scene and nothing exercised motion.
+`runtime/frameprobe.cpp --animate` closes that gap without a bus or a service:
+
+- it generates a real `galactic::World` from the outputs' actual topology
+  (`Animator`, seed `--animate-seed`, default 24301);
+- it advances that World on the shipped 30 Hz publish cadence
+  (`--animate-hz`), stepping the core's fixed 1/120 s timestep to
+  `index / hz * speed` simulated seconds — an index-based schedule, so timer
+  jitter cannot change any published state;
+- every publish rebuilds the object list with the core's own
+  `buildViewModel()` and hands it to the shipped `ComposedRenderer`, using the
+  same dictionary shape the service publishes (`id/kind/x/y/radius/brightness/
+  r/g/b`), so the measured code path is the shipped composition rendering a real
+  simulation;
+- it reports per view `animated`, `scene_updates`, `objects_matched`,
+  `objects_moved`, `mean_displacement_px`, `max_displacement_px` (bodies inside
+  that view's World rectangle at the first publish), and per-view drawn counts
+  sampled during the window;
+- a self-check regenerates the World from the same seed and topology, replays
+  exactly the same publish indices, and compares the final `stateDigest()` and
+  tick. Any mismatch prints `MISMATCH` and makes the probe exit non-zero.
+
+Recorded run, two 1280x800 outputs, warm-up 2 s, duration 10 s, speed 1x:
+
+```
+RESULT {"active_quality":0,"animate_hz":30,"animate_seed":"24301","animate_speed":1,
+"animated":true,"blackholes":0,"clouds":2,"deterministic":true,"duration_s":10,
+"frames":1199,"masses":5,"mean_displacement_px":52.39,"max_displacement_px":123.08,
+"multiply":1,"objects":41,"objects_moved":39,"outputs":2,"p50_ms":16.67,
+"p95_ms":18.02,"scene":"2560x800","scene_updates":360,"stars":34,
+"state_digest":"7963943811096440714","views":[
+ {"view":0,"screen":"Virtual-0","scene_updates":360,"objects_matched":25,
+  "objects_moved":24,"mean_displacement_px":50.21,"max_displacement_px":102.06,
+  "drawn_stars":21,"drawn_masses":3,"drawn_item_width":1280,...},
+ {"view":1,"screen":"Virtual-1","scene_updates":360,"objects_matched":16,
+  "objects_moved":15,"mean_displacement_px":55.79,"max_displacement_px":123.08,
+  "drawn_stars":13,"drawn_masses":2,"drawn_item_width":1280,...}]}
+```
+
+39 of 41 bodies moved over 360 publishes; displacement is nonzero and
+reproducible. Two independent runs with the same arguments produced the same
+`state_digest`, `scene_updates`, `objects_moved`, and displacement values. (The
+exact numbers depend on the output geometry, which defines the World.)
+
+## Visible motion — the shipped wallpaper moves
+
+`runtime/nested-plasma-check.sh` now has a **visible motion** phase in the real
+service phase. It sets the service to the shipping speed (1x) through the same
+`SetSpeed` control the settings page uses, captures each output's real
+containment image, waits `--motion-seconds` (default 5 s, i.e. 5 simulated
+seconds at 1x), captures again, and runs `runtime/check-motion.py` per output.
+
+The assertion has two independent parts:
+
+1. **Something changed**: at least 5 % of lit pixels (luminance >= 24) must have
+   changed by more than 12 levels in some channel, and at least 80 lit pixels
+   must change. The scene is very dark (≈450 lit pixels per 1280x800 view), so a
+   whole-frame percentage would be meaningless.
+2. **It moved, it did not flicker**: at least 10 % of the lit pixels in frame A
+   must have no lit counterpart within 2 px in frame B, and vice versa. Sub-pixel
+   jitter and encoder noise leave every lit pixel in place; bodies that travelled
+   tens of pixels leave their old positions dark and light new ones. A global
+   bright-pixel centroid shift is printed as a diagnostic only — a symmetric
+   swarm can keep it small even while every star moves.
+
+Recorded (evidence `20261211T031917Z`), 5 s apart at 1.0x:
+
+```
+PASS  visible motion (Virtual-0): 0.673 of lit pixels changed and the bright centroid moved 8.60px over 5s at 1.0x
+PASS  visible motion (Virtual-1): 0.593 of lit pixels changed and the bright centroid moved 6.61px over 5s at 1.0x
+Virtual-0: lit_a=469 lit_b=467 changed_lit=437 changed_fraction=0.673
+Virtual-0: unmatched beyond 2px  A->B=0.269  B->A=0.261
+Virtual-1: lit_a=350 lit_b=349 changed_lit=274 changed_fraction=0.593
+Virtual-1: unmatched beyond 2px  A->B=0.266  B->A=0.261
+```
+
+**Negative control.** The same harness run with `--motion-speed 0.01 --no-build`
+(for the `SimulationHost` this is a near-freeze, not a pause) exits 1 with
+`RESULT: FAIL 58/60`, and the only failures are the two motion checks:
+
+```
+FAIL  visible motion (Virtual-0): containment did not change coherently (see motion-Virtual-0.log)
+FAIL  visible motion (Virtual-1): containment did not change coherently (see motion-Virtual-1.log)
+Virtual-0: changed_fraction=0.253  unmatched beyond 2px  A->B=0.000  B->A=0.000
+Virtual-1: changed_fraction=0.295  unmatched beyond 2px  A->B=0.000  B->A=0.000
+```
+
+The frozen run still shows 25–30 % of lit pixels differing — antialiasing and
+threshold flicker — which is exactly why the changed-pixel count alone is not a
+motion proof, and why the out-of-place test is the discriminator. Evidence
+`runtime/evidence/20261211T031156Z`.
+
+## Anomalies investigated
+
+**`stars:4, masses:1` with `objects:81` (two-output RESULT header).** The header
+counts were read from `views.first()`, i.e. the first view's QML layer
+properties `starCount`/`cloudCount`/`massCount`. Those are per-view *post-clip*
+`drawnCount` values, not the workload: with two outputs the first view draws only
+its own half of the World. Re-running the old binary nested at 2x1280x800
+reports `stars:30, masses:4` for an 81-object/69-star fixture, which is already
+wrong as a workload total; the live 4/1 value is consistent with the same
+counter being read after the item's size had changed (the layers recompute
+`drawnCount` on every width/height and publish change, so a grab taken while the
+view was being torn down measures a shrunken clip, not the workload). Fixed: the header now counts the object list actually handed
+to the views (`objects` = stars + clouds + masses + blackholes + other), and
+each view's own drawn counts are sampled during the measured window and emitted
+as `drawn_stars`, `drawn_clouds`, `drawn_masses`, `drawn_holes`,
+`drawn_item_width/height`. `objects` is now internally consistent for every
+multiply/outputs combination.
+
+**Qt `DP-1` vs kscreen `DP-2`.** The live two-output probe reports the second
+view's `QScreen::name()` as `DP-1` while `kscreen-doctor` lists `DP-2`. The
+wallpaper selects its view by `QScreen::name` from inside plasmashell, so the
+`TOPOLOGY root screen='...'` journal lines are the authority, not the probe's or
+kscreen's spelling. The harness now logs `kscreen-doctor -o` (ANSI-stripped),
+writes `kscreen-outputs.txt`, `kscreen-names.txt` and `screen-names.txt`, and
+asserts (a) Qt and kscreen name sets agree in the nested session (they do:
+`Virtual-0`, `Virtual-1`) and (b) the real shell's `TOPOLOGY` screen names equal
+the Qt probe names. On real hardware (a) may legitimately differ; (b) is the
+check that matters, and it is now a named harness check. The live DP-1/DP-2
+discrepancy itself remains a Qt-vs-kscreen naming observation to confirm on the
+live session, not a wallpaper mapping defect — the wallpaper never consumed
+kscreen's names.
 
 ## Suspend/resume (system state), not a pause toggle
 
@@ -390,4 +535,6 @@ run — and is not a like-for-like comparison across machines.
   it.
 - `kwin_wayland --virtual` is headless: real GPU behaviour, colour/glow on
   hardware, and frame rate (#16) are unverified.
-- Renders are single frames each, not a frame-rate claim.
+- Renders for the slicing/seam checks are single frames each; the visible-motion
+  check now proves two frames 5 s apart differ by real displacement. Neither is
+  a frame-rate claim (pacing has its own lane, #16).

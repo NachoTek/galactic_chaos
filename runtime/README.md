@@ -45,9 +45,27 @@ runtime/nested-plasma-check.sh --outputs 2 --no-build
 # a different virtual geometry / HiDPI attempt
 runtime/nested-plasma-check.sh --width 1920 --height 1080 --scale 2
 
+# negative control: the same run with the simulation frozen must FAIL only the
+# visible-motion checks (proof that the motion check can fail)
+runtime/nested-plasma-check.sh --outputs 2 --motion-speed 0.01 --no-build
+
 # #16 presented-frame pacing of the composed renderer (3 sizes x real/stress)
 runtime/measure-paced-frames.sh
+
+# #16 + visible motion: an ANIMATED workload (in-process World on the shipped
+# 30 Hz publish cadence, no bus needed). Two outputs, 10 s window.
+runtime/build/galactic-chaos-frame-probe \
+    --qml package/contents/ui/components/ComposedRenderer.qml \
+    --animate --outputs 2 --warmup 2 --duration 10
 ```
+
+`--animate` advances the same `galactic::World` the service hosts, rebuilds the
+render list from the core view model every publish, and reports per-view
+`animated`, `scene_updates`, `objects_moved`, `mean_displacement_px`,
+`max_displacement_px` plus the usual pacing fields. A self-check regenerates
+the World from the same seed/topology and replays the same publish schedule;
+the two final state digests must be identical (`deterministic:true`) or the
+probe exits non-zero.
 
 The build is isolated from `$REPO/build` (which other work may have configured
 with another prefix). `KDE_INSTALL_QMLDIR=lib/qml` and
@@ -85,6 +103,9 @@ Evidence lands in `runtime/evidence/<UTC timestamp>/` (git-ignored):
 | `dbus-monitor.log` | every `World1` method call (Snapshot, QueryDelta, SetSpeed) |
 | `kpackagetool-list.log` | `kpackagetool6 --type=Plasma/Wallpaper --list` in the isolated data dir |
 | `containment-<screen>.png` | real containment images, grabbed by Plasma itself |
+| `motion-before-<screen>.png`, `motion-after-<screen>.png` | the two real containment captures, one motion window apart |
+| `motion-<screen>.log` | per-view changed-fraction and out-of-place-displacement numbers for the motion check |
+| `kscreen-outputs.txt`, `kscreen-names.txt`, `screen-names.txt` | kscreen-doctor output names vs the Qt probe names (TOPOLOGY is the authority) |
 | `real-seam.txt`, `real-seam.log` | the real simulated body chosen for the seam crossing: id, kind, tick, world x/y, offset, held speed |
 | `real-seam-<screen>.png` | the two real containment images captured at that frozen tick |
 | `real-seam-pixels.log` | per-side pixel counts, peaks, centroids and the same-y assertion |
@@ -146,6 +167,19 @@ Evidence lands in `runtime/evidence/<UTC timestamp>/` (git-ignored):
   `package/contents/ui/configGeneral.qml`, moves its config value, and the
   harness observes the service's `speed` property and the measured
   simulated-seconds-per-wall-second before and after.
+- **visible motion (real phase)** — the two real containment images are
+  captured again, `--motion-seconds` (default 5 s) of paced time apart at the
+  shipping speed. `check-motion.py` asserts that a threshold fraction of lit
+  pixels changed *and* that at least 10 % of the lit content in each frame has
+  no counterpart within 2 px in the other frame: bodies moved out of place,
+  which encoder noise and sub-pixel jitter cannot fake. With the simulation
+  frozen (`--motion-speed 0.01`) the frames stay in place and the two checks
+  FAIL — that run is the negative proof, not a skipped check.
+- **screen names (real phase)** — `kscreen-doctor -o` and the Qt output probe
+  are both logged (`screen-names.txt`); the wallpaper selects by
+  `QScreen::name`, so its own `TOPOLOGY` lines must name exactly the Qt-probed
+  screens. This is the authority chain for the live `DP-1` vs `DP-2`
+  observation.
 
 ## Probes
 
@@ -173,6 +207,13 @@ Evidence lands in `runtime/evidence/<UTC timestamp>/` (git-ignored):
   compositor per size, and measures `QQuickWindow::frameSwapped` intervals of
   the shipped `ComposedRenderer` for 30 s after a 3 s warm-up. Not part of
   `nested-plasma-check.sh`.
+- `frameprobe.cpp --animate` — the animated mode of the same probe: generates
+  a real `galactic::World` from the outputs' topology, advances it on the
+  shipped 30 Hz publish cadence, feeds `buildViewModel()` output to the shipped
+  composition, and reports per-view displacement plus a determinism
+  self-check. No bus and no service required.
+- `check-motion.py` — two-frame pixel assertion (lit-pixel turnover and
+  out-of-place displacement) used by the harness's visible-motion phase.
 - `fixtures/scene-69.json` — real service `Snapshot()` fixture (seed 24301,
   tick 1002): 81 objects, 69 stars, 3 clouds, 9 central masses.
 
