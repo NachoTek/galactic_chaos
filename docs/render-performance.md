@@ -18,7 +18,7 @@ All under `package/contents/ui/components/`:
 | `NebulaLayer.qml` | soft radial-gradient clouds, additive, behind stars |
 | `CentralMassLayer.qml` | dense cores and black holes (violet rim, gravitational darkening, punched horizon) |
 | `StarLayer.qml` | additive glow sprites for `star` objects |
-| `ComposedRenderer.qml` | the four layers in draw order + `FrameMeter`; what `main.qml` instantiates and what the probe measures |
+| `ComposedRenderer.qml` | the four layers in draw order + `FrameMeter`; owns the single shared object surface the three object layers paint into (#29) |
 | `FrameMeter.qml` | frame pacing, p95, quality-level hysteresis (the in-app policy) |
 
 `main.qml` now instantiates `ComposedRenderer` with the live
@@ -207,6 +207,35 @@ itself. Issue #16 / US-28 ("roughly 60 fps") should be read with that
 distinction; changing the shipped cadence is a code decision (Lane B), not a
 documentation one.
 
+## Composition cost and the shared object surface (#29)
+
+Measured attribution (2 x 1920x1080, real 81-object fixture, quality 0, nested
+`kwin_wayland --virtual`, RTX 3070) is in
+`docs/perf/2026-12-10-renderer-perf-29.md`. The short version:
+
+- The cost was **not** drawing. Per-layer `onPaint` time is 0.05-0.40 ms per
+  view per frame for all three object layers together; a single layer (any of
+  them) sits at the vsync floor.
+- The cost was the number of full-screen `Canvas` surfaces the composition
+  repainted per presented frame. Control runs that repaint N empty full-screen
+  canvases and draw nothing: 1 surface 17.16 ms p95, 2 surfaces 17.12 ms,
+  4 surfaces 34.97 ms, 8 surfaces 78.19 ms. The shipped four-layer stack was
+  three repainting object surfaces per view (22.02 ms p95).
+- The fix: the three object layers expose `paintContent(c, w, h)` and
+  `ComposedRenderer` sets `selfPainting: false`, painting all three into one
+  full-screen `Canvas` in the same draw order with the same per-layer
+  composites. The background keeps its own surface because it is static per
+  size/quality. Two dynamic surfaces per process instead of six.
+
+Result on the shipped two-1080p workload: p95 22.08 -> 17.39 ms (-21 %, the
+vsync-locked floor is ~17.1), p99 28.65 -> 18.10 ms, intervals over 20 ms
+218 -> 0. Where the renderer was genuinely the bottleneck (4x objects, or
+2560x1600) p95 improves 47-55 %. Animated workload (Lane B's `--animate`,
+540 scene updates per 15 s): p95 23.43 -> 19.07 ms, p99 28.24 -> 20.18 ms.
+Visual parity: 0.42 % of pixels differ, all strictly brighter, max 69/255,
+none darker (star glow adds onto nebulae instead of being composited over
+them); evidence `docs/perf/raw/perf29-parity.png`.
+
 ## Quality steps and thresholds
 
 `FrameMeter` defaults: `windowSamples: 30` (≈0.5 s at 60 Hz),
@@ -242,14 +271,22 @@ the thresholds.
 - Clouds are order-tens, so `createRadialGradient` per cloud per repaint is
   accepted; level 2 removes those allocations entirely.
 - `BackgroundLayer` repaints only on size/quality/colour change, not per tick.
-- In the wallpaper, layers repaint on the publish tick (≈30 Hz), not on every
-  animation frame; `FrameMeter` is the only per-frame consumer.
+- The three object layers share one full-screen `Canvas` per view
+  (`ComposedRenderer.objectSurface`, #29). Repainting three separate full-screen
+  surfaces per frame was the dominant cost: three clears plus three 8 MB texture
+  uploads, regardless of how little was drawn into them.
+- In the wallpaper, the shared object surface repaints on the publish tick
+  (≈30 Hz), not on every animation frame; `FrameMeter` is the only per-frame
+  consumer.
 - Canvas uses `Canvas.Cooperative`; no per-frame `Qt.createQmlObject`, no
   particle systems, no dynamic item creation.
+- `Canvas` is a CPU rasteriser: each repaint is one clear + one texture upload
+  of an output-sized surface. That upload is the residual cost this design
+  cannot remove without replacing Canvas with shader/instanced rendering.
 
 ## Test coverage
 
-- `ctest` (**33 tests on a Plasma host, 31 in Plasma-free CI**) covers the
+- `ctest` (**39 tests on a Plasma host**, 31 in Plasma-free CI) covers the
   deterministic half: layer load/clip/counts,
   `FrameMeter` statistics and hysteresis against synthetic frame times, the
   composed-renderer fixture split, and the package root (`main.qml`) loading
