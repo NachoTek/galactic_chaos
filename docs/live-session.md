@@ -7,8 +7,9 @@ selected** as the live wallpaper on this machine (no package, no bus owner) and
 because both connected outputs run at scale 1. See "Results — 2026-12-10"
 below. Everything in the rest of this document is a runbook for checks that need
 DK's real GPU, real outputs, real HiDPI/DPR and real hotplug event.
-No live-session command has been run by an agent, and none may be run without
-DK's explicit approval. The disposable nested lane
+Before 2026-12-10 no live-session command had been run by an agent; the probe
+below ran with DK's explicit approval. Any further live-session command still
+requires DK's explicit approval. The disposable nested lane
 (`runtime/nested-plasma-check.sh`, `runtime/measure-paced-frames.sh`) remains
 the default for anything that restarts a shell.
 
