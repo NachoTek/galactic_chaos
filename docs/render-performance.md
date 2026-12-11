@@ -294,3 +294,38 @@ the thresholds.
 - `runtime/measure-paced-frames.sh` is the display measurement; it is not a
   ctest because it needs a compositor, a fixture and 30 s per run. It was
   executed for the table above.
+
+## Live acceptance — 2026-12-11 (`919b568`)
+
+Measured on DK's session (NVIDIA RTX 3070, `nvidia` driver, Wayland, Plasma
+6.8.4; `plasmashell` PID 2114 and `kwin_wayland` PID 2101 alive before and after;
+`appletsrc` hash unchanged). Three outputs connected (DP-3 1920×1080@100,
+DP-2 1920×1080@240, DP-1 1920×1080@100), all **scale 1**; the probe covered
+DP-3 + DP-1 as two full-screen `QQuickWindow`s. Probe built from `919b568`; the
+"before" runs use the **same binary** against the `fe608de` QML tree extracted
+to `/tmp` — a controlled A/B, not a comparison against yesterday's numbers. 81
+objects, quality 0, 3 s warm-up + 30 s, three runs each, probe window
+`frameSwapped` timestamps (not containment scanout).
+
+| workload | `fe608de` QML | `919b568` QML | pooled p99 (after) | >20 ms (after) |
+|---|---|---|---|---|
+| 1 output static | — | **10.66 / 10.91 / 10.98 ms** | 11.47–20.89 | 1–31 |
+| 2 outputs static | 29.75 / 30.54 / 30.81 ms | **10.45 / 11.91 / 10.67 ms** | 11.21–28.45 | 0–106 |
+| 2 outputs animated | 32.09 / 31.75 / 31.08 ms | **12.62 / 12.36 / 12.42 ms** | 13.35–14.57 | 0–23 |
+
+Per-view after: 2× static DP-3 10.48–11.61, DP-1 10.43–12.00; 2× animated
+DP-3 11.87–12.22, DP-1 12.63–12.85. Animated runs: 990 scene updates, 78 of 81
+objects moved, mean displacement 108.9 px, `deterministic:true` across runs.
+Every after-run is inside the 19 ms bound, static and animated, pooled and per
+view; the A/B is a ~62–66 % p95 reduction at matched conditions.
+
+Honesty notes: two runs carried ambient hitches (1× run 2 max 259.71 ms; 2×
+static run 2 p99 28.45 ms / 106 over 20 ms) while the other seven were clean;
+reported rather than smoothed. The animated workload is heavier than static by
+design (World stepping at 30 Hz), so its before/after is compared only against
+its own animated baseline. Yesterday's 28.71 ms figure was a different binary
+and a different display configuration and is consistent with today's "before"
+(≈30 ms) rather than a like-for-like baseline. `frameSwapped` is a renderer
+bound, not wallpaper containment scanout; mixed DPR, >2 outputs and real
+containment remain unmeasured.
+
