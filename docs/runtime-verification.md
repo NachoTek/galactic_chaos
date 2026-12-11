@@ -523,6 +523,23 @@ objects, 850 publishes, 28.33 Δ/s, 78.00 objects/Δ, 145,753 B/s); CPU-per-step
 host-load-sensitive — 42.8 µs at `ce9b1d7`, 43.9 µs on the lane, 58.2 µs on this
 run — and is not a like-for-like comparison across machines.
 
+**Wave 10 merged-head verification (2026-12-10, pre-publish).** Local integration
+of `73f488b` (visible-motion proof) and `6545f24` (renderer surface sharing):
+CTest **39/39** (30.23 s, 39 registered); full-mode nested harness **`RESULT:
+PASS 63/63`**, 0 failed / 0 skipped, evidence `20261211T034253Z` (the 55 previous
+checks plus four motion captures, two visible-motion assertions, two screen-name
+assertions); negative control `--motion-speed 0.01 --no-build` exits 1 with
+**58/60** and exactly the two `visible motion (Virtual-0/1)` checks failing
+(evidence `20261211T034415Z`) — "changed pixels" alone would have passed it, the
+out-of-place test is the discriminator; guard inventory 37/37 names present;
+offscreen `--animate` run reports `animated:true`, `deterministic:true`,
+`scene_updates:210`, `objects:13`, `objects_moved:11`, mean 46.36 px / max 67.76
+px, digest `4986119169650791747`. Lane A's 52/52 run was `--no-build` and lacks
+exactly the three build-phase checks (configure/build/install); everything else
+matches by name with only pid/timing text differing. Renderer before/after and
+the 0.42 %-pixels-brighter parity check are in `docs/perf/2026-12-10-renderer-perf-29.md`;
+live acceptance at 2×1080p is still pending.
+
 ## Residual limits
 
 - **Hotplug** (adding/removing an output at runtime) is not exercised:
