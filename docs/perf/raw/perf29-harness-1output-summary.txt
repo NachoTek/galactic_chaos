@@ -1,0 +1,55 @@
+Galactic Chaos nested Plasma check — summary
+generated: 2026-12-11T03:31:04Z
+evidence: /home/terminalsausage/repos/gc-wt-rperf/runtime/evidence/20261211T033023Z
+geometry: 1280x800 scale=1 outputs=1
+
+phases:
+  probe phase: known objects across the seam: 0s
+  activation phase: bus-activated WorldService, no --topology, no env: 4s
+  real phase: authoritative topology + speed: 15s (final)
+
+checks:
+PASS  cmake configure (isolated /home/terminalsausage/repos/gc-wt-rperf/runtime/build, relative install dirs)
+PASS  cmake build
+PASS  cmake install into private prefix
+PASS  nested kwin_wayland --virtual started (socket gc-nested-runtime, 1 output(s))
+PASS  output probe: 1 output(s) reported by Qt
+PASS  activation: private bus has the normal .service file (Exec has no arguments)
+PASS  activation phase: nested plasmashell started with no service running
+PASS  activation phase: wallpaper selected; its client must trigger activation
+PASS  activation: the wallpaper's client activated the service (pid 766189) with no topology injection
+PASS  activation phase: wallpaper root fetched a Snapshot from the activated service
+PASS  activation: service reports a topology configured by the client
+PASS  activation: service views match the nested output count (1)
+PASS  activation: World bounds equal the union of the nested outputs (0 0 1280 800)
+PASS  activation phase: every wallpaper root matched an authoritative output (2 matched, 1 output(s))
+PASS  activation phase: root Screen.* values agree with the authoritative output view
+PASS  activation phase: no wallpaper root fell back to a missing view
+PASS  kpackagetool6 --type=Plasma/Wallpaper --list recognises the package (isolated data dir)
+PASS  real WorldService owns org.nachotek.GalacticChaos.WorldService on the private bus
+PASS  nested plasmashell started on the private bus
+PASS  plasmashell created 1 desktop containment(s) for 1 output(s)
+PASS  Plasma reports org.nachotek.galactic-chaos as the selected wallpaper
+PASS  wallpaper root issued Snapshot() from the nested plasmashell (sender :1.39): package instantiated and QML module imported
+PASS  no QML/module errors in the plasmashell log
+PASS  real phase: every wallpaper root matched an authoritative output (2 matched, 1 output(s))
+PASS  real phase: root Screen.* values agree with the authoritative output view
+PASS  real phase: no wallpaper root fell back to a missing view
+PASS  containment containment image for Virtual-0: PNG image data, 1280 x 800, 8-bit/color RGBA, non-interlaced
+PASS  nested plasmashell restarted for the startup-speed check
+PASS  #22 startup: persisted config speed (4x) reached the service without opening settings
+PASS  #22 single writer: exactly one containment applied the startup speed (1 applied, 0 deferred)
+PASS  restart phase: every wallpaper root matched an authoritative output (2 matched, 1 output(s))
+PASS  restart phase: root Screen.* values agree with the authoritative output view
+PASS  restart phase: no wallpaper root fell back to a missing view
+PASS  settings page (configGeneral.qml) drives SetSpeed on the live service
+PASS  service reports the settings-page multiplier (20.0x, was 4.0x)
+PASS  simulation pace changed with the setting (4.02 -> 20.10 sim-s per wall-s)
+PASS  teardown: no processes remain in the private session
+PASS  teardown: private Wayland socket released
+PASS  teardown completed in 41s (bounded)
+SKIP  real seam crossing needs two outputs (got 1)
+
+passed: 39  failed: 0  skipped: 1
+exit code: 0
+RESULT: PASS 39/39

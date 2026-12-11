@@ -11,6 +11,10 @@ import QtQuick
 //
 // Quality knob: level 0 adds the outer skirt/photon ring, level 1 keeps the
 // essential core + rim, level 2 drops to flat discs/rings (no gradients).
+//
+// Surface seam (#29): `paintContent(c, w, h)` draws this layer into any 2D
+// context, so the composition can paint it into a shared surface (selfPainting).
+
 Item {
     id: layer
 
@@ -22,6 +26,11 @@ Item {
     // BackgroundLayer's base so the hole reads as absence of light.
     property color voidColor: "#05070d"
     property real spriteScale: 1.6
+    // Shared-surface seam (#29): when false the composition paints this layer's
+    // content into its own merged Canvas and this layer's Canvas stays hidden,
+    // so the scene gets one full-screen surface instead of one per layer.
+    property bool selfPainting: true
+    onSelfPaintingChanged: if (selfPainting) canvas.requestPaint()
 
     readonly property int drawnCount: _drawnCount
     property int _drawnCount: 0
@@ -75,116 +84,125 @@ Item {
     onQualityLevelChanged: recompute()
     onViewXChanged: recompute()
     onViewYChanged: recompute()
-    onWidthChanged: { recompute(); canvas.requestPaint() }
-    onHeightChanged: { recompute(); canvas.requestPaint() }
+    onWidthChanged: { recompute(); if (selfPainting) canvas.requestPaint() }
+    onHeightChanged: { recompute(); if (selfPainting) canvas.requestPaint() }
     Component.onCompleted: recompute()
 
     function refresh() {
         recompute()
-        canvas.requestPaint()
+        if (selfPainting)
+            canvas.requestPaint()
+    }
+
+    function paintCentral(c, lx, ly, core, col, level) {
+        // Outer bloom.
+        if (level <= 1) {
+            var bloomR = core * (level === 0 ? 5.5 : 3.6)
+            var g = c.createRadialGradient(lx, ly, 0, lx, ly, bloomR)
+            g.addColorStop(0, Qt.rgba(col.r, col.g, col.b, 0.55))
+            g.addColorStop(0.4, Qt.rgba(col.r, col.g, col.b, 0.20))
+            g.addColorStop(1, Qt.rgba(col.r, col.g, col.b, 0))
+            c.fillStyle = g
+            c.fillRect(lx - bloomR, ly - bloomR, bloomR * 2, bloomR * 2)
+        }
+        // Dense hot core.
+        c.fillStyle = "#fff6d8"
+        c.beginPath()
+        c.arc(lx, ly, core, 0, Math.PI * 2)
+        c.fill()
+    }
+
+    function paintBlackHole(c, lx, ly, radius, col, level) {
+        var rim = radius * (level === 0 ? 1.9 : 1.5)
+        // Violet rim glow.
+        if (level <= 1) {
+            var g = c.createRadialGradient(lx, ly, radius * 0.5, lx, ly, rim)
+            g.addColorStop(0, Qt.rgba(col.r, col.g, col.b, 0.0))
+            g.addColorStop(0.55, Qt.rgba(col.r, col.g, col.b, 0.55))
+            g.addColorStop(1, Qt.rgba(col.r, col.g, col.b, 0))
+            c.fillStyle = g
+            c.fillRect(lx - rim, ly - rim, rim * 2, rim * 2)
+        } else {
+            c.strokeStyle = Qt.rgba(col.r, col.g, col.b, 0.6)
+            c.lineWidth = Math.max(1, radius * 0.35)
+            c.beginPath()
+            c.arc(lx, ly, radius, 0, Math.PI * 2)
+            c.stroke()
+        }
+        // Gravitational darkening: dim violet rings from rim to horizon.
+        for (var k = 0; k < 3; ++k) {
+            var f = 0.9 - k * 0.25
+            c.fillStyle = Qt.rgba(col.r * 0.5, col.g * 0.4, col.b, 0.10 * f)
+            c.beginPath()
+            c.arc(lx, ly, radius * (0.55 + k * 0.22), 0, Math.PI * 2)
+            c.fill()
+        }
+        // Event horizon: punch out to the void colour.
+        c.fillStyle = layer.voidColor
+        c.beginPath()
+        c.arc(lx, ly, radius * 0.52, 0, Math.PI * 2)
+        c.fill()
+        // Thin photon ring at the horizon edge.
+        if (level === 0) {
+            c.strokeStyle = Qt.rgba(0.85, 0.75, 1.0, 0.75)
+            c.lineWidth = 1
+            c.beginPath()
+            c.arc(lx, ly, radius * 0.56, 0, Math.PI * 2)
+            c.stroke()
+        }
+    }
+
+    // Draw this layer's objects into `c`, the 2D context of whichever Canvas
+    // owns the surface: this layer's own, or the composition's merged object
+    // surface (#29). Draw order and the per-object composite stay the layer's.
+    function paintContent(c, w, h) {
+        c.globalCompositeOperation = "lighter"
+
+        var level = layer.qualityLevel
+
+        for (var i = 0; i < layer.objects.length; ++i) {
+            var o = layer.objects[i]
+            var hole = layer.isHole(o.kind)
+            if (!hole && !layer.isCentral(o.kind))
+                continue
+            var lx = o.x - layer.viewX, ly = o.y - layer.viewY
+            if (lx < 0 || ly < 0 || lx >= w || ly >= h)
+                continue
+
+            var radius = (o.radius !== undefined ? o.radius : 2) * layer.spriteScale
+            if (radius < 2)
+                radius = 2
+
+            if (hole) {
+                // Rims composite normally; the horizon punch needs
+                // source-over to actually darken.
+                c.globalCompositeOperation = "source-over"
+                layer.paintBlackHole(c, lx, ly, radius,
+                                     layer.colorOf(o, { r: 0.55, g: 0.35, b: 0.95 }),
+                                     level)
+                c.globalCompositeOperation = "lighter"
+            } else {
+                layer.paintCentral(c, lx, ly, radius,
+                                   layer.colorOf(o, { r: 1.0, g: 0.84, b: 0.42 }),
+                                   level)
+            }
+        }
+
+        c.globalCompositeOperation = "source-over"
+        ++layer.paintCount
+        layer.painted()
     }
 
     Canvas {
         id: canvas
         anchors.fill: parent
+        visible: layer.selfPainting
         renderStrategy: Canvas.Cooperative
-
-        function paintCentral(c, lx, ly, core, col, level) {
-            // Outer bloom.
-            if (level <= 1) {
-                var bloomR = core * (level === 0 ? 5.5 : 3.6)
-                var g = c.createRadialGradient(lx, ly, 0, lx, ly, bloomR)
-                g.addColorStop(0, Qt.rgba(col.r, col.g, col.b, 0.55))
-                g.addColorStop(0.4, Qt.rgba(col.r, col.g, col.b, 0.20))
-                g.addColorStop(1, Qt.rgba(col.r, col.g, col.b, 0))
-                c.fillStyle = g
-                c.fillRect(lx - bloomR, ly - bloomR, bloomR * 2, bloomR * 2)
-            }
-            // Dense hot core.
-            c.fillStyle = "#fff6d8"
-            c.beginPath()
-            c.arc(lx, ly, core, 0, Math.PI * 2)
-            c.fill()
-        }
-
-        function paintBlackHole(c, lx, ly, radius, col, level) {
-            var rim = radius * (level === 0 ? 1.9 : 1.5)
-            // Violet rim glow.
-            if (level <= 1) {
-                var g = c.createRadialGradient(lx, ly, radius * 0.5, lx, ly, rim)
-                g.addColorStop(0, Qt.rgba(col.r, col.g, col.b, 0.0))
-                g.addColorStop(0.55, Qt.rgba(col.r, col.g, col.b, 0.55))
-                g.addColorStop(1, Qt.rgba(col.r, col.g, col.b, 0))
-                c.fillStyle = g
-                c.fillRect(lx - rim, ly - rim, rim * 2, rim * 2)
-            } else {
-                c.strokeStyle = Qt.rgba(col.r, col.g, col.b, 0.6)
-                c.lineWidth = Math.max(1, radius * 0.35)
-                c.beginPath()
-                c.arc(lx, ly, radius, 0, Math.PI * 2)
-                c.stroke()
-            }
-            // Gravitational darkening: dim violet rings from rim to horizon.
-            for (var k = 0; k < 3; ++k) {
-                var f = 0.9 - k * 0.25
-                c.fillStyle = Qt.rgba(col.r * 0.5, col.g * 0.4, col.b, 0.10 * f)
-                c.beginPath()
-                c.arc(lx, ly, radius * (0.55 + k * 0.22), 0, Math.PI * 2)
-                c.fill()
-            }
-            // Event horizon: punch out to the void colour.
-            c.fillStyle = layer.voidColor
-            c.beginPath()
-            c.arc(lx, ly, radius * 0.52, 0, Math.PI * 2)
-            c.fill()
-            // Thin photon ring at the horizon edge.
-            if (level === 0) {
-                c.strokeStyle = Qt.rgba(0.85, 0.75, 1.0, 0.75)
-                c.lineWidth = 1
-                c.beginPath()
-                c.arc(lx, ly, radius * 0.56, 0, Math.PI * 2)
-                c.stroke()
-            }
-        }
 
         onPaint: {
             var c = getContext("2d")
             c.reset()
-            c.globalCompositeOperation = "lighter"
-
-            var w = width, h = height, level = layer.qualityLevel
-
-            for (var i = 0; i < layer.objects.length; ++i) {
-                var o = layer.objects[i]
-                var hole = layer.isHole(o.kind)
-                if (!hole && !layer.isCentral(o.kind))
-                    continue
-                var lx = o.x - layer.viewX, ly = o.y - layer.viewY
-                if (lx < 0 || ly < 0 || lx >= w || ly >= h)
-                    continue
-
-                var radius = (o.radius !== undefined ? o.radius : 2) * layer.spriteScale
-                if (radius < 2)
-                    radius = 2
-
-                if (hole) {
-                    // Rims composite normally; the horizon punch needs
-                    // source-over to actually darken.
-                    c.globalCompositeOperation = "source-over"
-                    paintBlackHole(c, lx, ly, radius,
-                                   layer.colorOf(o, { r: 0.55, g: 0.35, b: 0.95 }),
-                                   level)
-                    c.globalCompositeOperation = "lighter"
-                } else {
-                    paintCentral(c, lx, ly, radius,
-                                 layer.colorOf(o, { r: 1.0, g: 0.84, b: 0.42 }),
-                                 level)
-                }
-            }
-
-            c.globalCompositeOperation = "source-over"
-            ++layer.paintCount
-            layer.painted()
+            layer.paintContent(c, width, height)
         }
     }
 }

@@ -1,0 +1,68 @@
+Galactic Chaos nested Plasma check — summary
+generated: 2026-12-11T03:32:35Z
+evidence: /home/terminalsausage/repos/gc-wt-rperf/runtime/evidence/20261211T033155Z
+geometry: 1280x800 scale=1 outputs=2
+
+phases:
+  probe phase: known objects across the seam: 6s
+  activation phase: bus-activated WorldService, no --topology, no env: 5s
+  real phase: authoritative topology + speed: 5s
+  real seam crossing: a simulated body spans both views: 22s (final)
+
+checks:
+PASS  nested kwin_wayland --virtual started (socket gc-nested-runtime, 2 output(s))
+PASS  output probe: 2 output(s) reported by Qt
+PASS  probe WorldService owns the bus name with fixed probe objects
+PASS  nested plasmashell started (probe phase)
+PASS  probe phase: Plasma reports org.nachotek.galactic-chaos as the wallpaper
+PASS  probe phase: wallpaper root issued Snapshot() (package + QML module ran)
+PASS  probe phase: every wallpaper root matched an authoritative output (4 matched, 2 output(s))
+PASS  probe phase: root Screen.* values agree with the authoritative output view
+PASS  probe phase: no wallpaper root fell back to a missing view
+PASS  probe containment image for Virtual-0: PNG image data, 1280 x 800, 8-bit/color RGBA, non-interlaced
+PASS  probe containment image for Virtual-1: PNG image data, 1280 x 800, 8-bit/color RGBA, non-interlaced
+PASS  per-view slicing: each containment renders only its own half-open World slice
+PASS  activation: private bus has the normal .service file (Exec has no arguments)
+PASS  activation phase: nested plasmashell started with no service running
+PASS  activation phase: wallpaper selected; its client must trigger activation
+PASS  activation: the wallpaper's client activated the service (pid 767679) with no topology injection
+PASS  activation phase: wallpaper root fetched a Snapshot from the activated service
+PASS  activation: service reports a topology configured by the client
+PASS  activation: service views match the nested output count (2)
+PASS  activation: World bounds equal the union of the nested outputs (0 0 2560 800)
+PASS  activation phase: every wallpaper root matched an authoritative output (4 matched, 2 output(s))
+PASS  activation phase: root Screen.* values agree with the authoritative output view
+PASS  activation phase: no wallpaper root fell back to a missing view
+PASS  kpackagetool6 --type=Plasma/Wallpaper --list recognises the package (isolated data dir)
+PASS  real WorldService owns org.nachotek.GalacticChaos.WorldService on the private bus
+PASS  nested plasmashell started on the private bus
+PASS  plasmashell created 2 desktop containment(s) for 2 output(s)
+PASS  Plasma reports org.nachotek.galactic-chaos as the selected wallpaper
+PASS  wallpaper root issued Snapshot() from the nested plasmashell (sender :1.52): package instantiated and QML module imported
+PASS  no QML/module errors in the plasmashell log
+PASS  real phase: every wallpaper root matched an authoritative output (4 matched, 2 output(s))
+PASS  real phase: root Screen.* values agree with the authoritative output view
+PASS  real phase: no wallpaper root fell back to a missing view
+PASS  containment containment image for Virtual-0: PNG image data, 1280 x 800, 8-bit/color RGBA, non-interlaced
+PASS  containment containment image for Virtual-1: PNG image data, 1280 x 800, 8-bit/color RGBA, non-interlaced
+PASS  real phase: the two containment images occupy disjoint World regions (0.0% overlap)
+PASS  real seam crossing: simulation object '22' (star) straddles seam x=1280 at tick 16252 (t=135.433s, world 1279.541,260.457, offset -0.459px; held at 0.010x)
+PASS  real-seam containment image for Virtual-0: PNG image data, 1280 x 800, 8-bit/color RGBA, non-interlaced
+PASS  real-seam containment image for Virtual-1: PNG image data, 1280 x 800, 8-bit/color RGBA, non-interlaced
+PASS  real seam crossing: the same body is visible in both containments at the same y (pixels; see real-seam-pixels.log)
+PASS  nested plasmashell restarted for the startup-speed check
+PASS  #22 startup: persisted config speed (4x) reached the service without opening settings
+PASS  #22 single writer: exactly one containment applied the startup speed (1 applied, 1 deferred)
+PASS  restart phase: every wallpaper root matched an authoritative output (4 matched, 2 output(s))
+PASS  restart phase: root Screen.* values agree with the authoritative output view
+PASS  restart phase: no wallpaper root fell back to a missing view
+PASS  settings page (configGeneral.qml) drives SetSpeed on the live service
+PASS  service reports the settings-page multiplier (20.0x, was 4.0x)
+PASS  simulation pace changed with the setting (3.95 -> 20.10 sim-s per wall-s)
+PASS  teardown: no processes remain in the private session
+PASS  teardown: private Wayland socket released
+PASS  teardown completed in 40s (bounded)
+
+passed: 52  failed: 0  skipped: 0
+exit code: 0
+RESULT: PASS 52/52

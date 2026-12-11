@@ -18,6 +18,15 @@ import QtQuick
 // FrameAnimation that refreshes every rendered frame; it exists only so the
 // measurement probe can force one full composition per presented frame, and is
 // off in the wallpaper.
+//
+// Surface sharing (#29): the three object layers do not own their render
+// surfaces here. Each exposes `paintContent(c, w, h)` and is set
+// `selfPainting: false`, so this component paints them, in the same draw order
+// and with their own composites, into a single full-screen Canvas
+// (`objectSurface`). Three full-screen Canvas surfaces per view cost more in
+// per-frame surface churn (clear + texture upload) than in drawing; the
+// background keeps its own surface because it is static per size/quality.
+// Measured attribution: docs/perf/2026-12-10-renderer-perf-29.md.
 Item {
     id: comp
 
@@ -48,12 +57,18 @@ Item {
     readonly property int centralCount: masses.centralCount
     readonly property int blackHoleCount: masses.blackHoleCount
 
-    // Repaint the three object layers after a published frame. The background
+    // Repaint the object layers after a published frame. The background
     // is static per size/quality, so it is not repainted per tick.
+    //
+    // #29: the three object layers share one Canvas surface per view
+    // (`objectSurface`). Re-painting three full-screen Canvas surfaces per
+    // frame cost more in surface churn (clear + 8 MB texture upload each) than
+    // in drawing; one surface in the same draw order is one upload.
     function refresh() {
         nebula.refresh()
         masses.refresh()
         stars.refresh()
+        objectSurface.requestPaint()
     }
 
     function repaintBackground() { background.refresh() }
@@ -62,6 +77,8 @@ Item {
 
     onQualityPinChanged: if (qualityPin >= 0) meter.setQuality(qualityPin)
     Component.onCompleted: if (qualityPin >= 0) meter.setQuality(qualityPin)
+    // A quality change alters how every object is drawn; one repaint.
+    onActiveQualityChanged: refresh()
 
     BackgroundLayer {
         id: background
@@ -76,6 +93,7 @@ Item {
         viewX: comp.viewX
         viewY: comp.viewY
         qualityLevel: comp.activeQuality
+        selfPainting: false
     }
 
     CentralMassLayer {
@@ -86,6 +104,7 @@ Item {
         viewY: comp.viewY
         qualityLevel: comp.activeQuality
         voidColor: background.bottomColor
+        selfPainting: false
     }
 
     StarLayer {
@@ -96,6 +115,26 @@ Item {
         viewY: comp.viewY
         qualityLevel: comp.activeQuality
         paintEnabled: comp.paintEnabled
+        selfPainting: false
+    }
+
+    // #29 shared object surface: the three object layers draw here, in the
+    // same order and with their own composites, instead of each owning a
+    // full-screen Canvas. One clear + one texture upload per repaint per view.
+    Canvas {
+        id: objectSurface
+        anchors.fill: parent
+        renderStrategy: Canvas.Cooperative
+        onWidthChanged: requestPaint()
+        onHeightChanged: requestPaint()
+
+        onPaint: {
+            var c = getContext("2d")
+            c.reset()
+            nebula.paintContent(c, width, height)
+            masses.paintContent(c, width, height)
+            stars.paintContent(c, width, height)
+        }
     }
 
     FrameMeter {

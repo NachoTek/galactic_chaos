@@ -16,6 +16,10 @@ import QtQuick
 //
 // Quality knob: `qualityLevel` 0 (full) .. 2 (cheapest) drives `glowPasses`
 // and `effectiveScale`. The integrator wires FrameMeter.qualityLevel into it.
+//
+// Surface seam (#29): `paintContent(c, w, h)` draws this layer into any 2D
+// context, so the composition can paint it into a shared surface (selfPainting).
+
 Item {
     id: layer
 
@@ -31,6 +35,11 @@ Item {
     property real spriteScale: 1.8
     // Test seam: skip the Canvas paint while still computing drawnCount.
     property bool paintEnabled: true
+    // Shared-surface seam (#29): when false the composition paints this layer's
+    // content into its own merged Canvas and this layer's Canvas stays hidden,
+    // so the scene gets one full-screen surface instead of one per layer.
+    property bool selfPainting: true
+    onSelfPaintingChanged: if (selfPainting) canvas.requestPaint()
 
     readonly property int glowPasses: qualityLevel <= 0 ? 2 : (qualityLevel === 1 ? 1 : 0)
     readonly property real effectiveScale: spriteScale
@@ -101,71 +110,78 @@ Item {
     onQualityLevelChanged: recompute()
     onViewXChanged: recompute()
     onViewYChanged: recompute()
-    onWidthChanged: { recompute(); canvas.requestPaint() }
-    onHeightChanged: { recompute(); canvas.requestPaint() }
+    onWidthChanged: { recompute(); if (selfPainting) canvas.requestPaint() }
+    onHeightChanged: { recompute(); if (selfPainting) canvas.requestPaint() }
     Component.onCompleted: recompute()
 
     function refresh() {
         recompute()
-        canvas.requestPaint()
+        if (selfPainting)
+            canvas.requestPaint()
+    }
+
+    // Draw this layer's objects into `c`, the 2D context of whichever Canvas
+    // owns the surface: this layer's own, or the composition's merged object
+    // surface (#29). Draw order and the additive composite stay the layer's.
+    function paintContent(c, w, h) {
+        if (!paintEnabled)
+            return
+        c.globalCompositeOperation = "lighter"
+
+        var scale = layer.effectiveScale
+        var passes = layer.glowPasses
+
+        for (var i = 0; i < layer.objects.length; ++i) {
+            var o = layer.objects[i]
+            if (!layer.isStarLike(o.kind))
+                continue
+            var lx = o.x - layer.viewX, ly = o.y - layer.viewY
+            var m = layer.clipExtent(o)
+            if (lx + m <= 0 || ly + m <= 0 || lx - m >= w || ly - m >= h)
+                continue
+
+            var r = o.radius !== undefined ? o.radius : 0.8
+            var core = Math.max(r * scale, 0.7)
+            var brightness = o.brightness !== undefined ? o.brightness : 1
+            brightness = Math.max(0.12, Math.min(1, brightness))
+            var col = layer.baseColor(o)
+
+            // Outer glow: concentric additive discs, largest/faintest first.
+            for (var p = passes; p >= 1; --p) {
+                var glowR = core * (2.2 + 1.6 * p)
+                c.globalAlpha = 1
+                c.fillStyle = layer.tint(col.r, col.g, col.b,
+                                         Math.min(0.5, 0.16 * brightness / p))
+                c.beginPath()
+                c.arc(lx, ly, glowR, 0, Math.PI * 2)
+                c.fill()
+            }
+
+            // Bright core (also the fallback at the cheapest quality).
+            c.fillStyle = layer.tint(col.r, col.g, col.b,
+                                     Math.min(1, 0.55 + 0.45 * brightness))
+            c.beginPath()
+            c.arc(lx, ly, core, 0, Math.PI * 2)
+            c.fill()
+        }
+
+        c.globalAlpha = 1
+        c.globalCompositeOperation = "source-over"
+        ++layer.paintCount
+        layer.painted()
     }
 
     Canvas {
         id: canvas
         anchors.fill: parent
-        visible: layer.paintEnabled
+        visible: layer.paintEnabled && layer.selfPainting
         // Cooperative is the default and avoids blocking the render thread.
         renderStrategy: Canvas.Cooperative
 
         onPaint: {
-            if (!layer.paintEnabled)
-                return
             var c = getContext("2d")
             c.reset()
-            c.globalCompositeOperation = "lighter"
-
-            var w = width, h = height
-            var scale = layer.effectiveScale
-            var passes = layer.glowPasses
-
-            for (var i = 0; i < layer.objects.length; ++i) {
-                var o = layer.objects[i]
-                if (!layer.isStarLike(o.kind))
-                    continue
-                var lx = o.x - layer.viewX, ly = o.y - layer.viewY
-                var m = layer.clipExtent(o)
-                if (lx + m <= 0 || ly + m <= 0 || lx - m >= w || ly - m >= h)
-                    continue
-
-                var r = o.radius !== undefined ? o.radius : 0.8
-                var core = Math.max(r * scale, 0.7)
-                var brightness = o.brightness !== undefined ? o.brightness : 1
-                brightness = Math.max(0.12, Math.min(1, brightness))
-                var col = layer.baseColor(o)
-
-                // Outer glow: concentric additive discs, largest/faintest first.
-                for (var p = passes; p >= 1; --p) {
-                    var glowR = core * (2.2 + 1.6 * p)
-                    c.globalAlpha = 1
-                    c.fillStyle = layer.tint(col.r, col.g, col.b,
-                                             Math.min(0.5, 0.16 * brightness / p))
-                    c.beginPath()
-                    c.arc(lx, ly, glowR, 0, Math.PI * 2)
-                    c.fill()
-                }
-
-                // Bright core (also the fallback at the cheapest quality).
-                c.fillStyle = layer.tint(col.r, col.g, col.b,
-                                         Math.min(1, 0.55 + 0.45 * brightness))
-                c.beginPath()
-                c.arc(lx, ly, core, 0, Math.PI * 2)
-                c.fill()
-            }
-
-            c.globalAlpha = 1
-            c.globalCompositeOperation = "source-over"
-            ++layer.paintCount
-            layer.painted()
+            layer.paintContent(c, width, height)
         }
     }
 }
