@@ -1,15 +1,19 @@
 import QtQuick
 import QtTest
-import org.nachotek.galacticchaos 1.0
+import "../package/contents/ui/imports/galacticchaos"
 
-// Drives the real settings page (package/contents/ui/configGeneral.qml) inside
-// the nested session and asserts that it pushes the multiplier to the
-// running WorldService over D-Bus. This is the settings half of the #22
-// runtime check: the harness measures the resulting pace change separately.
+// Drives the real settings page (the installed package's
+// contents/ui/configGeneral.qml) inside the nested session and asserts that it
+// pushes the multiplier to the running WorldService over D-Bus. This is the
+// settings half of the #22 runtime check: the harness measures the resulting
+// pace change separately.
 //
-// Run as:
-//   qmltestrunner -platform wayland runtime/settings-probe.qml
-// with QML_IMPORT_PATH pointing at the installed/built QML module.
+// The harness stages this file in an evidence directory next to a `package`
+// symlink that points at the installed KPackage, so the package-relative
+// directory import above resolves to the *installed* bundled module with no
+// QML_IMPORT_PATH (see runtime/nested-plasma-check.sh). Running it directly
+// from runtime/ would look for the module in the source tree, which only has
+// the build-time copy.
 TestCase {
     id: test
     name: "Settings"
@@ -24,7 +28,7 @@ TestCase {
                    "configGeneral.qml failed to load: " + component.errorString())
             page = component.createObject(test)
             verify(page !== null, "configGeneral.qml failed to instantiate")
-            observer = Qt.createQmlObject("import org.nachotek.galacticchaos 1.0; WorldServiceClient {}",
+            observer = Qt.createQmlObject("import \"../package/contents/ui/imports/galacticchaos\"; WorldServiceClient {}",
                                           test)
         }
     }

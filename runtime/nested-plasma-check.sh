@@ -97,6 +97,13 @@ while [ $# -gt 0 ]; do
 done
 
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+
+# Self-containment: the installed wallpaper package carries the native QML
+# module inside contents/ui/imports/galacticchaos and imports it by a
+# package-relative directory import. Nothing in this run may rely on a QML
+# import path. The nested shell has no build-tree fallback: these are unset even
+# if the caller exported them.
+unset QML_IMPORT_PATH QML2_IMPORT_PATH
 BUILD="$REPO/runtime/build"
 STAGE="$REPO/runtime/stage"
 QMLTESTRUNNER="/usr/lib/qt6/bin/qmltestrunner"
@@ -395,11 +402,41 @@ if [ ! -d "$STAGE/lib/qml/org/nachotek/galacticchaos" ]; then
 fi
 
 # The package is installed into the private XDG_DATA_HOME so KPackage/Plasma
-# see it without any system or user install. The QML module is found through
-# QML_IMPORT_PATH (the build tree first, then the staged install).
+# see it without any system or user install. The native module is bundled
+# *inside* that package; no QML_IMPORT_PATH is exported or used.
 cp -r "$STAGE/share/plasma" "$XDG_DATA_HOME"/
-export QML_IMPORT_PATH="$BUILD/qml:$STAGE/lib/qml"
-export QML2_IMPORT_PATH="$QML_IMPORT_PATH"
+PKG_DIR="$XDG_DATA_HOME/plasma/wallpapers/org.nachotek.galactic-chaos"
+
+if [ -z "${QML_IMPORT_PATH:-}" ] && [ -z "${QML2_IMPORT_PATH:-}" ]; then
+    record PASS "pristine QML env: QML_IMPORT_PATH and QML2_IMPORT_PATH are unset"
+else
+    record FAIL "QML import path leaked into the run (QML_IMPORT_PATH=${QML_IMPORT_PATH:-} QML2_IMPORT_PATH=${QML2_IMPORT_PATH:-})"
+fi
+
+if [ -f "$PKG_DIR/contents/ui/imports/galacticchaos/qmldir" ] \
+        && [ -f "$PKG_DIR/contents/ui/imports/galacticchaos/libgalacticchaosplugin.so" ]; then
+    record PASS "installed package bundles the native QML module (contents/ui/imports/galacticchaos)"
+else
+    record FAIL "installed package does not bundle qmldir + native plugin under contents/ui/imports/galacticchaos"
+    summary_and_exit 1
+fi
+
+# Direct import proof, from the INSTALLED package path only. The probe lives in
+# $EV/probes/ next to a `package` symlink to the installed KPackage, so its
+# `import "../package/contents/ui/imports/galacticchaos"` is the installed
+# directory import — not the build tree. Offscreen: no compositor needed.
+PROBE_DIR="$EV/probes"
+mkdir -p "$PROBE_DIR"
+ln -sfn "$PKG_DIR" "$EV/package"
+cp "$REPO/runtime/installed-import-probe.qml" "$REPO/runtime/settings-probe.qml" "$PROBE_DIR/"
+timeout 60s "$QMLTESTRUNNER" -input "$PROBE_DIR/installed-import-probe.qml" \
+    -platform offscreen > "$EV/installed-import.log" 2>&1
+if grep -q '^Totals: .*0 failed' "$EV/installed-import.log"; then
+    record PASS "installed package directory import loads the bundled plugin and its C++ types (no QML_IMPORT_PATH)"
+else
+    record FAIL "installed package directory import failed (see installed-import.log)"
+    sed -n '1,30p' "$EV/installed-import.log" | while read -r line; do note "  $line"; done
+fi
 
 # ---------------------------------------------------------------------------
 # 2. Nested headless compositor.
@@ -1056,7 +1093,7 @@ measure_pace() { # simulated seconds per wall second, over ~2 s
 pace_before=$(measure_pace)
 note "service speed before settings: ${startup_speed:-?}x; measured pace ${pace_before} sim-s per wall-s"
 
-timeout 60s "$QMLTESTRUNNER" -input "$REPO/runtime/settings-probe.qml" \
+timeout 60s "$QMLTESTRUNNER" -input "$PROBE_DIR/settings-probe.qml" \
     -platform wayland > "$EV/settings-probe.log" 2>&1
 if grep -q '^Totals: .*0 failed' "$EV/settings-probe.log"; then
     record PASS "settings page (configGeneral.qml) drives SetSpeed on the live service"

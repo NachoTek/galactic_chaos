@@ -18,15 +18,22 @@ class GalacticChaosPlugin : public QQmlExtensionPlugin
 public:
     void registerTypes(const char *uri) override
     {
-        Q_ASSERT(QLatin1String(uri) == QLatin1String("org.nachotek.galacticchaos"));
-        qmlRegisterType<WorldServiceClient>(uri, 1, 0, "WorldServiceClient");
+        // Both import styles reach here: the classic URI import
+        // (import org.nachotek.galacticchaos 1.0) and the package-relative
+        // directory import used by the shipped package
+        // (import "imports/galacticchaos"). For a directory import Qt passes
+        // the qmldir's `module` value, so types register under the same URI in
+        // both cases. No assertion: a directory import must not abort a debug
+        // build.
+        const char *module = (uri && *uri) ? uri : "org.nachotek.galacticchaos";
+        qmlRegisterType<WorldServiceClient>(module, 1, 0, "WorldServiceClient");
 
         qmlRegisterUncreatableType<TopologySource>(
-            uri, 1, 0, "TopologySource",
+            module, 1, 0, "TopologySource",
             QStringLiteral("TopologySource is an injectable ingestion interface"));
-        qmlRegisterType<JsonTopologySource>(uri, 1, 0, "JsonTopologySource");
-        qmlRegisterType<ScreenTopologySource>(uri, 1, 0, "ScreenTopologySource");
-        qmlRegisterType<TopologyModel>(uri, 1, 0, "TopologyModel");
+        qmlRegisterType<JsonTopologySource>(module, 1, 0, "JsonTopologySource");
+        qmlRegisterType<ScreenTopologySource>(module, 1, 0, "ScreenTopologySource");
+        qmlRegisterType<TopologyModel>(module, 1, 0, "TopologyModel");
     }
 };
 

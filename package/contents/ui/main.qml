@@ -1,6 +1,6 @@
 import QtQuick
 import org.kde.plasma.plasmoid
-import org.nachotek.galacticchaos 1.0
+import "imports/galacticchaos"
 import "components"
 
 // Galactic Chaos wallpaper root (one instance per Plasma containment).

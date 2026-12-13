@@ -540,6 +540,126 @@ matches by name with only pid/timing text differing. Renderer before/after and
 the 0.42 %-pixels-brighter parity check are in `docs/perf/2026-12-10-renderer-perf-29.md`;
 live acceptance at 2×1080p is still pending.
 
+## Self-contained package (issue #30)
+
+The wallpaper package now carries the native QML module inside itself:
+`contents/ui/imports/galacticchaos/{qmldir,libgalacticchaosplugin.so}`. The two
+package entry points import it by a package-relative directory import:
+
+```qml
+// package/contents/ui/main.qml and configGeneral.qml
+import "imports/galacticchaos"
+```
+
+Qt resolves that against the package directory, so a rootless (`~/.local`) or
+system (`/usr`) install needs no `QML_IMPORT_PATH`/`QML2_IMPORT_PATH`, no wrapper
+script and no root. The plugin is still also installed to
+`KDE_INSTALL_QMLDIR` as the classic URI module for external consumers; the
+package itself never imports that URI, so no engine sees both forms and the
+types cannot double-register. `plugin.cpp` no longer asserts the incoming URI
+(a directory import must not abort a debug build). Keeping the external copy is
+therefore safe: importing *both* forms in one document is a hard Qt error
+(`Namespace 'org.nachotek.galacticchaos' has already been used for type
+registration`), and the package never does that. Verified by running the
+package-root load with the URI module directory on `QML_IMPORT_PATH` (the
+situation a `/usr` install creates): `Totals: 3 passed`, no registration error.
+
+Proof from the recorded run (`--outputs 2`, evidence
+`runtime/evidence/20261211T235458Z`, git-ignored):
+
+```
+PASS  pristine QML env: QML_IMPORT_PATH and QML2_IMPORT_PATH are unset
+PASS  installed package bundles the native QML module (contents/ui/imports/galacticchaos)
+PASS  installed package directory import loads the bundled plugin and its C++ types (no QML_IMPORT_PATH)
+PASS  probe phase: wallpaper root issued Snapshot() (package + QML module ran)
+PASS  activation: the wallpaper's client activated the service (pid ...) with no topology injection
+PASS  Plasma reports org.nachotek.galactic-chaos as the selected wallpaper
+PASS  wallpaper root issued Snapshot() from the nested plasmashell (sender ...): package instantiated and QML module imported
+PASS  no QML/module errors in the plasmashell log
+PASS  settings page (configGeneral.qml) drives SetSpeed on the live service
+PASS  visible motion (Virtual-0): 0.687 of lit pixels changed and the bright centroid moved 3.71px over 5s at 1.0x
+PASS  visible motion (Virtual-1): 0.592 of lit pixels changed and the bright centroid moved 1.54px over 5s at 1.0x
+...
+RESULT: PASS 66/66
+```
+
+The install tree under test was `runtime/stage` (never `~/.local`, never `/usr`).
+Note `plugin.cpp`'s types are C++ classes, so the direct import check cannot pass
+if the bundled `.so` is not loaded; the negative control (moving
+`libgalacticchaosplugin.so` out of a copy of the module directory) fails with
+`module "org.nachotek.galacticchaos" plugin "galacticchaosplugin" not found`.
+
+Exact direct-import command (no QML env; installed package only):
+
+```bash
+# $EV/probes/installed-import-probe.qml imports
+#   "../package/contents/ui/imports/galacticchaos"
+# and $EV/package is a symlink to the installed KPackage.
+env -u QML_IMPORT_PATH -u QML2_IMPORT_PATH \
+  /usr/lib/qt6/bin/qmltestrunner \
+  -input runtime/evidence/20261211T235458Z/probes/installed-import-probe.qml \
+  -platform offscreen
+# Totals: 3 passed, 0 failed, 0 skipped
+```
+
+The old failure mode — a default-env `qml6` file importing
+`org.nachotek.galacticchaos 1.0` exiting 2 because Qt does not search
+user-local QML dirs — is no longer reachable from the installed package: no
+shipped QML file imports that URI. `QML_IMPORT_PATH` is unset by
+`nested-plasma-check.sh` at the top of the run, and the harness check fails if it
+is ever set.
+
+The harness count rose from 63 to **66** (three new checks: pristine QML env,
+bundled module present, installed directory import). Every pre-existing check is
+unchanged. `ctest` is **39/39** on this host.
+
+## Late D-Bus activation files (issue #30, investigated separately)
+
+The live session reported the service as "not activatable" after a mid-session
+install. `runtime/dbus-discovery-probe.sh` reproduces the question on a
+disposable bus (same `dbus-daemon` implementation as `dbus-run-session`, which
+the harness uses). Recorded output (`runtime/evidence/dbus-discovery/probe.txt`):
+
+```
+bus_impl=D-Bus Message Bus Daemon 1.16.6
+dbus_broker_installed=yes
+== case before_start ==
+XDG_DATA_HOME=<temp>/dbus-1/services parent
+XDG_DATA_DIRS=/usr/local/share:/usr/share
+activatable_before=yes
+activation_before_start=ok
+== case after_start ==
+activatable_before_add=no
+file_added=yes
+activatable_after_add=no
+ping_after_add=('pong',)
+activation_after_add=ok
+reload=SIGHUP sent
+activatable_after_reload=yes
+activation_after_reload=ok
+```
+
+What the bus actually does:
+
+- **File present before bus start:** listed in `ListActivatableNames`, activation
+  succeeds.
+- **File added after bus start (`dbus-daemon`):** `ListActivatableNames` stays
+  stale (`no`) until `SIGHUP` reload (`yes` after), but an activation request
+  still succeeds — this daemon re-scans the service directory when a name is
+  requested. So a client that only checks `ListActivatableNames` can conclude
+  "not activatable" while an actual method call works.
+- **Effective dirs:** `$XDG_DATA_HOME/dbus-1/services` plus
+  `$XDG_DATA_DIRS` (`/usr/local/share:/usr/share` by default), read at start and
+  re-scanned on reload/request.
+- **`dbus-broker` (the likely live implementation):** not exercised here — it
+  activates services as systemd units (`dbus-broker-launch(1)`, SCOPE) and needs
+  the user systemd instance, so testing it would touch the live session. Its
+  activatable set comes from those units, so a bare `.service` file added after
+  start is not known until a reload (`systemctl --user daemon-reload`) or a new
+  login. **Packaging alone does not fix an already-running session.** A fresh
+  login (or the reload above) is required; the harness starts its bus with the
+  file already present, which is the supported path.
+
 ## Residual limits
 
 - **Hotplug** (adding/removing an output at runtime) is not exercised:

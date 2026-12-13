@@ -35,8 +35,11 @@ foreach(_render_test starlayer nebulalayer centralmasslayer backgroundlayer fram
                      -platform offscreen)
 endforeach()
 # Package-root composition smoke test: main.qml (WallpaperItem) loads offscreen
-# with the four-layer ComposedRenderer. Needs the built QML module on the import
-# path for org.nachotek.galacticchaos.
+# with the four-layer ComposedRenderer. It loads the build-tree mirror of the
+# installed package ($BUILD/package), which carries the bundled
+# contents/ui/imports/galacticchaos module, so the relative directory import in
+# main.qml resolves exactly as it does after `cmake --install` — no
+# QML_IMPORT_PATH.
 # main.qml imports org.kde.plasma.plasmoid; that QML module ships with a Plasma
 # session, not with Qt. Register this package-root smoke test only where Plasma
 # is installed — the CI image is Plasma-free by design (same rule as
@@ -45,10 +48,8 @@ find_path(PLASMA_QML_DIR org/kde/plasma/plasmoid/qmldir
           PATHS /usr/lib/x86_64-linux-gnu/qt6/qml /usr/lib64/qt6/qml /usr/lib/qt6/qml)
 if(PLASMA_QML_DIR)
 add_test(NAME render-mainload
-         COMMAND ${CMAKE_COMMAND} -E env "QML_IMPORT_PATH=${CMAKE_BINARY_DIR}/qml"
-                 "QML2_IMPORT_PATH=${CMAKE_BINARY_DIR}/qml"
-                 /usr/lib/qt6/bin/qmltestrunner
-                 -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml-components/tst_mainload.qml
+         COMMAND /usr/lib/qt6/bin/qmltestrunner
+                 -input ${CMAKE_BINARY_DIR}/tests/qml-components/tst_mainload.qml
                  -platform offscreen)
 endif()
 # Documentation only: QtDBus QML module is unavailable on supported host.

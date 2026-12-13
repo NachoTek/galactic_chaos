@@ -9,12 +9,22 @@ set_target_properties(galacticchaos-qmlbridge PROPERTIES
 target_include_directories(galacticchaos-qmlbridge PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(galacticchaos-qmlbridge PUBLIC Qt6::Core Qt6::DBus Qt6::Qml Qt6::Gui)
 
-# QML plugin: one module directory in the build tree so tests can import it via
-# QML_IMPORT_PATH, plus the same layout at install time under KDE_INSTALL_QMLDIR
-# (package data stays separate, per the Ticket 1 verdict).
+# QML plugin: the module lives *inside the wallpaper KPackage* so the package
+# is self-contained — a user-prefix (or system) install needs no QML import
+# path and no root. The package entry points use a package-relative directory
+# import (contents/ui/main.qml -> "imports/galacticchaos"), so Qt loads the
+# plugin from the package directory itself.
+#
+# The build tree also keeps the classic URI-module layout for the C++/QML
+# integration tests, and the module is still installed under KDE_INSTALL_QMLDIR
+# for external consumers. Nothing imports both the directory and the URI in one
+# engine, so there is no double registration (see README "Install").
 set(GC_QML_MODULE_DIR ${CMAKE_BINARY_DIR}/qml/org/nachotek/galacticchaos)
 file(MAKE_DIRECTORY ${GC_QML_MODULE_DIR})
 configure_file(qmldir ${GC_QML_MODULE_DIR}/qmldir COPYONLY)
+
+set(GC_PACKAGE_IMPORTS_DIR
+    ${KDE_INSTALL_DATADIR}/plasma/wallpapers/org.nachotek.galactic-chaos/contents/ui/imports/galacticchaos)
 
 add_library(galacticchaosplugin MODULE plugin.cpp)
 target_link_libraries(galacticchaosplugin PRIVATE galacticchaos-qmlbridge Qt6::Qml)
@@ -24,6 +34,33 @@ set_target_properties(galacticchaosplugin PROPERTIES
     PREFIX "lib"
 )
 
+# Build-tree mirror of the installed package, so the offscreen package-root
+# test loads exactly the bundled layout the install produces (main.qml's
+# relative "imports/galacticchaos" resolves inside it).
+add_custom_command(TARGET galacticchaosplugin POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+            ${PROJECT_SOURCE_DIR}/package ${CMAKE_BINARY_DIR}/package
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+            ${CMAKE_BINARY_DIR}/package/contents/ui/imports/galacticchaos
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${GC_QML_MODULE_DIR}/qmldir
+            ${CMAKE_BINARY_DIR}/package/contents/ui/imports/galacticchaos/qmldir
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_FILE:galacticchaosplugin>
+            ${CMAKE_BINARY_DIR}/package/contents/ui/imports/galacticchaos/libgalacticchaosplugin.so
+    COMMAND ${CMAKE_COMMAND} -E copy
+            ${PROJECT_SOURCE_DIR}/tests/qml-components/tst_mainload.qml
+            ${CMAKE_BINARY_DIR}/tests/qml-components/tst_mainload.qml
+    COMMENT "Mirroring the wallpaper package with the bundled QML module"
+)
+
+# Package-embedded module: this is what makes a rootless install work.
+install(TARGETS galacticchaosplugin
+    LIBRARY DESTINATION ${GC_PACKAGE_IMPORTS_DIR}
+)
+install(FILES qmldir DESTINATION ${GC_PACKAGE_IMPORTS_DIR})
+
+# Classic URI module, kept for external consumers and the build-tree tests.
 install(TARGETS galacticchaosplugin
     LIBRARY DESTINATION ${KDE_INSTALL_QMLDIR}/org/nachotek/galacticchaos
 )

@@ -7,7 +7,7 @@ QML client that projects the World through a signed-logical topology model and
 clips one half-open slice per output.
 
 Status: engine and packaging are complete and exercised in a disposable nested
-Plasma session (51/51 checks). Visual polish, real-GPU frame-rate proof, HiDPI
+Plasma session (66/66 checks). Visual polish, real-GPU frame-rate proof, HiDPI
 rasterisation and the endgame tuning are still open — see
 [`docs/runtime-verification.md`](docs/runtime-verification.md),
 [`docs/render-performance.md`](docs/render-performance.md) and
@@ -25,12 +25,12 @@ rasterisation and the endgame tuning are still open — see
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build -j"$(nproc)"
-ctest --test-dir build --output-on-failure     # 33/33 on a Plasma host, 31/31 on Plasma-free CI
+ctest --test-dir build --output-on-failure     # 39/39 on a Plasma host, 37/37 on Plasma-free CI
 ```
 
-The host test count is 33 because `render-mainload` (package-root QML load, needs
+The host test count is 39 because `render-mainload` (package-root QML load, needs
 the Plasma QML module) and ECM's `appstreamtest` are registered only where Plasma
-and appstream are installed; CI registers 31. Neither count is meant to change
+and appstream are installed; CI registers 37. Neither count is meant to change
 silently: `ci.yml` guards the list.
 
 ## Install
@@ -52,7 +52,22 @@ cmake -S . -B build && grep CMAKE_INSTALL_PREFIX build/CMakeCache.txt
 | WorldService executable | `${prefix}/bin/galactic-chaos-worldservice` → `/usr/bin/galactic-chaos-worldservice` |
 | D-Bus activation file | `${prefix}/share/dbus-1/services/org.nachotek.GalacticChaos.WorldService.service` → `/usr/share/dbus-1/services/...` |
 | Wallpaper KPackage | `${prefix}/share/plasma/wallpapers/org.nachotek.galactic-chaos/` |
-| QML module `org.nachotek.galacticchaos` | `${prefix}/lib/qml/org/nachotek/galacticchaos/` |
+| Bundled QML module | `${prefix}/share/plasma/wallpapers/org.nachotek.galactic-chaos/contents/ui/imports/galacticchaos/` (`qmldir` + `libgalacticchaosplugin.so`) |
+| External QML module (optional) | `${prefix}/lib/qml/org/nachotek/galacticchaos/` |
+
+The wallpaper package is **self-contained**: the native Qt module the wallpaper
+needs is installed *inside* the KPackage at
+`contents/ui/imports/galacticchaos/`, and `contents/ui/main.qml` and
+`contents/ui/configGeneral.qml` import it with a package-relative directory
+import (`import "imports/galacticchaos"`). Qt resolves that against the package
+directory itself, so neither a user-prefix install nor a system install needs
+`QML_IMPORT_PATH`/`QML2_IMPORT_PATH`, a wrapper script, or root.
+
+The same plugin is still also installed under `${prefix}/lib/qml/org/nachotek/
+galacticchaos/` as the classic URI module (`import org.nachotek.galacticchaos
+1.0`) for external consumers and the build-tree integration tests. The package
+uses only the directory import, so a single QML engine never imports both and
+cannot double-register the types.
 
 The activation file's `Exec=` is the absolute installed path
 (`@CMAKE_INSTALL_PREFIX@/@CMAKE_INSTALL_BINDIR@/galactic-chaos-worldservice`), so
@@ -63,7 +78,8 @@ a relocated prefix stays consistent by construction.
 For a single-user install, point the prefix at `~/.local`. Everything then lands
 in the user data dirs: package in `~/.local/share/plasma/wallpapers/…`,
 activation file in `~/.local/share/dbus-1/services/…`, binary in `~/.local/bin`,
-QML module in `~/.local/lib/qml`.
+and the classic URI module in `~/.local/lib/qml` (the module the package needs is
+also bundled inside the package directory).
 
 ```bash
 cmake -S . -B build-local -DCMAKE_INSTALL_PREFIX="$HOME/.local" \
@@ -72,9 +88,22 @@ cmake --build build-local -j"$(nproc)"
 cmake --install build-local
 ```
 
-`~/.local/bin` must be on `PATH` for the ordinary `Exec` to resolve, and the
-session bus must find `~/.local/share/dbus-1/services` (it does by default:
-`$XDG_DATA_HOME`). A relocated prefix only needs those two facts to hold.
+There is no QML environment to set: the package imports its bundled module with
+a package-relative directory import, which Qt resolves without searching any
+import path. The only remaining facts a relocated prefix needs are that
+`~/.local/bin` is on `PATH` (so the activation file's `Exec` resolves) and that
+the session bus finds `~/.local/share/dbus-1/services` (it does by default via
+`$XDG_DATA_HOME`). No root and no `/usr` write are involved.
+
+If the package was installed while the session bus was already running, a bare
+`.service` file may not be in that bus's activatable set yet. `dbus-daemon`
+1.16 re-scans the service directory on an activation request (so the call can
+still succeed), but `ListActivatableNames` stays stale until a reload
+(`kill -HUP <bus-pid>`); a `dbus-broker` session activates through systemd units
+and wants a `systemctl --user daemon-reload`/re-login. See
+`docs/runtime-verification.md` ("Late D-Bus activation files") and
+`runtime/dbus-discovery-probe.sh` for the measured behaviour. A fresh login
+always sees the file.
 
 ### KPackage-only install (no CMake)
 
@@ -84,10 +113,14 @@ The wallpaper package itself can be installed without building anything:
 kpackagetool6 --type=Plasma/Wallpaper --install package/
 ```
 
-That covers only the QML package; the WorldService binary, its D-Bus activation
-file and the `org.nachotek.galacticchaos` QML module still come from
-`cmake --install`. Without them the wallpaper stays on its static placeholder
-(no WorldService ⇒ the client never reaches `Ready`).
+That covers only the QML package. It **cannot** produce a working wallpaper on
+its own: the native module (`contents/ui/imports/galacticchaos/libgalacticchaosplugin.so`)
+is a build artefact and is not present in the source `package/` directory, so the
+package-relative import in `main.qml` fails to resolve and the wallpaper root does
+not load (it does not fall back to the static placeholder, because the import
+error is at compile time). The WorldService binary, its D-Bus activation file and
+that plugin still come from `cmake --install`. Use `kpackagetool6 --install` only
+to inspect/iterate on QML, not as an install path.
 
 ### Enable it
 
@@ -132,13 +165,16 @@ Common flags: `--seed`, `--speed`, `--publish-hz`, `--log-ticks`,
 
 ```bash
 ctest --test-dir build --output-on-failure      # unit/integration suites
-./runtime/nested-plasma-check.sh --outputs 2    # disposable nested Plasma, 51/51 checks
+./runtime/nested-plasma-check.sh --outputs 2    # disposable nested Plasma, 66/66 checks
 ```
 
 The nested harness re-execs under `dbus-run-session`, builds into
 `runtime/build`, installs into `runtime/stage`, starts a private
 `kwin_wayland --virtual` + `plasmashell --no-respawn`, and tears down only its
 own process groups. It never writes to the real config/data trees.
+`QML_IMPORT_PATH` and `QML2_IMPORT_PATH` are unset for the whole run: the
+installed package loads its bundled module through the package-relative
+directory import, and the run fails if it has to rely on an import path.
 
 ## Uninstall
 
@@ -147,14 +183,17 @@ four artefacts for the prefix you installed into:
 
 ```bash
 PREFIX=/usr            # or "$HOME/.local"
-sudo rm -rf "$PREFIX/share/plasma/wallpapers/org.nachotek.galactic-chaos"
+sudo rm -rf "$PREFIX/share/plasma/wallpapers/org.nachotek.galactic-chaos"   # package + bundled module
 sudo rm -f  "$PREFIX/share/dbus-1/services/org.nachotek.GalacticChaos.WorldService.service"
-sudo rm -rf "$PREFIX/lib/qml/org/nachotek/galacticchaos"
+sudo rm -rf "$PREFIX/lib/qml/org/nachotek/galacticchaos"                    # classic URI module
 sudo rm -f  "$PREFIX/bin/galactic-chaos-worldservice"
 ```
 
-`kpackagetool6 --type=Plasma/Wallpaper --remove org.nachotek.galactic-chaos`
-removes just the KPackage (equivalent to the first `rm`).
+The first `rm` also removes the package-embedded module at
+`contents/ui/imports/galacticchaos/`; the third removes only the external URI
+copy. `kpackagetool6 --type=Plasma/Wallpaper --remove
+org.nachotek.galactic-chaos` removes just the KPackage (equivalent to the first
+`rm`).
 
 Then switch every containment to another wallpaper in the UI (*Configure Desktop
 and Wallpaper*) before removing the files, so no containment is left pointing at
