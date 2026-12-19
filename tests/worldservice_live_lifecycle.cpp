@@ -23,6 +23,7 @@
 #include <QDBusReply>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QFile>
 #include <QHash>
 #include <QProcess>
 #include <QSet>
@@ -44,6 +45,9 @@ constexpr auto kService = "org.nachotek.GalacticChaos.WorldService";
 constexpr auto kPath = "/org/nachotek/GalacticChaos/World";
 constexpr auto kInterface = "org.nachotek.GalacticChaos.World1";
 
+// How long a started service may take to own kService on the bus.
+constexpr int kNameOwnershipTimeoutMs = 10000;
+
 int g_failures = 0;
 
 void check(bool condition, const char *what)
@@ -64,10 +68,85 @@ QString serviceBinary()
     return QString::fromLocal8Bit(path);
 }
 
+// Pump the event loop until predicate is true or the deadline passes.
+bool waitUntil(const std::function<bool()> &predicate, int timeoutMs)
+{
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < timeoutMs) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        if (predicate()) {
+            return true;
+        }
+        QThread::msleep(2);
+    }
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    return predicate();
+}
+
+// The pid behind kService on this bus, or -1 while nobody owns it.
+qint64 serviceOwnerPid()
+{
+    QDBusInterface bus(QStringLiteral("org.freedesktop.DBus"),
+                       QStringLiteral("/org/freedesktop/DBus"),
+                       QStringLiteral("org.freedesktop.DBus"), QDBusConnection::sessionBus());
+    const QDBusReply<uint> reply =
+        bus.call(QStringLiteral("GetConnectionUnixProcessID"), QString::fromLatin1(kService));
+    return reply.isValid() ? qint64(reply.value()) : -1;
+}
+
+// True once the service this test started is the one behind kService.
+bool ownsName(const QProcess *process)
+{
+    return serviceOwnerPid() == process->processId();
+}
+
+// The service's stderr is captured (startService), so it never reaches the test
+// output by itself. Show it with the child's exit status and, when somebody
+// else owns kService, who that is.
+void reportService(const char *what, QProcess *process, const QByteArray &log)
+{
+    QByteArray captured = log;
+    captured += process->readAllStandardOutput();
+    if (process->state() == QProcess::NotRunning) {
+        if (process->exitStatus() == QProcess::NormalExit) {
+            std::fprintf(stderr, "%s: the service exited with code %d\n", what,
+                         process->exitCode());
+        } else {
+            std::fprintf(stderr, "%s: the service was killed by a signal\n", what);
+        }
+    } else {
+        std::fprintf(stderr, "%s: the service (pid %lld) is still running\n", what,
+                     static_cast<long long>(process->processId()));
+    }
+    std::fprintf(stderr, "--- service output ---\n%s--- end of service output ---\n",
+                 captured.constData());
+    const qint64 owner = serviceOwnerPid();
+    if (owner != process->processId()) {
+        QString who = QStringLiteral("nobody");
+        if (owner > 0) {
+            const QString exe = QFile::symLinkTarget(QStringLiteral("/proc/%1/exe").arg(owner));
+            who = exe.isEmpty() ? QStringLiteral("pid %1").arg(owner)
+                                : QStringLiteral("pid %1 (%2)").arg(owner).arg(exe);
+        }
+        std::fprintf(stderr, "%s is owned by %s, not by the service this test started\n",
+                     kService, who.toLocal8Bit().constData());
+    }
+}
+
 QProcess *startService(const QStringList &args, QByteArray *log)
 {
     auto *process = new QProcess;
     process->setProcessChannelMode(QProcess::MergedChannels);
+    // Drain stderr so the pipe never fills; keep the banner for diagnostics.
+    // Connected before start(): the ownership wait below already pumps events.
+    QObject::connect(process, &QProcess::readyReadStandardOutput, [process, log]() {
+        if (log) {
+            log->append(process->readAllStandardOutput());
+        } else {
+            process->readAllStandardOutput();
+        }
+    });
     // These lifecycle scenarios exercise simulation/epoch behaviour, not
     // topology intake, so they opt in to the built-in fixture explicitly (the
     // activated path would otherwise defer). The activation test covers the
@@ -83,42 +162,40 @@ QProcess *startService(const QStringList &args, QByteArray *log)
         std::fprintf(stderr, "service failed to start\n");
         std::exit(2);
     }
-    // Drain stderr so the pipe never fills; keep the banner for diagnostics.
-    QObject::connect(process, &QProcess::readyReadStandardOutput, [process, log]() {
-        if (log) {
-            log->append(process->readAllStandardOutput());
-        } else {
-            process->readAllStandardOutput();
-        }
-    });
+    // waitForStarted() only proves the child ran exec(). Every call in these
+    // scenarios goes to the well-known name, and a call that reaches the bus
+    // before this child owns the name makes it start whatever the host has
+    // installed under that name. With the .service file installed, that copy
+    // then races this child for the name; when it wins the scenario can never
+    // give it a topology (#36). So nothing calls the name until this child is
+    // the owner. Stop waiting once the child has exited without it.
+    waitUntil(
+        [process]() {
+            return process->state() == QProcess::NotRunning || ownsName(process);
+        },
+        kNameOwnershipTimeoutMs);
+    if (!ownsName(process)) {
+        reportService("started service does not own the bus name", process,
+                      log ? *log : QByteArray());
+        delete process;
+        std::exit(2);
+    }
     return process;
 }
 
-void stopService(QProcess *&process)
+// A failed scenario shows the service's captured log before it is killed.
+void stopService(QProcess *&process, const QByteArray &log)
 {
     if (!process) {
         return;
+    }
+    if (g_failures != 0) {
+        reportService("a check failed while this service was running", process, log);
     }
     process->kill();
     process->waitForFinished(5000);
     delete process;
     process = nullptr;
-}
-
-// Pump the event loop until predicate is true or the deadline passes.
-bool waitUntil(const std::function<bool()> &predicate, int timeoutMs)
-{
-    QElapsedTimer timer;
-    timer.start();
-    while (timer.elapsed() < timeoutMs) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-        if (predicate()) {
-            return true;
-        }
-        QThread::msleep(2);
-    }
-    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-    return predicate();
 }
 
 QVariantMap callSnapshot()
@@ -289,7 +366,7 @@ int runGhost()
                 objectsChangedEvents, ghostViolations, int(sawRemnant), int(sawBlackHole));
 
     client.stop();
-    stopService(service);
+    stopService(service, log);
     return g_failures == 0 ? 0 : 1;
 }
 
@@ -545,7 +622,7 @@ int runBigBang()
                 int(afterObjects.size()));
 
     client.stop();
-    stopService(service);
+    stopService(service, log);
 
     // --- cursor older than the change log (fallback path) ------------------
     QByteArray logB;
@@ -564,7 +641,7 @@ int runBigBang()
     check(ancientFrom > 1, "a cursor older than the change log signals the Snapshot fallback");
     check(ancientTo >= ancientFrom, "fallback reply still reports the authority's log range");
     clientB.stop();
-    stopService(serviceB);
+    stopService(serviceB, logB);
 
     return g_failures == 0 ? 0 : 1;
 }
@@ -588,7 +665,7 @@ int runOwnerLoss()
     check(client.cursor() > 0, "client holds a cursor after the first snapshot");
 
     // Kill the authority mid-stream on the private test bus.
-    stopService(service);
+    stopService(service, log);
 
     check(waitUntil([&]() { return client.status() == WorldServiceClient::Disconnected; }, 10000),
           "client notices the owner is gone");
@@ -613,7 +690,7 @@ int runOwnerLoss()
                 int(client.objects().size()));
 
     client.stop();
-    stopService(service);
+    stopService(service, log);
     return g_failures == 0 ? 0 : 1;
 }
 

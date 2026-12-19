@@ -104,9 +104,14 @@ void WorldServiceClient::start()
 
     m_watcher->addWatchedService(QString::fromLatin1(kService));
 
-    // Begin the epoch immediately. The SetTopology call doubles as the trigger
-    // for D-Bus activation when no owner exists yet, so a normally activated
-    // service (no argv/env) receives the real topology as its very first input.
+    // Begin the epoch immediately. When no owner exists yet, the first method
+    // call to the well-known name is what makes the bus activate the service
+    // (whatever the host has installed under that name), and for a client with
+    // a topology that call is SetTopology, so a normally activated service (no
+    // argv/env) receives the real topology as its very first input. A client
+    // with no topology never sends SetTopology: its speed and Snapshot calls
+    // activate the service all the same, and the service then waits for a
+    // topology this client can never send.
     beginEpoch();
 }
 

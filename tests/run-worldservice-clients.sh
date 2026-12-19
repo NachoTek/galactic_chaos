@@ -8,13 +8,25 @@ ulimit -c 0
 # The service now defers topology to the first client; these protocol proofs do
 # not publish topology, so they explicitly opt in to the built-in fixture.
 "$WORLDSERVICE" --default-topology & svc=$!
-# Wait for the service to own its bus name (fixed sleep races on slow runs).
+# Wait for the service to own its bus name before anything calls it. A call to
+# a name nobody owns makes the bus start whatever the host has installed under
+# that name, and that copy then races this one for the name (#36). Asking the
+# daemon does not touch the name; a fixed sleep races on slow runs.
+ready=0
+for i in $(seq 1 100); do
+ if gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+    --method org.freedesktop.DBus.NameHasOwner org.nachotek.GalacticChaos.WorldService 2>/dev/null \
+    | grep -q true; then ready=1; break; fi
+ sleep .1
+done
+test "$ready" = 1 || { echo "WorldService never appeared on the bus" >&2; exit 1; }
+# The owner is the service started above. Read until it serves a live tick.
 ready=0
 for i in $(seq 1 60); do
  if "$CLIENT" read > "$WORKDIR/client-a" 2>/dev/null; then ready=1; break; fi
  sleep .1
 done
-test "$ready" = 1 || { echo "WorldService never appeared on the bus" >&2; exit 1; }
+test "$ready" = 1 || { echo "WorldService never served a live Snapshot" >&2; exit 1; }
 # Ids are stable across snapshots while the simulation steps.
 "$CLIENT" stable > "$WORKDIR/client-stable"
 # QueryDelta catch-up from the cursor and gap/fallback signalling.
