@@ -39,3 +39,21 @@ _Avoid_: Loop, reset
 **World**:
 One simulated space that spans all monitors. Each display shows a section of it, and objects can move across display boundaries.
 _Avoid_: Desktop, wallpaper canvas
+
+### Viewing
+
+**Viewer**:
+The development tool that shows the **World** exactly as the wallpaper would render it, in a standard window without a Plasma session.
+_Avoid_: Preview, probe, harness
+
+**Virtual output**:
+A simulated monitor inside the **Viewer** that hosts exactly one view onto the **World**.
+_Avoid_: Fake screen, mock display, dummy monitor
+
+**Arrangement**:
+The relative placement of **Virtual outputs** — positions and sizes — whose combined area defines the extent of the **World** on display.
+_Avoid_: Layout, screen setup, grid
+
+**Orientation**:
+A **Virtual output**'s portrait or landscape shape, expressed as a swap of its resolution's width and height — never a rotation of rendered content.
+_Avoid_: Rotation, tilt, transform

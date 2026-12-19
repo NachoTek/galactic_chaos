@@ -1,0 +1,148 @@
+// runtime/viewer/viewerworld.h — the in-process engine behind
+// galactic-chaos-viewer (see runtime/viewer/README.md).
+//
+// One ViewerWorld owns, in order:
+//
+// 1. The authoritative virtual Arrangement: up to six Virtual outputs (id,
+//    position, size, DPR). QML captures gestures, but every placement goes
+//    through placeOutput()/resizeOutput()/setOutputs() here, where the
+//    KScreen-like rules live: edges snap flush, overlaps are resolved by
+//    sliding the moved rect out, and gaps are preserved as real World space.
+// 2. The in-process galactic::World, regenerated from the Arrangement's
+//    display-rect union on every settled change. World::generate applies
+//    computeWorldSizing itself, so this is exactly what a freshly started
+//    WorldService would build for that topology (fresh-session semantics).
+//    The running service's first-writer-wins hotplug quirk is deliberately
+//    NOT modelled: that is the nested-Plasma harness's job.
+// 3. The shipped ~30 Hz publish cadence: each publish advances the World and
+//    rebuilds the object list from the core view model — the same shape the
+//    service publishes and the wallpaper client consumes.
+//
+// No bus and no service: the viewer never touches the desktop's live
+// wallpaper (that decision is the whole point of the tool).
+#pragma once
+
+#include <QObject>
+#include <QStringList>
+#include <QTimer>
+#include <QVariantList>
+#include <QVariantMap>
+#include <QVector>
+
+#include <memory>
+
+namespace galactic {
+class World;
+}
+
+class ViewerWorld : public QObject
+{
+    Q_OBJECT
+
+    // The Virtual outputs, in authoring order. Maps shaped
+    // {id, x, y, width, height, dpr} (signed logical desktop pixels).
+    Q_PROPERTY(QVariantList outputs READ outputs NOTIFY outputsChanged)
+    // The published render objects (RenderObject dictionaries), identical for
+    // every view — the layers clip to their own rectangle, exactly as with the
+    // service's published list.
+    Q_PROPERTY(QVariantList objects READ objects NOTIFY objectsChanged)
+    // True while a World exists for the current Arrangement.
+    Q_PROPERTY(bool ready READ ready NOTIFY statusChanged)
+    // Pace multiplier, clamped to the wallpaper config range (0.25x..60x).
+    // Applied to future progression only — the service's forward-only
+    // SetSpeed semantics.
+    Q_PROPERTY(double speed READ speed WRITE setSpeed NOTIFY speedChanged)
+    Q_PROPERTY(quint64 seed READ seed WRITE setSeed NOTIFY seedChanged)
+    Q_PROPERTY(quint64 tick READ tick NOTIFY objectsChanged)
+    // Where layouts are saved (~/.local/state/galactic-chaos-viewer/layouts).
+    Q_PROPERTY(QString layoutDir READ layoutDir CONSTANT)
+    Q_PROPERTY(QStringList layouts READ layouts NOTIFY layoutsChanged)
+
+public:
+    explicit ViewerWorld(QObject *parent = nullptr);
+    // Out of line: holds a unique_ptr to a forward-declared core type.
+    ~ViewerWorld() override;
+
+    QVariantList outputs() const;
+    QVariantList objects() const;
+    bool ready() const;
+    double speed() const;
+    quint64 seed() const;
+    quint64 tick() const;
+    QString layoutDir() const;
+    QStringList layouts() const;
+
+    void setSpeed(double speed);
+    void setSeed(quint64 seed);
+
+    // Arrangement editing. All geometry goes through here so the snapping
+    // and overlap rules cannot be bypassed by the UI.
+    Q_INVOKABLE QVariantMap addOutput();
+    Q_INVOKABLE bool removeOutput(const QString &id);
+    // Interactive move: snap to flush edges; overlaps are allowed MID-DRAG
+    // (tiles may pass through each other, so the tile never fights the
+    // cursor). Returns the committed placement map.
+    Q_INVOKABLE QVariantMap dragOutput(const QString &id, double x, double y);
+    // Drop: resolve any overlap so tiles never REST on each other, commit,
+    // and return the final placement map.
+    Q_INVOKABLE QVariantMap dropOutput(const QString &id);
+    // Resize + DPR change (dpr snaps to 1 or 2). A resize that cannot be
+    // placed without overlap is refused (the previous footprint is kept).
+    Q_INVOKABLE QVariantMap resizeOutput(const QString &id, double width, double height,
+                                         double dpr);
+    // Replace the whole Arrangement (presets, layout loading). Ids are made
+    // unique; the list is capped at the maximum output count.
+    Q_INVOKABLE bool setOutputs(const QVariantList &outputs);
+
+    // Layout persistence. saveLayout returns the written path, or an empty
+    // string on failure; loadLayout returns an error string ("" on success).
+    Q_INVOKABLE QString saveLayout(const QString &name);
+    Q_INVOKABLE QString loadLayout(const QString &path);
+
+signals:
+    void outputsChanged();
+    void objectsChanged();
+    void statusChanged();
+    void speedChanged();
+    void seedChanged();
+    void layoutsChanged();
+
+private:
+    struct VirtualOutputData
+    {
+        QString id;
+        double x = 0.0;
+        double y = 0.0;
+        double width = 1920.0;
+        double height = 1080.0;
+        double dpr = 1.0;
+
+        QVariantMap toMap() const;
+    };
+
+    int indexOf(const QString &id) const;
+    void refreshLayouts();
+    void scheduleRegen();
+    void regenerate();
+    void publish();
+
+    static bool overlaps(const VirtualOutputData &a, const VirtualOutputData &b);
+    // Snap `moved` to flush edges of the other outputs (nearest edge wins).
+    static void snapToEdges(const QVector<VirtualOutputData> &outputs, VirtualOutputData &moved);
+    // Slide `moved` out of any overlap, axis by axis, smallest correction
+    // first. Returns the original position when it cannot be resolved.
+    static VirtualOutputData
+    resolveOverlaps(const QVector<VirtualOutputData> &outputs, const QString &selfId,
+                    VirtualOutputData moved);
+
+    QVector<VirtualOutputData> outputs_;
+    QVariantList objects_;
+    std::unique_ptr<galactic::World> world_;
+    double speed_ = 1.0;
+    quint64 seed_ = 24301; // the repo's canonical demo seed
+    double targetSeconds_ = 0.0;
+    QString layoutDir_;
+    QStringList layouts_;
+    QTimer publishTimer_;
+    QTimer regenTimer_;
+};

@@ -52,6 +52,15 @@ add_test(NAME render-mainload
                  -input ${CMAKE_BINARY_DIR}/tests/qml-components/tst_mainload.qml
                  -platform offscreen)
 endif()
+# Dev viewer smoke test: runtime/viewer/viewer.qml is pure QML over the
+# shipped components' directory import, resolved from the SOURCE tree — no
+# Plasma, no build-tree package mirror, no C++ engine needed. With
+# world:null the viewer stays on its placeholder path; VirtualOutput must
+# still compose (renderer present, invisible — the no-fallback rule).
+add_test(NAME render-viewerload
+         COMMAND /usr/lib/qt6/bin/qmltestrunner
+                 -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml-components/tst_viewerload.qml
+                 -platform offscreen)
 # Documentation only: QtDBus QML module is unavailable on supported host.
 # add_test(NAME worldservice-client-qml COMMAND ...)
 # #16 measurement probe: presented-frame pacing of the shipped composition on
@@ -60,6 +69,20 @@ endif()
 add_executable(galactic-chaos-frame-probe runtime/frameprobe.cpp)
 target_link_libraries(galactic-chaos-frame-probe PRIVATE
     galacticchaos-qmlbridge galactic-core Qt6::Core Qt6::DBus Qt6::Gui Qt6::Qml Qt6::Quick)
+# Virtual-desktop viewer (dev tool, not installed, not a ctest): one normal
+# window hosting the SHIPPED composition per Virtual output of a user-arranged
+# topology, against an in-process World on the shipped ~30 Hz publish cadence.
+# No bus, no service, no Plasma session — see runtime/viewer/README.md.
+add_executable(galactic-chaos-viewer
+    runtime/viewer/main.cpp
+    runtime/viewer/viewerworld.cpp
+    runtime/viewer/viewerworld.h)
+target_link_libraries(galactic-chaos-viewer PRIVATE
+    galactic-core Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick)
+# Default viewer QML location, resolved at build time so the binary runs from
+# any working directory (--qml overrides).
+target_compile_definitions(galactic-chaos-viewer PRIVATE
+    GC_VIEWER_QML="${CMAKE_CURRENT_SOURCE_DIR}/runtime/viewer/viewer.qml")
 add_executable(worldservice-client-cpp tests/worldservice-client-cpp.cpp)
 target_link_libraries(worldservice-client-cpp PRIVATE Qt6::Core Qt6::DBus)
 add_test(NAME worldservice-clients-cpp COMMAND dbus-run-session -- ${CMAKE_COMMAND} -E env WORLDSERVICE=$<TARGET_FILE:galactic-chaos-worldservice> CLIENT=$<TARGET_FILE:worldservice-client-cpp> bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/run-worldservice-clients.sh)

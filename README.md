@@ -122,6 +122,21 @@ error is at compile time). The WorldService binary, its D-Bus activation file an
 that plugin still come from `cmake --install`. Use `kpackagetool6 --install` only
 to inspect/iterate on QML, not as an install path.
 
+### Test-drive without a Plasma session
+
+`galactic-chaos-viewer` — built by the normal configure, **not installed** —
+shows the wallpaper's shipped composition in a normal window against a virtual
+multi-monitor arrangement (up to 6 outputs, KScreen-style dragging, live
+speed/seed/layout controls). The World is in-process, so no bus and no
+service: the desktop wallpaper is never touched. See
+`runtime/viewer/README.md`.
+
+```bash
+cmake --build build --target galactic-chaos-viewer
+# bare name: resolved against saved layouts, then runtime/viewer/layouts/
+./build/galactic-chaos-viewer --layout dual-4k-seam
+```
+
 ### Enable it
 
 Desktop UI: *Right-click desktop → Configure Desktop and Wallpaper → Wallpapers →
