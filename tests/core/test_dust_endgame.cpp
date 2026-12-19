@@ -89,21 +89,23 @@ bool runToEndgame(const Topology &topology, std::uint64_t seed, const WorldConfi
     double firstHole = -1.0;
     bool firstHoleFromMerger = false;
     const int maxSteps = static_cast<int>(maxSeconds * 120.0);
-    std::size_t eventCursor = 0;
+    // The reader's place in the log. A cursor, not a vector index: the bounded
+    // log drops old events, which would shift an index.
+    World::EventCursor eventCursor = world.eventCursor();
     for (int i = 0; i < maxSteps; ++i) {
         const std::uint64_t holesBefore = world.blackHolesFormed();
         world.step();
         if (firstHole < 0.0 && world.blackHolesFormed() > holesBefore) {
             firstHole = world.cycle().elapsedInCycle();
             bool mergedThisStep = false;
-            for (; eventCursor < world.events().size(); ++eventCursor) {
-                if (world.events()[eventCursor].kind == EventKind::StarMerged) {
+            for (const Event &event : world.eventsSince(eventCursor)) {
+                if (event.kind == EventKind::StarMerged) {
                     mergedThisStep = true;
                 }
             }
             firstHoleFromMerger = mergedThisStep;
         }
-        eventCursor = world.events().size();
+        eventCursor = world.eventCursor();
         if (world.cycle().endgameReached()) {
             sawEndgame = true;
             break;

@@ -1,6 +1,7 @@
 // The headless simulation core: one deterministic World spanning all monitors.
 //
-// World::step() advances a fixed timestep, mutates state and appends events.
+// World::step() advances a fixed timestep, mutates state and appends events to
+// a bounded log that holds only the most recent ones.
 // Same seed plus same step count always produces identical state and events.
 // This header and its implementation depend only on the C++ standard library.
 #pragma once
@@ -25,6 +26,11 @@ inline constexpr double kFixedTimestepSeconds = 1.0 / 120.0;
 
 // Gravitational constant in internal simulation units (logical pixels, seconds).
 inline constexpr double kGravitationalConstant = 1.0;
+
+// The event log holds at most this many of the most recent events. A default
+// World appends a few hundred events per cycle, so the log still spans many
+// cycles. No caller has to drain it: the World drops the oldest events itself.
+inline constexpr std::size_t kMaxEventLogEntries = 4096;
 
 struct WorldConfig {
     DensityConfig density;
@@ -170,9 +176,31 @@ public:
 
     const std::vector<Galaxy> &galaxies() const { return galaxies_; }
     std::vector<Galaxy> &galaxies() { return galaxies_; }
+
+    // --- Event log ---------------------------------------------------------
+    // The most recent events, oldest first, and only the most recent: the log
+    // holds at most kMaxEventLogEntries. A step appends the events it causes
+    // and none for the tick itself, which tick() already records. Positions in
+    // this vector shift whenever the log drops old events; a reader that
+    // tracks its place uses an EventCursor.
     const std::vector<Event> &events() const { return events_; }
+    // Appending access, for the cycle. The World applies the bound at the end
+    // of each step.
     std::vector<Event> &events() { return events_; }
+    // Discard every retained event. The bound already keeps the log small;
+    // only a test that wants an empty log needs this.
     void clearEvents() { events_.clear(); }
+
+    // A reader's place in the event stream. The cursor counts every event the
+    // World has ever appended, so it keeps pointing at the same place when old
+    // events drop out of the log.
+    using EventCursor = std::uint64_t;
+    // Just past the newest event. Save it once everything has been read; the
+    // next eventsSince() starts after it.
+    EventCursor eventCursor() const { return eventsAppended_; }
+    // The events appended since `cursor`, oldest first. A cursor older than the
+    // oldest event still in the log reads only what the log still holds.
+    std::vector<Event> eventsSince(EventCursor cursor) const;
 
     // --- Cycle, endgame and restart (#12/#13) ------------------------------
     const Cycle &cycle() const { return cycle_; }
@@ -244,6 +272,8 @@ private:
     // Replace the world with a fresh dust-filled universe if the cycle's
     // endgame collapse has finished (#13).
     void restartUniverse();
+    // Drop the oldest events once the log exceeds kMaxEventLogEntries.
+    void trimEvents();
 
     std::uint64_t seed_ = 0;
     std::uint64_t tick_ = 0;
@@ -257,7 +287,12 @@ private:
     // Ordered pairs of galaxy ids currently inside each other's encounter
     // zone, so a crossing is reported once rather than every step.
     std::vector<std::pair<std::uint64_t, std::uint64_t>> activeEncounters_;
+    // Bounded event log: the newest events, oldest first. Kept across a cycle
+    // restart.
     std::vector<Event> events_;
+    // Every event ever appended, including those the bound has dropped. This is
+    // what an EventCursor counts and what keeps one stable.
+    std::uint64_t eventsAppended_ = 0;
     WorldConfig config_;
     Rng rng_{0};
     double initialDust_ = 0.0;

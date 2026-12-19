@@ -44,25 +44,50 @@ int main()
     CHECK(world.starCount() > 0);
     CHECK(world.tick() == 0);
 
-    // Fixed-timestep run advances state and emits events.
-    world.clearEvents();
+    // Fixed-timestep run advances state. A step is recorded on the tick
+    // counter, never as an event of its own.
     const std::uint64_t beforeTick = world.tick();
     for (int i = 0; i < 240; ++i) {
         world.step();
     }
+    // One tick per step, on the counter.
     CHECK(world.tick() == beforeTick + 240);
     CHECK_NEAR(world.elapsedSeconds(), 240.0 * kFixedTimestepSeconds, 1e-9);
-    CHECK(!world.events().empty());
-    CHECK(world.events().back().kind == EventKind::TickAdvanced);
-    CHECK(world.events().back().tick == world.tick());
-    // One tick event per step.
+    // The log holds no tick events.
     std::size_t tickEvents = 0;
     for (const Event &e : world.events()) {
         if (e.kind == EventKind::TickAdvanced) {
             ++tickEvents;
         }
     }
-    CHECK(tickEvents == 240);
+    CHECK(tickEvents == 0);
+
+    // The event log is bounded. A World that appends several times the log's
+    // capacity keeps only the newest events, with nobody draining the log.
+    {
+        // Any remaining dust counts as spent and the collapse is one step long,
+        // so every step ends the cycle and restarts the universe: each step
+        // appends its cycle events and a BigBang.
+        WorldConfig restarting = config;
+        restarting.cycle.endgameDustFraction = 1.0;
+        restarting.cycle.collapseDurationSeconds = kFixedTimestepSeconds;
+        World busy = World::generate(topology, 42, restarting);
+        // Read the log through a cursor the whole way, as the cycle tests do.
+        std::vector<Event> read;
+        World::EventCursor cursor = busy.eventCursor();
+        const World::EventCursor severalLogs = 4 * kMaxEventLogEntries;
+        for (int i = 0; i < 100000 && busy.eventCursor() < severalLogs; ++i) {
+            busy.step();
+            for (const Event &event : busy.eventsSince(cursor)) {
+                read.push_back(event);
+            }
+            cursor = busy.eventCursor();
+        }
+        CHECK(busy.eventCursor() >= severalLogs); // the run really overflowed the log
+        CHECK(busy.events().size() <= kMaxEventLogEntries);
+        CHECK(!busy.events().empty() && busy.events().back().kind == EventKind::BigBang); // the newest stayed
+        CHECK(read.size() == busy.eventCursor()); // the cursor lost nothing across the wraps
+    }
 
     // Determinism: same seed and same steps => identical state and events.
     World a = World::generate(topology, 1234, config);

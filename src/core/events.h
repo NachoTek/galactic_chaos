@@ -6,7 +6,7 @@
 namespace galactic {
 
 enum class EventKind : std::uint8_t {
-    TickAdvanced = 0,       // one fixed timestep completed
+    TickAdvanced = 0,       // no longer emitted: World::tick() is the record of time
     StarSupernova = 1,      // a massive star reached the end of its life
     StarFormed = 2,         // dust-gated star formation produced a new star
     SupernovaDustCloud = 3, // visual dust cloud emitted by a supernova

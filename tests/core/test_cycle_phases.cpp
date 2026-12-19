@@ -18,16 +18,18 @@ Topology oneDisplay()
     return Topology({DisplayRect{"DP-1", 0.0, 0.0, 1920.0, 1080.0, 1.0}});
 }
 
+// Collects every event the World appends, in order. It tracks its place with
+// the log's cursor, which stays put when the bounded log drops old events.
 struct Recorder {
     std::vector<Event> events;
-    std::size_t seen = 0;
+    World::EventCursor cursor = 0;
 
     void pump(World &world)
     {
-        const std::vector<Event> &all = world.events();
-        for (; seen < all.size(); ++seen) {
-            events.push_back(all[seen]);
+        for (const Event &event : world.eventsSince(cursor)) {
+            events.push_back(event);
         }
+        cursor = world.eventCursor();
     }
 
     std::size_t count(EventKind kind) const

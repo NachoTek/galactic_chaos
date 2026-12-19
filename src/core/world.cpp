@@ -1380,6 +1380,7 @@ void World::step(double dtSeconds)
 
     ++tick_;
     elapsed_ += dtSeconds;
+    const std::size_t eventsBefore = events_.size();
 
     stepRemnants(dtSeconds);
     collapseCentralMasses();
@@ -1421,7 +1422,34 @@ void World::step(double dtSeconds)
         restartUniverse();
     }
 
-    events_.push_back(Event{EventKind::TickAdvanced, tick_, 0});
+    // Nothing records the tick itself: tick() is the record of time. Count
+    // what this step appended, then keep the log bounded.
+    eventsAppended_ += static_cast<std::uint64_t>(events_.size() - eventsBefore);
+    trimEvents();
+}
+
+void World::trimEvents()
+{
+    if (events_.size() > kMaxEventLogEntries) {
+        events_.erase(events_.begin(), events_.end() - static_cast<std::ptrdiff_t>(kMaxEventLogEntries));
+    }
+}
+
+std::vector<Event> World::eventsSince(EventCursor cursor) const
+{
+    // Sequence numbers count every event ever appended, so the oldest event
+    // still in the log has the number of all the events dropped before it.
+    const std::uint64_t oldest = eventsAppended_ - static_cast<std::uint64_t>(events_.size());
+    const std::uint64_t from = std::max(cursor, oldest);
+    std::vector<Event> recent;
+    if (from >= eventsAppended_) {
+        return recent;
+    }
+    recent.reserve(static_cast<std::size_t>(eventsAppended_ - from));
+    for (std::uint64_t sequence = from; sequence < eventsAppended_; ++sequence) {
+        recent.push_back(events_[static_cast<std::size_t>(sequence - oldest)]);
+    }
+    return recent;
 }
 
 void World::restartUniverse()
@@ -1433,7 +1461,10 @@ void World::restartUniverse()
     const double keepElapsed = elapsed_;
 
     Cycle continued = cycle_;
+    // The log carries into the new universe, and so does the count behind
+    // every EventCursor: a reader keeps its place across the big bang.
     std::vector<Event> carried = std::move(events_);
+    const std::uint64_t carriedCount = eventsAppended_;
 
     World fresh = generate(topology_, nextSeed, config_);
     fresh.tick_ = keepTick;
@@ -1441,6 +1472,7 @@ void World::restartUniverse()
     fresh.cycle_ = continued;
     fresh.cycle_.beginCycle(); // fresh universe: dust-filled opening again
     fresh.events_ = std::move(carried);
+    fresh.eventsAppended_ = carriedCount;
     *this = std::move(fresh);
 
     const WorldBounds bounds = sizing_.bounds;
