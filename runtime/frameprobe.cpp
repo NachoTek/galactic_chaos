@@ -42,6 +42,7 @@
 #include "core/world.h"
 
 #include "worldserviceclient.h"
+#include "worldservice/simhost.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -280,46 +281,14 @@ bool readFixture(const QString &path, QVariantList *objects, QString *error)
 // client receives exactly this shape from the service (see src/worldservice/
 // simhost.cpp objectToMap), so the composition renders the same dictionaries.
 // ---------------------------------------------------------------------------
-const char *renderKindName(galactic::RenderKind kind)
-{
-    switch (kind) {
-    case galactic::RenderKind::Star:
-        return "star";
-    case galactic::RenderKind::CentralMass:
-        return "central";
-    case galactic::RenderKind::Nebula:
-        return "nebula";
-    case galactic::RenderKind::SupernovaRemnant:
-        return "supernova-remnant";
-    case galactic::RenderKind::BlackHole:
-        return "blackhole";
-    }
-    return "star";
-}
-
-QVariantMap renderObjectMap(const galactic::RenderObject &object)
-{
-    QVariantMap map;
-    map.insert(QStringLiteral("id"), QString::number(object.id));
-    map.insert(QStringLiteral("kind"), QString::fromLatin1(renderKindName(object.kind)));
-    map.insert(QStringLiteral("x"), object.x);
-    map.insert(QStringLiteral("y"), object.y);
-    map.insert(QStringLiteral("radius"), object.radius);
-    map.insert(QStringLiteral("brightness"), object.brightness);
-    map.insert(QStringLiteral("r"), object.red);
-    map.insert(QStringLiteral("g"), object.green);
-    map.insert(QStringLiteral("b"), object.blue);
-    return map;
-}
-
 QVariantList frameObjects(const galactic::RenderFrame &frame)
 {
     QVariantList list;
     list.reserve(int(frame.objects.size() + frame.clouds.size()));
     for (const galactic::RenderObject &object : frame.objects)
-        list.push_back(renderObjectMap(object));
+        list.push_back(gc::objectToMap(object));
     for (const galactic::RenderObject &cloud : frame.clouds)
-        list.push_back(renderObjectMap(cloud));
+        list.push_back(gc::objectToMap(cloud));
     return list;
 }
 

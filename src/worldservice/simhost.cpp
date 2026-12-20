@@ -1,90 +1,15 @@
 #include "worldservice/simhost.h"
 
-#include "core/galaxy.h"
-
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace gc {
 
 namespace {
 
-// Same render mapping as src/core/viewmodel.cpp (kept service-side so the core
-// stays untouched and single-owner in its own ticket).
-
-ObjectState toState(const galactic::Star &star)
-{
-    ObjectState state;
-    state.id = star.id;
-    state.kind = RenderKind::Star;
-    state.x = star.position.x;
-    state.y = star.position.y;
-    state.radius = 0.4 + std::sqrt(std::max(star.mass, 0.0)) * 0.18;
-    state.brightness = std::clamp(1.0 - star.age / 1800.0, 0.15, 1.0);
-    return state;
-}
-
-ObjectState toState(const galactic::CentralMass &central)
-{
-    ObjectState state;
-    state.id = central.id;
-    state.kind = RenderKind::CentralMass;
-    state.x = central.position.x;
-    state.y = central.position.y;
-    state.radius = 1.5 + std::log10(std::max(central.mass, 1.0)) * 0.6;
-    state.brightness = 1.0;
-    return state;
-}
-
-ObjectState toState(const galactic::BlackHole &hole)
-{
-    ObjectState state;
-    state.id = hole.id;
-    state.kind = RenderKind::BlackHole;
-    state.x = hole.position.x;
-    state.y = hole.position.y;
-    state.radius = 1.8 + std::cbrt(std::max(hole.mass, 0.0)) * 1.6;
-    state.brightness = 1.0;
-    // Violet rim so a hole reads as an absence of light, not a star.
-    state.red = 0.55;
-    state.green = 0.35;
-    state.blue = 0.95;
-    return state;
-}
-
-ObjectState toState(const galactic::Nebula &nebula)
-{
-    ObjectState state;
-    state.id = nebula.id;
-    state.kind = RenderKind::Nebula;
-    state.x = nebula.position.x;
-    state.y = nebula.position.y;
-    const double fraction = nebula.brightness();
-    state.radius = nebula.radius * (0.65 + 0.35 * fraction);
-    state.brightness = std::clamp(0.08 + 0.92 * fraction, 0.0, 1.0);
-    state.red = 0.55;
-    state.green = 0.45;
-    state.blue = 0.85;
-    return state;
-}
-
-ObjectState toState(const galactic::SupernovaRemnant &remnant)
-{
-    ObjectState state;
-    state.id = remnant.id;
-    state.kind = RenderKind::SupernovaRemnant;
-    state.x = remnant.position.x;
-    state.y = remnant.position.y;
-    state.radius = remnant.radius * (1.0 + 0.6 * (remnant.age / std::max(remnant.lifetime, 1e-9)));
-    state.brightness = std::clamp(remnant.brightness(), 0.0, 1.0);
-    state.red = 1.0;
-    state.green = 0.55;
-    state.blue = 0.4;
-    return state;
-}
-
-bool sameState(const ObjectState &a, const ObjectState &b)
+bool sameState(const galactic::RenderObject &a, const galactic::RenderObject &b)
 {
     return a.kind == b.kind && a.x == b.x && a.y == b.y && a.radius == b.radius
         && a.brightness == b.brightness && a.red == b.red && a.green == b.green
@@ -93,24 +18,24 @@ bool sameState(const ObjectState &a, const ObjectState &b)
 
 } // namespace
 
-const char *kindName(RenderKind kind)
+const char *kindName(galactic::RenderKind kind)
 {
     switch (kind) {
-    case RenderKind::Star:
+    case galactic::RenderKind::Star:
         return "star";
-    case RenderKind::CentralMass:
+    case galactic::RenderKind::CentralMass:
         return "central";
-    case RenderKind::Nebula:
+    case galactic::RenderKind::Nebula:
         return "nebula";
-    case RenderKind::SupernovaRemnant:
+    case galactic::RenderKind::SupernovaRemnant:
         return "supernova-remnant";
-    case RenderKind::BlackHole:
+    case galactic::RenderKind::BlackHole:
         return "blackhole";
     }
     return "star";
 }
 
-QVariantMap objectToMap(const ObjectState &object)
+QVariantMap objectToMap(const galactic::RenderObject &object)
 {
     QVariantMap map;
     map.insert(QStringLiteral("id"), QString::number(object.id));
@@ -125,7 +50,7 @@ QVariantMap objectToMap(const ObjectState &object)
     return map;
 }
 
-QVariantMap tombstonesToMap(std::uint64_t id, RenderKind kind)
+QVariantMap tombstonesToMap(std::uint64_t id, galactic::RenderKind kind)
 {
     QVariantMap map;
     map.insert(QStringLiteral("id"), QString::number(id));
@@ -177,38 +102,61 @@ bool SimulationHost::publishDue(double nowSeconds, double intervalSeconds) const
     return (nowSeconds - lastPublishSeconds_) >= intervalSeconds;
 }
 
-void SimulationHost::collect(std::vector<ObjectState> &out) const
+void SimulationHost::collect(std::vector<galactic::RenderObject> &out) const
 {
     out.clear();
-    std::uint64_t count = world_.blackHoles().size() + world_.nebulae().size();
-    for (const galactic::Galaxy &galaxy : world_.galaxies()) {
-        count += galaxy.stars.size() + 1 + galaxy.remnants.size();
+    const galactic::RenderFrame frame = galactic::buildViewModel(world_);
+
+    // Index the rendered objects by id so the published order matches the
+    // documented seam order: each galaxy's central mass, stars and alive
+    // supernova remnants, then World-level black holes, then nebulae.
+    std::unordered_map<std::uint64_t, galactic::RenderObject> byId;
+    byId.reserve(frame.objects.size() + frame.clouds.size());
+    for (const galactic::RenderObject &object : frame.objects) {
+        byId[object.id] = object;
     }
-    out.reserve(static_cast<std::size_t>(count));
-    // Deterministic order: galaxies (central, stars, remnants), then black
-    // holes, then nebulae. The change log and tombstones inherit this order.
+    for (const galactic::RenderObject &cloud : frame.clouds) {
+        byId[cloud.id] = cloud;
+    }
+
     for (const galactic::Galaxy &galaxy : world_.galaxies()) {
-        out.push_back(toState(galaxy.central));
+        const auto central = byId.find(galaxy.central.id);
+        if (central != byId.end()) {
+            out.push_back(central->second);
+        }
         for (const galactic::Star &star : galaxy.stars) {
-            out.push_back(toState(star));
+            const auto it = byId.find(star.id);
+            if (it != byId.end()) {
+                out.push_back(it->second);
+            }
         }
         for (const galactic::SupernovaRemnant &remnant : galaxy.remnants) {
-            if (remnant.alive()) {
-                out.push_back(toState(remnant));
+            if (!remnant.alive()) {
+                continue;
+            }
+            const auto it = byId.find(remnant.id);
+            if (it != byId.end()) {
+                out.push_back(it->second);
             }
         }
     }
     for (const galactic::BlackHole &hole : world_.blackHoles()) {
-        out.push_back(toState(hole));
+        const auto it = byId.find(hole.id);
+        if (it != byId.end()) {
+            out.push_back(it->second);
+        }
     }
     for (const galactic::Nebula &nebula : world_.nebulae()) {
-        out.push_back(toState(nebula));
+        const auto it = byId.find(nebula.id);
+        if (it != byId.end()) {
+            out.push_back(it->second);
+        }
     }
 }
 
 PublishFrame SimulationHost::publish(double nowSeconds)
 {
-    std::vector<ObjectState> current;
+    std::vector<galactic::RenderObject> current;
     collect(current);
 
     PublishFrame frame;
@@ -222,7 +170,7 @@ PublishFrame SimulationHost::publish(double nowSeconds)
     // rest of the same frame.
     std::unordered_set<std::uint64_t> currentIds;
     currentIds.reserve(current.size());
-    for (const ObjectState &object : current) {
+    for (const galactic::RenderObject &object : current) {
         currentIds.insert(object.id);
     }
     std::vector<std::uint64_t> removed;
@@ -239,7 +187,7 @@ PublishFrame SimulationHost::publish(double nowSeconds)
         lastPublished_.erase(it);
     }
 
-    for (const ObjectState &object : current) {
+    for (const galactic::RenderObject &object : current) {
         const auto it = lastPublished_.find(object.id);
         if (it == lastPublished_.end() || !sameState(it->second, object)) {
             frame.changed.push_back(objectToMap(object));

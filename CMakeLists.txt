@@ -68,7 +68,7 @@ add_test(NAME render-viewerload
 # ctest (it needs a display and a fixture; see runtime/measure-paced-frames.sh).
 add_executable(galactic-chaos-frame-probe runtime/frameprobe.cpp)
 target_link_libraries(galactic-chaos-frame-probe PRIVATE
-    galacticchaos-qmlbridge galactic-core Qt6::Core Qt6::DBus Qt6::Gui Qt6::Qml Qt6::Quick)
+    galacticchaos-qmlbridge galacticchaos-simhost Qt6::Core Qt6::DBus Qt6::Gui Qt6::Qml Qt6::Quick)
 # Virtual-desktop viewer (dev tool, not installed, not a ctest): one normal
 # window hosting the SHIPPED composition per Virtual output of a user-arranged
 # topology, against an in-process World on the shipped ~30 Hz publish cadence.
@@ -78,7 +78,7 @@ add_executable(galactic-chaos-viewer
     runtime/viewer/viewerworld.cpp
     runtime/viewer/viewerworld.h)
 target_link_libraries(galactic-chaos-viewer PRIVATE
-    galactic-core Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick)
+    galacticchaos-simhost Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick)
 # Default viewer QML location, resolved at build time so the binary runs from
 # any working directory (--qml overrides).
 target_compile_definitions(galactic-chaos-viewer PRIVATE
@@ -114,7 +114,8 @@ install(DIRECTORY package/ DESTINATION ${KDE_INSTALL_DATADIR}/plasma/wallpapers/
 # --- Headless simulation core (tickets #2-#4) ------------------------------
 # 'galactic-core' deliberately links only the C++ standard library: no Qt, no
 # Plasma. The Qt adapter consumes its plain view model through the seam in
-# src/core/viewmodel.h.
+# src/core/viewmodel.h. The service-side adapter (src/worldservice/simhost.cpp)
+# is packaged separately as 'galacticchaos-simhost' below, since it links Qt.
 add_library(galactic-core STATIC
     src/core/topology.cpp
     src/core/world_sizing.cpp
@@ -127,10 +128,17 @@ add_library(galactic-core STATIC
 target_include_directories(galactic-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_features(galactic-core PUBLIC cxx_std_17)
 
-# Ticket #20: the WorldService hosts the real core simulation. Attach the
-# service-side adapter and link the core after it exists.
-target_sources(galactic-chaos-worldservice PRIVATE src/worldservice/simhost.cpp)
-target_link_libraries(galactic-chaos-worldservice PRIVATE galactic-core)
+# Service-side adapter as a static library: links the Qt-free core and Qt6::Core.
+# Consumed by the WorldService executable, its tests, the frame probe and the
+# viewer, so the render mapping lives in exactly one place.
+add_library(galacticchaos-simhost STATIC src/worldservice/simhost.cpp)
+target_link_libraries(galacticchaos-simhost PUBLIC galactic-core Qt6::Core)
+target_include_directories(galacticchaos-simhost PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_features(galacticchaos-simhost PUBLIC cxx_std_17)
+
+# Ticket #20: the WorldService hosts the real core simulation. The
+# service-side adapter comes from the galacticchaos-simhost static library.
+target_link_libraries(galactic-chaos-worldservice PRIVATE galacticchaos-simhost)
 
 # Performance / payload sanity: step 1200 fixed ticks (10 simulated seconds),
 # publish at ~30 Hz and print objects, ticks/s, CPU time and payload estimate.
@@ -226,17 +234,17 @@ target_compile_features(core-speed-control PRIVATE cxx_std_17)
 add_test(NAME core-speed-control COMMAND core-speed-control)
 
 # Ticket #11: the service adapter honours the same invariant (Qt Core only).
-add_executable(worldservice-speed tests/test_simhost_speed.cpp src/worldservice/simhost.cpp)
+add_executable(worldservice-speed tests/test_simhost_speed.cpp)
 target_include_directories(worldservice-speed PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/core)
-target_link_libraries(worldservice-speed PRIVATE galactic-core Qt6::Core)
+target_link_libraries(worldservice-speed PRIVATE galacticchaos-simhost)
 target_compile_features(worldservice-speed PRIVATE cxx_std_17)
 add_test(NAME worldservice-speed COMMAND worldservice-speed)
 
 # Ticket #22: a system suspend/resume clock gap must not flood the World with
 # catch-up ticks or leap the one-hour cycle; the backlog clamp bounds it.
-add_executable(worldservice-resume tests/simhost_resume.cpp src/worldservice/simhost.cpp)
+add_executable(worldservice-resume tests/simhost_resume.cpp)
 target_include_directories(worldservice-resume PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/core)
-target_link_libraries(worldservice-resume PRIVATE galactic-core Qt6::Core)
+target_link_libraries(worldservice-resume PRIVATE galacticchaos-simhost)
 target_compile_features(worldservice-resume PRIVATE cxx_std_17)
 add_test(NAME worldservice-resume COMMAND worldservice-resume)
 
@@ -255,21 +263,28 @@ add_test(NAME core-cycle-restart COMMAND core-cycle-restart)
 # --- Ticket #24: object lifecycle over the publish seam ---------------------
 # Deterministic adapter-level proof: supernova/black-hole tombstones, clouds
 # published with kind/rgb, and change-log replay equal to a fresh snapshot.
-add_executable(worldservice-lifecycle tests/test_lifecycle.cpp src/worldservice/simhost.cpp)
+add_executable(worldservice-lifecycle tests/test_lifecycle.cpp)
 target_include_directories(worldservice-lifecycle PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/core)
-target_link_libraries(worldservice-lifecycle PRIVATE galactic-core Qt6::Core)
+target_link_libraries(worldservice-lifecycle PRIVATE galacticchaos-simhost)
 target_compile_features(worldservice-lifecycle PRIVATE cxx_std_17)
 add_test(NAME worldservice-lifecycle COMMAND worldservice-lifecycle)
+
+# One mapping from the World to what is drawn: for one World and tick, the
+# object list the Viewer builds equals the publisher's.
+add_executable(worldservice-viewer-parity tests/test_viewer_publisher_parity.cpp)
+target_include_directories(worldservice-viewer-parity PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/core)
+target_link_libraries(worldservice-viewer-parity PRIVATE galacticchaos-simhost)
+target_compile_features(worldservice-viewer-parity PRIVATE cxx_std_17)
+add_test(NAME worldservice-viewer-parity COMMAND worldservice-viewer-parity)
 
 # --- v1.1 topology activation ------------------------------------------------
 # Adapter level: a service with no configured topology defers and then generates
 # exactly from the first client's SetTopology() union (no session bus needed).
 add_executable(worldservice-topology-defer
     tests/worldservice_topology_defer.cpp
-    src/worldservice/service.cpp
-    src/worldservice/simhost.cpp)
+    src/worldservice/service.cpp)
 target_include_directories(worldservice-topology-defer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/core)
-target_link_libraries(worldservice-topology-defer PRIVATE galactic-core Qt6::Core Qt6::DBus)
+target_link_libraries(worldservice-topology-defer PRIVATE galacticchaos-simhost Qt6::DBus)
 target_compile_features(worldservice-topology-defer PRIVATE cxx_std_17)
 add_test(NAME worldservice-topology-defer COMMAND worldservice-topology-defer)
 

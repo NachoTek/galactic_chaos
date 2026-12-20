@@ -13,6 +13,7 @@
 #include "core/topology.h"
 #include "core/speed.h"
 #include "core/world.h"
+#include "core/viewmodel.h"
 
 #include <QVariantList>
 #include <QVariantMap>
@@ -22,32 +23,6 @@
 #include <vector>
 
 namespace gc {
-
-// Render kinds published on the wire. The numeric values match the core's
-// galactic::RenderKind (src/core/viewmodel.h) so the mapping stays obvious.
-enum class RenderKind : int {
-    Star = 0,
-    CentralMass = 1,
-    Nebula = 2,
-    SupernovaRemnant = 3,
-    BlackHole = 4,
-};
-
-// A rendered body in signed logical World coordinates, matching the core's
-// RenderObject semantics (see src/core/viewmodel.h) so the service publishes
-// exactly what the render seam would produce.
-struct ObjectState {
-    std::uint64_t id = 0;
-    RenderKind kind = RenderKind::Star;
-    double x = 0.0;
-    double y = 0.0;
-    double radius = 0.0;
-    double brightness = 0.0;
-    // Colour character, linear-ish 0..1 (clouds and galaxy-tinted stars).
-    double red = 1.0;
-    double green = 1.0;
-    double blue = 1.0;
-};
 
 // One published tick: the object states that changed since the previous
 // publish, any removal tombstones, and the full current object set (for
@@ -61,15 +36,15 @@ struct PublishFrame {
 
 // Wire name of a render kind: "star", "central", "nebula",
 // "supernova-remnant", "blackhole".
-const char *kindName(RenderKind kind);
+const char *kindName(galactic::RenderKind kind);
 
-// Renders an object to the v1 object dict: id + x + y (required) plus
+// Renders a RenderObject to the v1 object dict: id + x + y (required) plus
 // kind/radius/brightness/r/g/b extras the client may carry.
-QVariantMap objectToMap(const ObjectState &object);
+QVariantMap objectToMap(const galactic::RenderObject &object);
 
 // A tombstone for an object that no longer exists. `kind` is the kind string
 // it had, so a client can report what it dropped.
-QVariantMap tombstonesToMap(std::uint64_t id, RenderKind kind);
+QVariantMap tombstonesToMap(std::uint64_t id, galactic::RenderKind kind);
 
 class SimulationHost {
 public:
@@ -111,10 +86,10 @@ public:
     const QVariantList &publishedObjects() const { return publishedObjects_; }
 
 private:
-    void collect(std::vector<ObjectState> &out) const;
+    void collect(std::vector<galactic::RenderObject> &out) const;
 
     galactic::World world_;
-    std::unordered_map<std::uint64_t, ObjectState> lastPublished_;
+    std::unordered_map<std::uint64_t, galactic::RenderObject> lastPublished_;
     QVariantList publishedObjects_;
     std::uint64_t publishedTick_ = 0;
     qulonglong publishedElapsedUsec_ = 0;
