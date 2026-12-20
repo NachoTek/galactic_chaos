@@ -113,7 +113,9 @@ int main()
     World other = World::generate(topology, 9999, config);
     CHECK(other.stateDigest() != a.stateDigest() || other.stateDigest() != b.stateDigest());
 
-    // The adapter maps core state to a render-ready view model.
+    // The adapter maps core state to a render-ready view model. It is
+    // unclipped: one frame holds every star and central mass of the World,
+    // and what a view draws is the renderer's clip rule (`worldservice-seam`).
     const RenderFrame whole = buildViewModel(world);
     CHECK(whole.tick == world.tick());
     CHECK_NEAR(whole.elapsedSeconds, world.elapsedSeconds(), 1e-12);
@@ -138,14 +140,6 @@ int main()
     renderer.submit(buildViewModel(world));
     CHECK(renderer.frameCount() == 2);
     CHECK(renderer.frames()[1].tick == renderer.frames()[0].tick + 1);
-
-    // Per-display clipping: every object in the frame lies inside the view.
-    const RenderFrame view = buildViewModel(world, 0);
-    CHECK(view.devicePixelRatio == 1.0);
-    for (const RenderObject &o : view.objects) {
-        CHECK(o.x >= view.viewX && o.x < view.viewX + view.viewWidth);
-        CHECK(o.y >= view.viewY && o.y < view.viewY + view.viewHeight);
-    }
 
     return gctest::report("core-walking-skeleton");
 }

@@ -4,7 +4,8 @@ Self-contained, main.qml-independent QML layer components. Each takes a
 `RenderObject`-shaped object list (`{id, kind, x, y, radius, brightness, r, g,
 b}` — the dictionaries `WorldServiceClient.objects` publishes) and draws one
 kind family. Compose them in this order (or use `ComposedRenderer.qml`, which does exactly
-this and is what `main.qml` instantiates):
+this and is what `WorldView.qml` instantiates for its hosts, `main.qml` and the
+Viewer's `VirtualOutput.qml`):
 
 ```qml
 BackgroundLayer { anchors.fill: parent }
@@ -18,18 +19,33 @@ FrameMeter      { id: meter; running: true }
 ```qml
 ComposedRenderer {
     anchors.fill: parent
-    objects: world.objects          // live WorldServiceClient list
+    objects: client.objects         // the published object list
     viewX: view.x; viewY: view.y    // World -> local from TopologyModel
     qualityPin: -1                  // -1 = FrameMeter automatic; 0..2 = pinned
     autoQuality: true
 }
 ```
 
-Call `refresh()` on each layer when a new frame arrives (or bind a tick
-counter); layers do not animate themselves. `viewX` / `viewY` are subtracted
-from object coordinates (World → view) with the same half-open clip `main.qml`
-used. `StarLayer` accepts `paintEnabled: false` so the integration test can
-assert counts without rendering.
+## The view module
+
+`WorldView.qml` is what one display shows of the World, written once for both
+hosts: the wallpaper root (`package/contents/ui/main.qml`) and the Viewer's
+Virtual output (`runtime/viewer/VirtualOutput.qml`). It owns the placeholder
+painter, the projection, the clip and the repaint discipline, and it
+instantiates `ComposedRenderer`. A host supplies the frame source
+(`frameSource`), says when the scene is `ready`, that the view `hasView` a
+rectangle in the World and where it sits (`viewX` / `viewY`), and may
+`deferRepaint`. Nothing is drawn before the scene is ready or without a view.
+
+## Layers
+
+Call `refresh()` on each layer when a new frame arrives; layers do not animate
+themselves. `WorldView` does this once per published frame. `viewX` / `viewY`
+are subtracted from object coordinates (World → view). Whether a body is drawn
+is decided by one rule, `ViewClip.js`: its drawn extent must intersect the
+view, so a body straddling the seam between two views is drawn on both. Every
+layer counts and paints by it. `StarLayer` accepts `paintEnabled: false` so the
+integration test can assert counts without rendering.
 
 `ComposedRenderer` adds: `activeQuality` (pinned level, else
 `FrameMeter.qualityLevel`), `starCount`, `cloudCount`, `massCount`,
@@ -44,7 +60,7 @@ assert counts without rendering.
 | `objects` | var | RenderObject dictionaries; unknown/revoked kinds are ignored |
 | `qualityLevel` | int | 0 full, 1 balanced, 2 reduced |
 | `viewX`, `viewY` | real | World → view offset |
-| `drawnCount` | int (ro) | objects that survive the clip (per layer family) |
+| `drawnCount` | int (ro) | objects the clip rule draws (per layer family) |
 
 ## Per-layer extras
 

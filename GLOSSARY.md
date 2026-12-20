@@ -42,12 +42,24 @@ _Avoid_: Desktop, wallpaper canvas
 
 ### Viewing
 
+**View**:
+What one display shows of the **World**: the rectangle of the **World** that the display covers, and every body whose drawn extent intersects that rectangle, so a body straddling the seam between two Views belongs to both.
+_Avoid_: Viewport, slice, region, screen
+
+**Frame**:
+The **World** as it stands at one moment of the simulation, whole: every **Star**, **Central mass**, **Black hole** and **Nebula** with its position, size and colour.
+_Avoid_: Snapshot, tick, update
+
+**Frame source**:
+The publisher of **Frames**: what a **View** takes its **Frames** from.
+_Avoid_: Feed, provider, stream
+
 **Viewer**:
 The development tool that shows the **World** exactly as the wallpaper would render it, in a standard window without a Plasma session.
 _Avoid_: Preview, probe, harness
 
 **Virtual output**:
-A simulated monitor inside the **Viewer** that hosts exactly one view onto the **World**.
+A simulated monitor inside the **Viewer** that hosts exactly one **View** of the **World**.
 _Avoid_: Fake screen, mock display, dummy monitor
 
 **Arrangement**:

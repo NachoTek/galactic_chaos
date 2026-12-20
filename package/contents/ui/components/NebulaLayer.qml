@@ -1,4 +1,5 @@
 import QtQuick
+import "ViewClip.js" as ViewClip
 
 // NebulaLayer — soft radial glow for faint matter drawn behind the stars.
 //
@@ -55,10 +56,17 @@ Item {
     }
 
     function clipExtent(o) {
-        // Bounds overlap, not centre-in-view: a cloud straddling the seam of
-        // two half-open views must draw on both sides, each Canvas clipping.
+        // This layer's drawn extent for the clip rule: the half-width of the
+        // square around a nebula's centre that must intersect the view.
         var r = (o.radius !== undefined ? o.radius : 20) * spread
         return r < 4 ? 4 : r
+    }
+
+    // The clip rule (ViewClip.js), with this layer's drawn extent. Counting
+    // and painting both go through here, so they can never disagree: a nebula
+    // straddling the seam of two views is counted and drawn on both sides.
+    function drawsIn(o, lx, ly, w, h) {
+        return ViewClip.draws(lx, ly, clipExtent(o), w, h)
     }
 
     function recompute() {
@@ -68,8 +76,7 @@ Item {
             if (!isCloud(o.kind))
                 continue
             var lx = o.x - viewX, ly = o.y - viewY
-            var m = clipExtent(o)
-            if (lx + m <= 0 || ly + m <= 0 || lx - m >= w || ly - m >= h)
+            if (!drawsIn(o, lx, ly, w, h))
                 continue
             ++n
         }
@@ -104,8 +111,7 @@ Item {
             if (!layer.isCloud(o.kind))
                 continue
             var lx = o.x - layer.viewX, ly = o.y - layer.viewY
-            var m = layer.clipExtent(o)
-            if (lx + m <= 0 || ly + m <= 0 || lx - m >= w || ly - m >= h)
+            if (!layer.drawsIn(o, lx, ly, w, h))
                 continue
 
             var radius = (o.radius !== undefined ? o.radius : 20) * layer.spread

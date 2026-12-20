@@ -18,10 +18,11 @@ the desktop wallpaper is never touched.
 
 ## What it is
 
-- **One window, one virtual desktop.** Each Virtual output hosts the same
-  `ComposedRenderer` component tree the wallpaper containment loads
+- **One window, one virtual desktop.** Each Virtual output hosts the shipped
+  view module (`WorldView.qml`, which owns the `ComposedRenderer` component
+  tree) that the wallpaper containment loads
   (`package/contents/ui/components/`), via a relative directory import from
-  the source package — the measured renderer is the shipped renderer, not a
+  the source package — the renderer shown is the shipped renderer, not a
   copy.
 - **An in-process engine.** `ViewerWorld` (`viewerworld.h/.cpp`) owns the
   Arrangement, generates `galactic::World` from its display-rect union, and
@@ -33,16 +34,19 @@ the desktop wallpaper is never touched.
   topology". The running service's first-writer-wins hotplug quirk is
   deliberately NOT modelled; that is the nested-Plasma harness's job.
 
-## Wallpaper parity (deliberate, visible)
+## Wallpaper parity (by sharing the view module)
 
-Per virtual output, exactly as `package/contents/ui/main.qml`:
+Each Virtual output hosts `package/contents/ui/components/WorldView.qml`, the
+same view module the wallpaper root (`package/contents/ui/main.qml`) hosts.
+The placeholder painter, the projection, the clip rule (a body straddling a
+seam is drawn on both outputs) and the repaint discipline (one repaint per
+published frame, never self-animated) live there once, so the viewer shows
+the wallpaper's behaviour by construction rather than by mirroring it
+(ADR-0005, `docs/adr/`). Per-view `FrameMeter` quality adaptation is surfaced
+in the output badge. Without a World the placeholder shows — never the origin.
 
-- the breathing-ring placeholder until the World is ready (same painter);
-- per-view half-open clipping, including the seam-straddling glow extension
-  in `StarLayer` — adjacent outputs really share a seam;
-- `refresh()` per published frame, never self-animated (`driveFrames: false`);
-- per-view `FrameMeter` quality adaptation, surfaced in the output badge;
-- no fallback: without a World, the placeholder shows — never the origin.
+`VirtualOutput.qml` adds only what an output knows beyond the view: where its
+rectangle sits in the World, and that a drag defers repaints.
 
 ## Build & run
 
@@ -129,7 +133,7 @@ and overlaps are resolved on load, so no hand-edited file can wedge the UI.
 | `main.cpp` | QGuiApplication + engine, `--layout/--seed/--qml`, context property wiring |
 | `viewerworld.h/.cpp` | The engine: Arrangement rules (snap/slide), World regeneration, 30 Hz publishes, layout persistence |
 | `viewer.qml` | Window root: tool panel, arrangement canvas, pan/zoom/fit |
-| `VirtualOutput.qml` | One virtual output: shipped `ComposedRenderer`, placeholder, badge, gestures |
+| `VirtualOutput.qml` | One virtual output: hosts the shipped `WorldView` (see `package/contents/ui/components/`); badge, selection frame, gestures |
 | `PanelButton.qml` | Flat tool button (plain QtQuick — no Controls dependency) |
 | `layouts/*.json` | Committed example arrangements |
 

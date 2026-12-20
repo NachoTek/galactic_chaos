@@ -11,6 +11,14 @@ import "components"
 // projected from World space through the topology model. Otherwise the
 // original static placeholder is drawn unchanged.
 //
+// This root is a host only. What one display shows of the World — the
+// placeholder painter, the projection, the clip and the repaint discipline
+// (one repaint per published frame) — is the shipped view module
+// (components/WorldView.qml), which the Viewer's Virtual output hosts too:
+// parity comes from sharing it (ADR-0005). The root supplies what only it
+// knows: the frame source, whether the scene is ready, and this
+// containment's view of the authoritative topology.
+//
 // Composition (#15): the layers are stacked, bottom to top, exactly as
 // ComposedRenderer declares them:
 //   BackgroundLayer -> NebulaLayer -> CentralMassLayer -> StarLayer
@@ -44,7 +52,6 @@ import "components"
 WallpaperItem {
     id: root
 
-    property real elapsed: 0
     property bool startupSpeedApplied: false
     property bool missingViewLogged: false
 
@@ -55,11 +62,11 @@ WallpaperItem {
     // This containment's half-open view (World rect + DPR) or an empty map.
     property var viewRect: ({})
     readonly property bool hasView: viewRect && viewRect.w > 0 && viewRect.h > 0
-    readonly property bool sceneReady: world.status === WorldServiceClient.Ready
-    readonly property int qualityLevel: scene.activeQuality
+    readonly property bool sceneReady: client.status === WorldServiceClient.Ready
+    readonly property int qualityLevel: worldView.activeQuality
 
     WorldServiceClient {
-        id: world
+        id: client
         Component.onCompleted: start()
     }
 
@@ -82,28 +89,6 @@ WallpaperItem {
         if (!Screen.name)
             return ({})
         return topology.viewForScreen(Screen.name)
-    }
-
-    // Refresh the object layers after a published frame. The background is
-    // static per size/quality and is only repainted when the view/size changes.
-    function refreshScene() {
-        if (!sceneReady || !hasView)
-            return
-        scene.refresh()
-    }
-
-    onViewRectChanged: {
-        if (!scene || !hasView)
-            return
-        scene.repaintBackground()
-        scene.refresh()
-    }
-
-    onSceneReadyChanged: {
-        if (scene && sceneReady) {
-            scene.repaintBackground()
-            refreshScene()
-        }
     }
 
     // Cross-check this root's own Screen.* values against the matching output
@@ -159,81 +144,38 @@ WallpaperItem {
             persisted = Number(root.configuration.Speed)
         if (!isFinite(persisted) || persisted <= 0)
             persisted = 1
-        world.setSpeed(persisted)
+        client.setSpeed(persisted)
         console.log("TOPOLOGY startup speed=" + persisted + " applied by screen='"
                     + Screen.name + "'")
     }
 
     Component.onCompleted: checkView()
 
-    Timer {
-        interval: 33
-        running: !root.sceneReady
-        repeat: true
-        onTriggered: {
-            root.elapsed += 0.033
-            placeholder.requestPaint()
-        }
-    }
-
     Connections {
-        target: world
+        target: client
         function onStatusChanged() {
-            if (world.status === WorldServiceClient.Ready) {
+            if (client.status === WorldServiceClient.Ready) {
                 root.checkView()
                 root.applyStartupSpeed()
             }
-            if (!root.sceneReady)
-                placeholder.requestPaint()
-        }
-        function onObjectsChanged() { root.refreshScene() }
-        function onTickChanged() { root.refreshScene() }
-    }
-
-    // Placeholder while the service is not Ready. Unchanged from the original
-    // wallpaper: a slow breathing ring with a central glow.
-    Canvas {
-        id: placeholder
-        anchors.fill: parent
-        visible: !root.sceneReady
-
-        function paintPlaceholder(c, w, h, t) {
-            var cx = w * .5, cy = h * .51
-            c.reset(); c.fillStyle = "#07111f"; c.fillRect(0, 0, w, h)
-            for (var i = 0; i < 72; i++) {
-                var f = i / 72, a = f * 19.5 + t * (.25 + f * .4), r = 10 + f * Math.min(w, h) * .39
-                c.beginPath(); c.fillStyle = i % 9 === 0 ? "#fff0b0" : "#83d9ff"
-                c.globalAlpha = .5 + .5 * Math.sin(t * 3 + i)
-                c.arc(cx + Math.cos(a) * r, cy + Math.sin(a) * r * .57, i % 9 === 0 ? 2 : 1.25, 0, Math.PI * 2)
-                c.fill()
-            }
-            c.globalAlpha = 1; c.beginPath(); c.fillStyle = "#ffd66b"
-            c.shadowColor = "#ffb43b"; c.shadowBlur = 24
-            c.arc(cx, cy, 8, 0, Math.PI * 2); c.fill(); c.shadowBlur = 0
-        }
-
-        onPaint: {
-            var c = getContext("2d"), w = width, h = height
-            paintPlaceholder(c, w, h, root.elapsed)
         }
     }
 
-    // The shipped composition (#15). One instance per containment; the object
-    // list and the World->local offset are bound from the live client and the
-    // authoritative topology. Visibility enforces the two rendering rules:
-    // placeholder until Ready, and nothing at all without a matching view
-    // (never the World origin).
-    ComposedRenderer {
-        id: scene
-        objectName: "composedRenderer"
+    // One View onto the World (components/WorldView.qml): the placeholder
+    // until the scene is Ready, then the shipped composition, repainted once
+    // per published frame. The module itself renders nothing without a view,
+    // so there is never a fallback to the World origin.
+    WorldView {
+        id: worldView
+        objectName: "worldView"
         anchors.fill: parent
-        visible: root.sceneReady && root.hasView
-        objects: world.objects
+        // This root's frame source: the WorldServiceClient.
+        frameSource: client
+        ready: root.sceneReady
+        hasView: root.hasView
         viewX: root.hasView ? root.viewRect.x : 0
         viewY: root.hasView ? root.viewRect.y : 0
         autoQuality: root.autoQuality
         qualityPin: root.qualityPin
-        meterRunning: root.autoQuality
-        driveFrames: false
     }
 }

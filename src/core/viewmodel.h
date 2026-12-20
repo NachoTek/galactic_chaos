@@ -33,17 +33,13 @@ struct RenderObject {
     double blue = 1.0;
 };
 
-// A complete frame for one view of the World.
+// A complete frame of the World, unclipped. One frame serves every view:
+// every body is reported in World coordinates, and each view decides for
+// itself what it draws, so a body at a shared seam is drawn on both sides.
 struct RenderFrame {
     std::uint64_t tick = 0;
     double elapsedSeconds = 0.0;
     WorldBounds worldBounds;
-    // The view rectangle in World coordinates that this frame is clipped to.
-    double viewX = 0.0;
-    double viewY = 0.0;
-    double viewWidth = 0.0;
-    double viewHeight = 0.0;
-    double devicePixelRatio = 1.0;
     // Stars and central masses (the original object stream).
     std::vector<RenderObject> objects;
     // Faint visual matter drawn separately: nebulae and supernova dust clouds.
@@ -54,12 +50,9 @@ struct RenderFrame {
     double dustFraction = 0.0; // remaining / initial, 0 when there was no dust
 };
 
-// Build a render frame for a whole-World view (no clipping).
+// Build a render frame for the whole World. Nothing is clipped here: the
+// core has no notion of a view's drawn extent, so clipping is the
+// renderer's (package/contents/ui/components/ViewClip.js).
 RenderFrame buildViewModel(const World &world);
-
-// Build a render frame clipped to one display. Objects outside the display are
-// omitted, but the same World coordinates drive every view, so objects at a
-// shared seam appear consistently on both sides.
-RenderFrame buildViewModel(const World &world, std::size_t displayIndex);
 
 } // namespace galactic

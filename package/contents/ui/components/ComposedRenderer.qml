@@ -4,10 +4,10 @@ import QtQuick
 //
 //   BackgroundLayer -> NebulaLayer -> CentralMassLayer -> StarLayer
 //
-// main.qml feeds it the live WorldService object list and the per-view
-// World->local offset from TopologyModel. It is also the exact composition the
-// #16 frame-pacing probe measures (runtime/measure-paced-frames.sh), so the
-// measured code is the shipped code, not a copy.
+// WorldView.qml feeds it the published World object list and the per-view
+// World->local offset. It is also the exact composition the #16 frame-pacing
+// probe measures (runtime/measure-paced-frames.sh), so the measured code is
+// the shipped code, not a copy.
 //
 // Quality (#16): FrameMeter owns the quality level and applies its p95
 // hysteresis. `qualityPin >= 0` pins a level for measurement and disables the

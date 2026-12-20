@@ -5,17 +5,18 @@ import "../../package/contents/ui/components"
 // runtime/viewer/README.md). The item is sized in logical output pixels (its
 // resolution); the arrangement canvas scales the whole desktop to fit.
 //
-// Wallpaper parity with package/contents/ui/main.qml is deliberate and
-// visible, because those behaviors are where wallpaper-only bugs live:
-//   - the same breathing-ring placeholder until the World is ready,
-//   - the SHIPPED ComposedRenderer, refreshed per published frame and never
-//     self-animated (driveFrames stays off, like the wallpaper),
-//   - repaintBackground()+refresh() when the view's size changes; plain
-//     refresh() when only the World->local offset changes (viewX/viewY —
-//     this is what dragging an output does between publishes),
-//   - per-view FrameMeter quality adaptation, surfaced in the badge.
+// What this output shows of the World is the shipped view module,
+// package/contents/ui/components/WorldView.qml — the same module the
+// wallpaper root (package/contents/ui/main.qml) hosts. Parity with the
+// wallpaper comes from sharing it, not from mirroring it: the placeholder
+// painter, the projection, the clip and the repaint discipline all live
+// there once (ADR-0005).
 //
-// With world:null (offscreen smoke test) everything stays on the placeholder
+// This file is the output's chrome — the badge, the selection frame and the
+// gestures — plus the inputs only an output knows: where its view sits in
+// the World, and that a drag defers repaints.
+//
+// With world:null (offscreen smoke test) the view stays on its placeholder
 // path and the renderer stays invisible — there is deliberately NO fallback
 // to the World origin, matching the wallpaper root's no-fallback rule.
 Item {
@@ -52,101 +53,27 @@ Item {
 
     readonly property bool ready: world !== null && world.ready === true
 
-    function refreshView() {
-        if (!ready)
-            return
-        scene.repaintBackground()
-        scene.refresh()
-    }
-
-    // Size changes alter the background (static per size/quality); offset
-    // changes only shift the projection of the same World.
-    onWidthChanged: refreshView()
-    onHeightChanged: refreshView()
-    onReadyChanged: {
-        if (ready) {
-            refreshView()
-        } else {
-            placeholder.requestPaint()
-        }
-    }
-    Component.onCompleted: refreshView()
-
     Rectangle {
         anchors.fill: parent
         color: "#04070d"
     }
 
-    // The shipped composition — the exact component tree the wallpaper loads.
-    ComposedRenderer {
-        id: scene
-        objectName: "composedRenderer"
+    // The shipped view: the placeholder until the World is ready, then the
+    // shipped ComposedRenderer, repainted once per published frame and never
+    // self-animated, with per-view FrameMeter quality adaptation.
+    WorldView {
+        id: view
+        objectName: "worldView"
         anchors.fill: parent
-        visible: out.ready
-        objects: out.world ? out.world.objects : []
+        frameSource: out.world
+        ready: out.ready
+        // An output is a View: it always has a rectangle in the World.
+        hasView: true
         viewX: out.viewX
         viewY: out.viewY
-        autoQuality: true
-        meterRunning: true
-        driveFrames: false
-    }
-
-    Connections {
-        target: out.world
-        function onObjectsChanged() {
-            // Publishes refresh the layers — except mid-drag, where every
-            // 4K repaint is pure judder; the release catch-up above and the
-            // post-drag regeneration repaint the final state anyway.
-            if (out.ready && !out.dragging)
-                scene.refresh()
-        }
-    }
-
-    onViewXChanged: if (ready && !dragging) scene.refresh()
-    onViewYChanged: if (ready && !dragging) scene.refresh()
-    onDraggingChanged: {
-        // During a drag the item translates without repainting (cheap,
-        // smooth); on release, catch the content up to the final offset.
-        if (!dragging && ready)
-            refreshView()
-    }
-    // Placeholder while the in-process World is being (re)generated.
-    // Unchanged from the wallpaper: a slow breathing ring with a central glow.
-    Timer {
-        interval: 33
-        running: out.visible && !out.ready
-        repeat: true
-        onTriggered: {
-            placeholder.elapsed += 0.033
-            placeholder.requestPaint()
-        }
-    }
-
-    Canvas {
-        id: placeholder
-        property real elapsed: 0
-        anchors.fill: parent
-        visible: !out.ready
-
-        function paintPlaceholder(c, w, h, t) {
-            var cx = w * .5, cy = h * .51
-            c.reset(); c.fillStyle = "#07111f"; c.fillRect(0, 0, w, h)
-            for (var i = 0; i < 72; i++) {
-                var f = i / 72, a = f * 19.5 + t * (.25 + f * .4), r = 10 + f * Math.min(w, h) * .39
-                c.beginPath(); c.fillStyle = i % 9 === 0 ? "#fff0b0" : "#83d9ff"
-                c.globalAlpha = .5 + .5 * Math.sin(t * 3 + i)
-                c.arc(cx + Math.cos(a) * r, cy + Math.sin(a) * r * .57, i % 9 === 0 ? 2 : 1.25, 0, Math.PI * 2)
-                c.fill()
-            }
-            c.globalAlpha = 1; c.beginPath(); c.fillStyle = "#ffd66b"
-            c.shadowColor = "#ffb43b"; c.shadowBlur = 24
-            c.arc(cx, cy, 8, 0, Math.PI * 2); c.fill(); c.shadowBlur = 0
-        }
-
-        onPaint: {
-            var c = getContext("2d"), w = width, h = height
-            paintPlaceholder(c, w, h, elapsed)
-        }
+        // Mid-drag, every 4K repaint is pure judder: the view skips repaints
+        // while an output is dragged and repaints the final state on release.
+        deferRepaint: out.dragging
     }
 
     // Diagnostic badge (toggleable, on by default): id, resolution, DPR and
@@ -169,7 +96,7 @@ Item {
             text: (out.outputId || "?")
                   + " · " + Math.round(out.width) + "×" + Math.round(out.height)
                   + (out.outputDpr > 1 ? " · DPR 2×" : " · DPR 1×")
-                  + (out.ready ? " · Q" + scene.activeQuality : "")
+                  + (out.ready ? " · Q" + view.activeQuality : "")
             color: "#d5e6ff"
             font.pixelSize: Math.max(11, Math.min(20, out.width / 60)) / out.viewZoom
         }

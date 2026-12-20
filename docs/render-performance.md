@@ -20,10 +20,12 @@ All under `package/contents/ui/components/`:
 | `StarLayer.qml` | additive glow sprites for `star` objects |
 | `ComposedRenderer.qml` | the four layers in draw order + `FrameMeter`; owns the single shared object surface the three object layers paint into (#29) |
 | `FrameMeter.qml` | frame pacing, p95, quality-level hysteresis (the in-app policy) |
+| `ViewClip.js` | the one clip rule: a body is drawn in a view when its drawn extent intersects it (bounds overlap, so a body straddling a seam is drawn on both sides) |
+| `WorldView.qml` | what one display shows of the World: the placeholder painter, the projection, the clip and the repaint discipline; hosts `ComposedRenderer`. Loaded by `main.qml` and by the Viewer's `VirtualOutput` |
 
-`main.qml` now instantiates `ComposedRenderer` with the live
-`WorldServiceClient.objects` list and the per-view `viewX`/`viewY` from
-`TopologyModel`, preserving the `Screen.name` view selection, the half-open
+`main.qml` instantiates `WorldView`, which instantiates `ComposedRenderer` with the live
+`WorldServiceClient.objects` list and the per-view `viewX`/`viewY` that `main.qml`
+takes from `TopologyModel`, preserving the `Screen.name` view selection, the half-open
 seam clip (an object straddling the boundary is drawn clipped on both sides),
 the no-World-origin rule (no matching view ⇒ nothing drawn), and the original
 placeholder until the client is `Ready`. `FrameMeter.qualityLevel` is bound
@@ -198,8 +200,8 @@ the two runs side by side.
 ### What "60 fps" means here
 
 The numbers above are **presented-frame intervals under a forced continuous
-repaint**. The shipped wallpaper does not repaint at 60 Hz: its layers repaint on
-the ~30 Hz service publish tick (`onObjectsChanged`/`onTickChanged`), plus a
+repaint**. The shipped wallpaper does not repaint at 60 Hz: its layers repaint
+once per ~30 Hz service publish (`WorldView`, on `onObjectsChanged`), plus a
 `FrameMeter` sample per compositor frame. So the honest description of the
 shipped behaviour is **60 Hz compositor frame pacing with a ~30 Hz scene
 update**; only the probe's `driveFrames` produces 60 Hz repaints of the scene
@@ -286,8 +288,11 @@ the thresholds.
 
 ## Test coverage
 
-- `ctest` (**39 tests on a Plasma host**, 31 in Plasma-free CI) covers the
-  deterministic half: layer load/clip/counts,
+- `ctest` (**41 tests on a Plasma host**; Plasma-free CI runs all but the
+  host-only `appstreamtest` and `render-mainload`) covers the
+  deterministic half: layer load/clip/counts, the clip rule and the layers
+  counting and painting by it (`worldservice-seam`), the view module's
+  repaint discipline (`render-worldview`),
   `FrameMeter` statistics and hysteresis against synthetic frame times, the
   composed-renderer fixture split, and the package root (`main.qml`) loading
   offscreen with the four-layer stack.

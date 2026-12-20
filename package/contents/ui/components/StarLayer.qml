@@ -1,4 +1,5 @@
 import QtQuick
+import "ViewClip.js" as ViewClip
 
 // StarLayer — additive soft-glow sprites for RenderKind::Star objects.
 //
@@ -26,7 +27,8 @@ Item {
     // RenderObject-shaped dictionaries: {kind, x, y, radius, brightness, r,g,b}
     property var objects: []
     property int qualityLevel: 0
-    // World -> view offset (subtracted from object x/y), half-open clip.
+    // World -> view offset (subtracted from object x/y). Together with this
+    // item's size it is the view the clip rule tests against.
     property real viewX: 0
     property real viewY: 0
     // Additional global sprite scaling for wallpaper readability. Simulation
@@ -84,10 +86,16 @@ Item {
     }
 
     function clipExtent(o) {
-        // Bounds overlap, not centre-in-view: an object straddling the seam of
-        // two half-open views must draw on both sides, each clipped by its own
-        // Canvas. Extent covers the glow (<= 5.4x radius at the richest level).
+        // This layer's drawn extent for the clip rule: the half-width of the
+        // square around a star's centre that must intersect the view.
         return Math.max((o.radius !== undefined ? o.radius : 0.8) * 6, 2)
+    }
+
+    // The clip rule (ViewClip.js), with this layer's drawn extent. Counting
+    // and painting both go through here, so they can never disagree: a star
+    // straddling the seam of two views is counted and drawn on both sides.
+    function drawsIn(o, lx, ly, w, h) {
+        return ViewClip.draws(lx, ly, clipExtent(o), w, h)
     }
 
     function recompute() {
@@ -98,8 +106,7 @@ Item {
             if (!isStarLike(o.kind))
                 continue
             var lx = o.x - viewX, ly = o.y - viewY
-            var m = clipExtent(o)
-            if (lx + m <= 0 || ly + m <= 0 || lx - m >= w || ly - m >= h)
+            if (!drawsIn(o, lx, ly, w, h))
                 continue
             ++n
         }
@@ -136,8 +143,7 @@ Item {
             if (!layer.isStarLike(o.kind))
                 continue
             var lx = o.x - layer.viewX, ly = o.y - layer.viewY
-            var m = layer.clipExtent(o)
-            if (lx + m <= 0 || ly + m <= 0 || lx - m >= w || ly - m >= h)
+            if (!layer.drawsIn(o, lx, ly, w, h))
                 continue
 
             var r = o.radius !== undefined ? o.radius : 0.8

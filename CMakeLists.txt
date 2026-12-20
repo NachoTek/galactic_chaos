@@ -28,7 +28,7 @@ add_test(NAME world-coordinate COMMAND /usr/lib/qt6/bin/qmltestrunner -input ${C
 # --- Tickets #15/#16: stylized render components and frame meter (QML) -----
 # Each component is instantiated in isolation with fixture object lists; the
 # tests assert load, per-layer item counts, view clipping and the quality knob.
-foreach(_render_test starlayer nebulalayer centralmasslayer backgroundlayer framemeter composition composedrenderer)
+foreach(_render_test starlayer nebulalayer centralmasslayer backgroundlayer framemeter composition composedrenderer worldview)
     add_test(NAME render-${_render_test}
              COMMAND /usr/lib/qt6/bin/qmltestrunner
                      -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml-components/tst_${_render_test}.qml
@@ -60,6 +60,16 @@ endif()
 add_test(NAME render-viewerload
          COMMAND /usr/lib/qt6/bin/qmltestrunner
                  -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml-components/tst_viewerload.qml
+                 -platform offscreen)
+# Ticket #20: cross-display seam continuity. A QML test of the shipped clip
+# rule (package/contents/ui/components/ViewClip.js): a body is stepped across
+# the shared edge of two adjacent views and must be drawn on both sides while
+# its extent straddles it. The three object layers are asserted to count, and
+# to paint, by that one rule. The core publishes one unclipped frame; nothing
+# in it is left to test here.
+add_test(NAME worldservice-seam
+         COMMAND /usr/lib/qt6/bin/qmltestrunner
+                 -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml-components/tst_seam_continuity.qml
                  -platform offscreen)
 # Documentation only: QtDBus QML module is unavailable on supported host.
 # add_test(NAME worldservice-client-qml COMMAND ...)
@@ -150,14 +160,6 @@ set_tests_properties(worldservice-benchmark PROPERTIES TIMEOUT 120)
 # docs can cite a number produced by a test that actually runs in CI.
 add_test(NAME worldservice-benchmark-3600 COMMAND galactic-chaos-worldservice --default-topology --benchmark 3600)
 set_tests_properties(worldservice-benchmark-3600 PROPERTIES TIMEOUT 120)
-
-# Ticket #20: cross-display seam continuity over two adjacent outputs. Uses the
-# real core simulation and view model; a body is stepped across the shared edge
-# and asserted continuous in World space on both sides.
-add_executable(worldservice-seam tests/test_seam_continuity.cpp)
-target_link_libraries(worldservice-seam PRIVATE galactic-core)
-target_compile_features(worldservice-seam PRIVATE cxx_std_17)
-add_test(NAME worldservice-seam COMMAND worldservice-seam)
 
 add_executable(core-walking-skeleton tests/core/test_walking_skeleton.cpp)
 target_link_libraries(core-walking-skeleton PRIVATE galactic-core)

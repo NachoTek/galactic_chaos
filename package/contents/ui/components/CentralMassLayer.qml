@@ -1,4 +1,5 @@
 import QtQuick
+import "ViewClip.js" as ViewClip
 
 // CentralMassLayer — the massive object at each galaxy's centre.
 //
@@ -56,10 +57,17 @@ Item {
     }
 
     function clipExtent(o) {
-        // Bounds overlap, not centre-in-view: a mass straddling the seam of
-        // two half-open views must draw on both sides, each Canvas clipping.
+        // This layer's drawn extent for the clip rule: the half-width of the
+        // square around a mass's centre that must intersect the view.
         var r = (o.radius !== undefined ? o.radius : 1) * 2
         return r < 2 ? 2 : r
+    }
+
+    // The clip rule (ViewClip.js), with this layer's drawn extent. Counting
+    // and painting both go through here, so they can never disagree: a mass
+    // straddling the seam of two views is counted and drawn on both sides.
+    function drawsIn(o, lx, ly, w, h) {
+        return ViewClip.draws(lx, ly, clipExtent(o), w, h)
     }
 
     function recompute() {
@@ -69,8 +77,7 @@ Item {
             if (!isCentral(o.kind) && !isHole(o.kind))
                 continue
             var lx = o.x - viewX, ly = o.y - viewY
-            var m = clipExtent(o)
-            if (lx + m <= 0 || ly + m <= 0 || lx - m >= w || ly - m >= h)
+            if (!drawsIn(o, lx, ly, w, h))
                 continue
             ++n
             if (isHole(o.kind)) ++holes; else ++central
@@ -166,7 +173,7 @@ Item {
             if (!hole && !layer.isCentral(o.kind))
                 continue
             var lx = o.x - layer.viewX, ly = o.y - layer.viewY
-            if (lx < 0 || ly < 0 || lx >= w || ly >= h)
+            if (!layer.drawsIn(o, lx, ly, w, h))
                 continue
 
             var radius = (o.radius !== undefined ? o.radius : 2) * layer.spriteScale

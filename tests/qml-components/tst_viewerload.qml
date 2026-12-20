@@ -5,8 +5,9 @@ import QtTest
 // QML over the shipped components' directory import, resolved from the SOURCE
 // tree — no Plasma, no build-tree package mirror, no C++ engine. With
 // world:null the viewer must stay on its placeholder path: zero outputs, no
-// ComposedRenderer instantiated at the root. VirtualOutput must still compose
-// (renderer present but invisible — the deliberate no-fallback rule) AND its
+// ComposedRenderer instantiated at the root. VirtualOutput must still host
+// the shipped view module (components/WorldView.qml — renderer present but
+// invisible, the deliberate no-fallback rule) AND its
 // gesture layer must actually emit: a structural-only smoke test once shipped
 // a broken MouseArea that threw on every mouse move (lastX undeclared), which
 // killed all dragging in the real viewer without any test noticing. The
@@ -54,15 +55,25 @@ Item {
             })
             verify(item !== null)
 
-            var scene = null
-            for (var i = 0; i < item.children.length; ++i) {
-                if (item.children[i].objectName === "composedRenderer")
-                    scene = item.children[i]
-            }
-            verify(scene !== null, "VirtualOutput instantiated ComposedRenderer")
+            var view = findChild(item, "worldView")
+            verify(view !== null, "VirtualOutput hosts WorldView")
+            var scene = findChild(view, "composedRenderer")
+            verify(scene !== null, "WorldView instantiated ComposedRenderer")
             // world:null -> placeholder path; never a World-origin fallback.
             verify(!scene.visible)
             verify(item.ready === false)
+            verify(!view.ready)
+
+            // The output is a host only. It owns no painter and no refresh
+            // wiring: apart from the view, none of its items repaints.
+            for (var i = 0; i < item.children.length; ++i) {
+                var child = item.children[i]
+                if (child === view)
+                    continue
+                verify(child.requestPaint === undefined && child.refresh === undefined,
+                       "VirtualOutput item '" + child.objectName + "' owns no repaint")
+            }
+            verify(item.refreshView === undefined, "VirtualOutput owns no refresh wiring")
 
             item.destroy()
         }
