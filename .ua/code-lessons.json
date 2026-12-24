@@ -1,0 +1,1637 @@
+{
+  "version": 1,
+  "generatedAt": "2026-12-24T20:55:29.664203+00:00",
+  "files": {
+    "README.md": {
+      "overview": "The README explains how the core, session-bus service, and Plasma wallpaper fit together. Read it first to see how the same World can be advanced headlessly, tested in the Viewer, or shown across real outputs.",
+      "sections": [
+        {
+          "lineRange": [
+            1,
+            14
+          ],
+          "title": "Share one World",
+          "explanation": "The core owns simulation state and WorldService publishes changes. Each Plasma output projects its own View in signed logical coordinates.",
+          "tourOrder": 1
+        },
+        {
+          "lineRange": [
+            16,
+            40
+          ],
+          "title": "Use the headless core",
+          "explanation": "The example supplies explicit rectangular geometry and a seed, advances one step, and projects a complete Frame. A standalone client can size the World independently of its window.",
+          "tourOrder": 1
+        },
+        {
+          "lineRange": [
+            151,
+            164
+          ],
+          "title": "Open the Viewer",
+          "explanation": "The Viewer hosts the wallpaper composition in a normal window. Its in-process World lets you configure Virtual outputs without using the service.",
+          "tourOrder": 1
+        },
+        {
+          "lineRange": [
+            185,
+            215
+          ],
+          "title": "Trace service activation",
+          "explanation": "The session bus can launch the service when a client supplies its output union. Normal activation waits for real topology, while debugging can provide it at launch.",
+          "tourOrder": 1
+        }
+      ]
+    },
+    "GLOSSARY.md": {
+      "overview": "The glossary defines the shared language for simulation and presentation. It distinguishes encounter outcomes and describes what a World, Frame, and View each represent.",
+      "sections": [
+        {
+          "lineRange": [
+            7,
+            33
+          ],
+          "title": "Describe an encounter",
+          "explanation": "An encounter can exchange or fling individual Stars while leaving both Galaxies intact. A merger leaves one Galaxy, and a Starburst can occur when a nearby Nebula contains enough Cosmic dust.",
+          "tourOrder": 1
+        },
+        {
+          "lineRange": [
+            35,
+            56
+          ],
+          "title": "Follow a Cycle",
+          "explanation": "The glossary distinguishes the Central mass at a Galaxy\u2019s centre from a roaming Black hole. The Big Bang opens a fresh World and begins its Cycle.",
+          "tourOrder": 1
+        },
+        {
+          "lineRange": [
+            58,
+            86
+          ],
+          "title": "Separate viewing concepts",
+          "explanation": "A Frame source publishes a complete Frame while a View selects the drawn bodies intersecting one rectangle. Adjacent Virtual outputs may both show a body that crosses a seam.",
+          "tourOrder": 1
+        }
+      ]
+    },
+    "src/core/topology.cpp": {
+      "overview": "This implementation derives World geometry from a set of output rectangles. It also translates coordinates between the World and individual Views.",
+      "sections": [
+        {
+          "lineRange": [
+            9,
+            37
+          ],
+          "title": "Find the bounding rectangle",
+          "explanation": "The bounds cover the smallest and largest signed logical edges across all outputs. Summing the individual display areas instead counts shared space once per output.",
+          "tourOrder": 2
+        },
+        {
+          "lineRange": [
+            39,
+            91
+          ],
+          "title": "Measure actual coverage",
+          "explanation": "The union algorithm splits the region at x edges and merges vertical intervals in each slab. This counts overlap once and contributes no area for gaps.",
+          "tourOrder": 2
+        },
+        {
+          "lineRange": [
+            93,
+            145
+          ],
+          "title": "Adapt and translate geometry",
+          "explanation": "The adapter pairs bounds with union coverage after checking dimensions and device pixel ratios. Conversion to display-local coordinates requires containment, while the inverse adds the display origin.",
+          "tourOrder": 2
+        }
+      ]
+    },
+    "src/core/world_geometry.h": {
+      "overview": "These plain C++ types describe the space the engine simulates. They allow a client to supply geometry directly without creating a display layout.",
+      "sections": [
+        {
+          "lineRange": [
+            8,
+            21
+          ],
+          "title": "Read the signed bounds",
+          "explanation": "WorldBounds stores signed minimum and maximum coordinates and derives dimensions from their differences. Its containment includes both boundary edges.",
+          "tourOrder": 2
+        },
+        {
+          "lineRange": [
+            23,
+            40
+          ],
+          "title": "Supply usable geometry",
+          "explanation": "WorldGeometry pairs the bounds with the area used for density and Cosmic dust. The rectangle factory fills that area from the full bounds and validation checks positive dimensions and finite, positive areas.",
+          "tourOrder": 2
+        }
+      ]
+    },
+    "src/core/world_sizing.cpp": {
+      "overview": "Sizing turns World geometry into initial population estimates and a nominal Galaxy radius. Covered area and the bounding dimensions influence different parts of generation.",
+      "sections": [
+        {
+          "lineRange": [
+            9,
+            20
+          ],
+          "title": "Read actual coverage",
+          "explanation": "Invalid input returns default sizing. Valid input contributes the bounding rectangle and the covered area used in population calculations.",
+          "tourOrder": 2
+        },
+        {
+          "lineRange": [
+            21,
+            33
+          ],
+          "title": "Apply population limits",
+          "explanation": "Star and Galaxy counts scale linearly with area at configured densities. The Star cap and minimum supply per Galaxy limit the total number of swarms.",
+          "tourOrder": 2
+        },
+        {
+          "lineRange": [
+            35,
+            39
+          ],
+          "title": "Choose a Galaxy radius",
+          "explanation": "The nominal Galaxy radius is eight percent of the shorter World dimension. The reference scale therefore still fits elongated arrangements.",
+          "tourOrder": 2
+        }
+      ]
+    },
+    "src/core/world.h": {
+      "overview": "This header exposes the stateful World and the settings for repeatable generation and stepping. Clients can observe the simulation through counters, model state, and bounded events.",
+      "sections": [
+        {
+          "lineRange": [
+            35,
+            154
+          ],
+          "title": "Set simulation parameters",
+          "explanation": "WorldConfig collects density, dust, encounter, and stellar progression settings. Tests can configure the same World to reach specific phenomena under controlled conditions.",
+          "tourOrder": 3
+        },
+        {
+          "lineRange": [
+            158,
+            183
+          ],
+          "title": "Create and advance",
+          "explanation": "The main generation API accepts explicit geometry and a seed, and a topology overload adapts display arrangements to that input. A default step advances one fixed timestep.",
+          "tourOrder": 3
+        },
+        {
+          "lineRange": [
+            184,
+            208
+          ],
+          "title": "Read bounded events",
+          "explanation": "The World retains a bounded event window and tracks the cumulative number appended. A cursor stays meaningful when old events drop out of the retained window.",
+          "tourOrder": 3
+        },
+        {
+          "lineRange": [
+            209,
+            252
+          ],
+          "title": "Inspect evolution and lifecycle",
+          "explanation": "The public queries expose Cycle progress, dust, formation, and consumption. Clients can read those outcomes directly from the World.",
+          "tourOrder": 3
+        }
+      ]
+    },
+    "src/core/world.cpp": {
+      "overview": "This file implements seeded generation and the update sequence that drives a Cycle. Read it from World geometry and initial population through encounters, Cosmic dust, and the event history.",
+      "sections": [
+        {
+          "lineRange": [
+            349,
+            517
+          ],
+          "title": "Seed the World",
+          "explanation": "Generation uses explicit geometry and density to place the initial centres and populate their swarms from the seed. The World receives Nebulae and a finite dust supply after Stars are allocated.",
+          "tourOrder": 3
+        },
+        {
+          "lineRange": [
+            519,
+            834
+          ],
+          "title": "Spend Cosmic dust",
+          "explanation": "Ordinary formation spends Nebula dust on Stars and occasional new Galaxies. A qualified encounter can schedule a temporary local Starburst using the same reserve.",
+          "tourOrder": 3
+        },
+        {
+          "lineRange": [
+            839,
+            1128
+          ],
+          "title": "Advance Galaxy encounters",
+          "explanation": "The encounter code applies tidal effects and transfers some Stars to stronger host fields. Later stages advance surviving Galaxies and compact merged entries and their encounter records.",
+          "tourOrder": 3
+        },
+        {
+          "lineRange": [
+            1130,
+            1630
+          ],
+          "title": "Advance stellar evolution",
+          "explanation": "These routines form and feed Black holes, evolve swarms, and track stellar mergers. Supernovae and capture can remove or replace visible bodies.",
+          "tourOrder": 3
+        },
+        {
+          "lineRange": [
+            1632,
+            1697
+          ],
+          "title": "Run one World step",
+          "explanation": "The step advances the tick before applying the configured simulation subsystems. Star formation and Cycle advancement run before the event history is trimmed.",
+          "tourOrder": 3
+        },
+        {
+          "lineRange": [
+            1698,
+            1888
+          ],
+          "title": "Carry history across Cycles",
+          "explanation": "Cumulative event sequence numbers let a reader resume in the retained portion of the log. Restart derives a repeatable seed and carries forward history, and the state digest supports comparisons between seeded runs.",
+          "tourOrder": 3
+        }
+      ]
+    },
+    "docs/adr/0006-model-stellar-exchange-during-encounters.md": {
+      "overview": "This decision record describes how a Galaxy passage should look and behave. It connects planar dynamics, shared view projection, and the dense Viewer merger model.",
+      "sections": [
+        {
+          "lineRange": [
+            3,
+            14
+          ],
+          "title": "Decide how Stars transfer",
+          "explanation": "The prototype uses planar tidal forces and lets a Star change hosts when it becomes more strongly bound. The view model eases out apparent inclination around an encounter so the transfer looks continuous.",
+          "tourOrder": 4
+        },
+        {
+          "lineRange": [
+            16,
+            25
+          ],
+          "title": "Tie visuals to motion",
+          "explanation": "Diffuse starlight should follow the actual Star swarm into tails and mergers. The record puts this effect in the wallpaper update budget and ties Starbursts to finite Cosmic dust.",
+          "tourOrder": 4
+        },
+        {
+          "lineRange": [
+            27,
+            41
+          ],
+          "title": "Follow the dense merger",
+          "explanation": "A smooth extended stellar field approximates swarm self-gravity. Dynamical friction reduces orbital energy until two cores coalesce, retaining the Star positions and world velocities.",
+          "tourOrder": 4
+        }
+      ]
+    },
+    "src/core/visualscene.h": {
+      "overview": "This header defines shared seeded fixtures for the Viewer, WorldService, and performance probe. The settings let the same World scenario be reproduced through multiple entry points.",
+      "sections": [
+        {
+          "lineRange": [
+            10,
+            38
+          ],
+          "title": "Choose scene and density",
+          "explanation": "The enum identifies the survey and four encounter scenarios. The parser maps textual names to those settings and rejects unrecognized scenes.",
+          "tourOrder": 4
+        },
+        {
+          "lineRange": [
+            40,
+            74
+          ],
+          "title": "Configure encounter conditions",
+          "explanation": "The survey runs ordinary seeded generation with density scaling. Encounter settings tune the populations and merger distance, while rich and poor Starburst fixtures share geometry and vary dust.",
+          "tourOrder": 4
+        },
+        {
+          "lineRange": [
+            76,
+            100
+          ],
+          "title": "Place approaching swarms",
+          "explanation": "The factory shifts the Galaxies to opposite sides of the midpoint and applies opposing velocities. The same shifts move their individual Stars, preserving the initial swarms.",
+          "tourOrder": 4
+        }
+      ]
+    },
+    "tests/core/test_galaxy_collisions.cpp": {
+      "overview": "These fixtures verify how Galactic Chaos models encounters. They assert observable outcomes in World state and events, including reproducibility.",
+      "sections": [
+        {
+          "lineRange": [
+            21,
+            143
+          ],
+          "title": "Set up controlled encounters",
+          "explanation": "The tests build fixed output arrangements and tune configurations to isolate attraction and tidal ejection. They step the World and inspect its state and events.",
+          "tourOrder": 4
+        },
+        {
+          "lineRange": [
+            144,
+            171
+          ],
+          "title": "Track Star ownership",
+          "explanation": "The seam test snapshots each Star\u2019s host before letting two Galaxies pass. It requires both Galaxies to survive, Star identities to remain unique and conserved, and some Stars to change hosts.",
+          "tourOrder": 4
+        },
+        {
+          "lineRange": [
+            173,
+            240
+          ],
+          "title": "Compare local dust",
+          "explanation": "Different dust amounts and encounter locations test the conditions for a Starburst. The depleting fixture verifies that a last partial-cost birth can exhaust the reserve and trigger Collapse.",
+          "tourOrder": 4
+        },
+        {
+          "lineRange": [
+            285,
+            341
+          ],
+          "title": "Check gravity and mass",
+          "explanation": "Removing a neighbouring Galaxy from a copy helps isolate its effect on Star motion. The dense merger fixture checks core proximity, Star retention, and total mass after coalescence.",
+          "tourOrder": 4
+        },
+        {
+          "lineRange": [
+            387,
+            425
+          ],
+          "title": "Repeat seeded encounters",
+          "explanation": "The final fixtures compare outcomes and events across runs using the same seed and test behavior on a single output. This verifies reproducibility without relying on rendered frames.",
+          "tourOrder": 4
+        }
+      ]
+    },
+    "src/core/viewmodel.cpp": {
+      "overview": "The shared view model turns World state into a complete Frame. It prepares visual attributes in World coordinates for both the Viewer and WorldService.",
+      "sections": [
+        {
+          "lineRange": [
+            10,
+            81
+          ],
+          "title": "Resolve inclination and colour",
+          "explanation": "The inclination factor eases down as Galaxies approach so transferring Stars cross between swarms continuously. Star colour also uses age, mass, radial position, and population warmth.",
+          "tourOrder": 5
+        },
+        {
+          "lineRange": [
+            83,
+            217
+          ],
+          "title": "Project a Galaxy",
+          "explanation": "The projection appends records for the central mass and Stars and creates visual clouds from live Supernova remnants. The prototype\u2019s flattened look is computed at presentation time.",
+          "tourOrder": 5
+        },
+        {
+          "lineRange": [
+            219,
+            275
+          ],
+          "title": "Project bodies and dust",
+          "explanation": "Helpers add roaming Black holes and Nebulae and collect the dust budget. When the initial budget is positive, the remaining fraction is clamped for display.",
+          "tourOrder": 5
+        },
+        {
+          "lineRange": [
+            279,
+            300
+          ],
+          "title": "Assemble a complete Frame",
+          "explanation": "Frame assembly stamps the tick, elapsed time, and World bounds and computes the opening fade. It reserves room for object records and appends the components before any View-specific clipping.",
+          "tourOrder": 5
+        }
+      ]
+    },
+    "src/worldservice/main.cpp": {
+      "overview": "The entry point prepares settings, runs a benchmark if requested, and otherwise starts the single-owner WorldService. Explicit topology and session activation lead to different initialization paths.",
+      "sections": [
+        {
+          "lineRange": [
+            61,
+            219
+          ],
+          "title": "Load topology and settings",
+          "explanation": "The helpers read topology JSON from a file or inline string and validate output fields. Supported simulation overrides are applied to the World configuration.",
+          "tourOrder": 6
+        },
+        {
+          "lineRange": [
+            221,
+            284
+          ],
+          "title": "Run a bounded benchmark",
+          "explanation": "The benchmark drives a SimulationHost for a finite number of steps and measures publication workload. This path returns before bus registration.",
+          "tourOrder": 6
+        },
+        {
+          "lineRange": [
+            288,
+            422
+          ],
+          "title": "Resolve launch options",
+          "explanation": "The main function parses command-line and environment configuration and validates the scene and density. It resolves which geometry and scenario are available when the service starts.",
+          "tourOrder": 6
+        },
+        {
+          "lineRange": [
+            423,
+            456
+          ],
+          "title": "Choose publication cadence",
+          "explanation": "Dense visual scenes default to separate general publication and rendering intervals. They also retain a shorter delta history to bound the cost per client recovery window.",
+          "tourOrder": 6
+        },
+        {
+          "lineRange": [
+            458,
+            510
+          ],
+          "title": "Register or defer startup",
+          "explanation": "The process checks the session bus for an existing service owner and registers the new service object and name. If no explicit topology is known, the service waits for a client to supply it and exits on timeout.",
+          "tourOrder": 6
+        }
+      ]
+    },
+    "src/worldservice/service.cpp": {
+      "overview": "WorldService owns the session-bus interface to the authoritative World. It accepts geometry and speed controls, serves snapshots and replay, and publishes separate compatibility and native render streams.",
+      "sections": [
+        {
+          "title": "Configure the World",
+          "lineRange": [
+            196,
+            318
+          ],
+          "explanation": "The constructors can start with an explicit topology or wait for a later update. The control methods validate geometry and speed changes, and the capture tick can stop progression at a reproducible point.",
+          "tourOrder": 6
+        },
+        {
+          "title": "Snapshots and replay",
+          "lineRange": [
+            320,
+            394
+          ],
+          "explanation": "Snapshot variants package the current state for different client paths. QueryDelta bounds a replay by the oldest and newest retained ticks so a client can detect a gap and fetch a full snapshot.",
+          "tourOrder": 6
+        },
+        {
+          "title": "Schedule both streams",
+          "lineRange": [
+            396,
+            480
+          ],
+          "explanation": "The timer advances the World, then schedules dense render Frames and compatibility publication. The dense stream skips missed deadlines after a stall, while the compatibility stream keeps a small ordered queue so replayable changes stay ordered.",
+          "tourOrder": 6
+        },
+        {
+          "title": "Ship renderable Frames",
+          "lineRange": [
+            482,
+            544
+          ],
+          "explanation": "The service splits native Star points from objects still needed by the Canvas and tries a file-descriptor payload for the points. An inline signal supports older bridges, and the separate change log retains bounded replay records.",
+          "tourOrder": 6
+        }
+      ]
+    },
+    "src/qmlbridge/worldserviceclient.cpp": {
+      "overview": "WorldServiceClient turns D-Bus state and signals into QML properties and render Frames. It has an ordinary snapshot-and-delta path and a dense path that coalesces complete render Frames.",
+      "sections": [
+        {
+          "title": "Connect and recover",
+          "lineRange": [
+            113,
+            250
+          ],
+          "explanation": "Start sets up the service relationship and requests an initial state. Refresh and catch-up select between a snapshot and cursor-based replay according to what the client knows about its current state.",
+          "tourOrder": 6
+        },
+        {
+          "title": "Reinitialize on owner change",
+          "lineRange": [
+            330,
+            504
+          ],
+          "explanation": "Owner changes clear the previous client's assumptions and establish a new epoch. The client publishes available screen topology and restores speed before asking for the new owner's state.",
+          "tourOrder": 6
+        },
+        {
+          "title": "Apply snapshots and deltas",
+          "lineRange": [
+            506,
+            704
+          ],
+          "explanation": "Snapshot handling rebuilds the object list, and delta handling applies updates and removals by object identity. Reply handling checks whether the history covers the cursor and asks for a snapshot if replay cannot bridge the gap.",
+          "tourOrder": 6
+        },
+        {
+          "title": "Coalesce dense Frames",
+          "lineRange": [
+            706,
+            791
+          ],
+          "explanation": "Dense render handlers retain the newest pending tick and flush it through a timer. A file descriptor carries the native Star bytes on one path, and mapping the descriptor avoids reliance on its shared read offset.",
+          "tourOrder": 6
+        }
+      ]
+    },
+    "package/contents/ui/main.qml": {
+      "overview": "This is the wallpaper root loaded once per Plasma containment. It adapts the containment's screen and settings to the same WorldView used by virtual outputs in the Viewer.",
+      "sections": [
+        {
+          "title": "Bind the live publisher",
+          "lineRange": [
+            52,
+            88
+          ],
+          "explanation": "The WallpaperItem sets up the native client and reads real screen geometry through ScreenTopologySource. The topology model is the local representation used to find this containment's portion of the shared World.",
+          "tourOrder": 7
+        },
+        {
+          "title": "Resolve the local View",
+          "lineRange": [
+            90,
+            135
+          ],
+          "explanation": "The root asks the topology model for the screen it is mirroring. Rechecking as geometry and bindings change lets each containment use signed logical coordinates from the current output arrangement.",
+          "tourOrder": 7
+        },
+        {
+          "title": "Apply startup speed",
+          "lineRange": [
+            136,
+            165
+          ],
+          "explanation": "Startup speed is passed through the client after readiness. A shared claim on the topology source limits the initial write to one containment in the process.",
+          "tourOrder": 7
+        },
+        {
+          "title": "Host the shared renderer",
+          "lineRange": [
+            166,
+            196
+          ],
+          "explanation": "WorldView receives the client, signed origin, quality settings, and the native Star component. The root also attaches paint logging so the installed-wallpaper probe can measure actual scene paints.",
+          "tourOrder": 7
+        }
+      ]
+    },
+    "package/contents/ui/components/WorldView.qml": {
+      "overview": "WorldView is the renderer host shared by the installed wallpaper and the Viewer. It accepts a frame source and a signed World origin, decides when to repaint, and can add the native Star scene-graph path.",
+      "sections": [
+        {
+          "title": "Supply Frame and geometry",
+          "lineRange": [
+            30,
+            82
+          ],
+          "explanation": "The host supplies readiness, the presence of a valid rectangle, and the View's World origin. Dense mode materializes plain Canvas data from the frame source once per Frame so each layer can share it.",
+          "tourOrder": 7
+        },
+        {
+          "title": "Schedule requested repaints",
+          "lineRange": [
+            84,
+            123
+          ],
+          "explanation": "A published object change or shifted origin refreshes the object surfaces. Size and readiness changes also repaint the background, and a deferred draw is picked up after an arrangement drag is released.",
+          "tourOrder": 7
+        },
+        {
+          "title": "Show the waiting state",
+          "lineRange": [
+            125,
+            167
+          ],
+          "explanation": "A timer advances the placeholder animation while this View is visible and waiting for readiness. The Canvas in this block draws the ring and glow without needing a simulation Frame.",
+          "tourOrder": 7
+        },
+        {
+          "title": "Combine Canvas and native Stars",
+          "lineRange": [
+            169,
+            203
+          ],
+          "explanation": "ComposedRenderer receives the shared origin and either the regular object list or the dense scene subset. A Loader creates the native Star component when supplied and passes it the same origin so both drawing paths line up.",
+          "tourOrder": 7
+        }
+      ]
+    },
+    "package/contents/ui/components/ViewClip.js": {
+      "overview": "ViewClip defines the shared predicate for deciding whether a drawn body reaches a View. The QML layers can use the same predicate for visible counts and actual drawing.",
+      "sections": [
+        {
+          "title": "Define the View bounds",
+          "lineRange": [
+            1,
+            14
+          ],
+          "explanation": "Coordinates are local to the View after its World origin is subtracted. A body is represented by its drawn square extent, and only actual overlap with the half-open View counts.",
+          "tourOrder": 7
+        },
+        {
+          "title": "Test both axes",
+          "lineRange": [
+            16,
+            18
+          ],
+          "explanation": "The four strict inequalities check that both projected spans cross into the rectangle. A body whose extent straddles a seam is eligible on each side, and each View clips its own pixels.",
+          "tourOrder": 7
+        }
+      ]
+    },
+    "src/render/densestarfield.h": {
+      "overview": "DenseStarField is a native Qt Quick item for batches of colored Star points. It supplies the render-side implementation used alongside the QML Canvas layers in dense scenes.",
+      "sections": [
+        {
+          "title": "Accept a packed Frame",
+          "lineRange": [
+            10,
+            26
+          ],
+          "explanation": "The QQuickItem declares that it owns drawable content. SetFrame stores the points and View origin together, then requests a scene-graph update.",
+          "tourOrder": 7
+        },
+        {
+          "title": "Reuse the geometry node",
+          "lineRange": [
+            28,
+            45
+          ],
+          "explanation": "An empty Frame removes the previous node. Otherwise the item reuses the existing node or creates streamed colored point geometry and a vertex-color material.",
+          "tourOrder": 7
+        },
+        {
+          "title": "Project individual Stars",
+          "lineRange": [
+            47,
+            60
+          ],
+          "explanation": "The update loop decodes each packed StarPoint into a vertex and subtracts the View's signed origin before narrowing to floats. Marking the geometry dirty makes Qt Quick upload the new positions and colors.",
+          "tourOrder": 7
+        }
+      ]
+    },
+    "runtime/viewer/viewerworld.cpp": {
+      "overview": "ViewerWorld runs the same core in-process and exposes it as the Viewer\u2019s frame source. It also owns the editable Arrangement and the saved layout presets used in visual comparisons.",
+      "sections": [
+        {
+          "title": "Start the playback timers",
+          "lineRange": [
+            36,
+            114
+          ],
+          "explanation": "The stepping helper preserves the core's fixed time increment. The constructor establishes publication and regeneration timers, then initializes the World from the starting arrangement.",
+          "tourOrder": 8
+        },
+        {
+          "title": "Build a World from outputs",
+          "lineRange": [
+            162,
+            203
+          ],
+          "explanation": "Arrangement edits restart the regeneration timer so mouse-rate changes do not repeatedly rebuild the simulation. Regeneration turns the current virtual rectangles into World geometry and starts a fresh World from that geometry and seed.",
+          "tourOrder": 8
+        },
+        {
+          "title": "Emit shared render data",
+          "lineRange": [
+            205,
+            245
+          ],
+          "explanation": "The publish timer accumulates simulation time at the requested speed and can stop on a selected tick. It builds the same RenderFrame projection as the publisher and splits out native points for dense scenes.",
+          "tourOrder": 8
+        },
+        {
+          "title": "Edit the Arrangement",
+          "lineRange": [
+            247,
+            439
+          ],
+          "explanation": "Geometry helpers detect overlaps, snap adjacent edges, and resolve moves or resizes. Editing methods return adjusted rectangles so the UI can reflect the result and request regeneration when needed.",
+          "tourOrder": 8
+        },
+        {
+          "title": "Persist and restore layouts",
+          "lineRange": [
+            441,
+            591
+          ],
+          "explanation": "The layout methods validate externally supplied output definitions and serialize accepted geometry and run controls. Loading a different arrangement or seed feeds back into the generation path.",
+          "tourOrder": 8
+        }
+      ]
+    },
+    "runtime/viewer/VirtualOutput.qml": {
+      "overview": "VirtualOutput hosts one shared WorldView inside the Viewer's editable desktop. It supplies local geometry and an in-process frame source and keeps arrangement controls in the wrapper.",
+      "sections": [
+        {
+          "title": "Describe a virtual monitor",
+          "lineRange": [
+            22,
+            59
+          ],
+          "explanation": "Properties carry signed origin, display identity, DPR, zoom, and readiness. The dense Star component is created only when the supplied ViewerWorld supports that path.",
+          "tourOrder": 8
+        },
+        {
+          "title": "Supply the shared View",
+          "lineRange": [
+            66,
+            85
+          ],
+          "explanation": "The wrapper binds ViewerWorld to WorldView and forwards the virtual monitor's origin and quality pin. Repaints are deferred during a drag so a large output can move before redrawing its final projection.",
+          "tourOrder": 8
+        },
+        {
+          "title": "Keep indicators legible",
+          "lineRange": [
+            87,
+            121
+          ],
+          "explanation": "The badge reports output identity, size, DPR, and active render quality. The badge and selection border divide their dimensions by the arrangement zoom to stay readable.",
+          "tourOrder": 8
+        },
+        {
+          "title": "Separate moving and panning",
+          "lineRange": [
+            123,
+            176
+          ],
+          "explanation": "The mouse area saves the initial grab point and World origin. Left-drag requests a new monitor position from those fixed values, and middle-drag sends relative pan deltas to the desktop canvas.",
+          "tourOrder": 8
+        }
+      ]
+    },
+    "tests/test_viewer_publisher_parity.cpp": {
+      "overview": "This test compares the render-object dictionaries produced by the Viewer and WorldService mapping paths. It holds topology, seed, and tick constant so a mismatch points to the shared projection or packing contract.",
+      "sections": [
+        {
+          "title": "Construct a repeatable scene",
+          "lineRange": [
+            18,
+            36
+          ],
+          "explanation": "One 1920-by-1080 display and a fixed seed define the starting conditions. Advancing the core World by exactly 120 steps gives the comparison a fixed tick.",
+          "tourOrder": 8
+        },
+        {
+          "title": "Capture the publisher list",
+          "lineRange": [
+            38,
+            43
+          ],
+          "explanation": "SimulationHost starts from the same inputs, advances to that tick, and publishes a Frame. Its full object list is the baseline the Viewer mapping must match.",
+          "tourOrder": 8
+        },
+        {
+          "title": "Compare the encoded objects",
+          "lineRange": [
+            45,
+            63
+          ],
+          "explanation": "The test projects the core World and passes ordinary objects and clouds through the same dictionary encoder used by ViewerWorld. It checks non-empty lists, matching lengths, and map equality for corresponding objects.",
+          "tourOrder": 8
+        }
+      ]
+    },
+    "docs/qa/2026-12-23-installed-visual-parity.md": {
+      "overview": "This report documents how the installed Plasma wallpaper was compared with the Viewer at matched milestones. It records session layout, restart behavior, seam appearance, and reproducible evidence for the visual comparisons.",
+      "sections": [
+        {
+          "title": "Set the comparison conditions",
+          "lineRange": [
+            1,
+            33
+          ],
+          "explanation": "The report states which installed and Viewer outputs were compared and how the opening, late join, and restart were observed. Matching seed and output conditions makes differences easier to attribute to the host or rendering path.",
+          "tourOrder": 8
+        },
+        {
+          "title": "Read the visual evidence",
+          "lineRange": [
+            34,
+            78
+          ],
+          "explanation": "Matched milestones include the dense encounter and merger sequence and contrast the movement of decorative backgrounds across outputs. The report points to separate pacing measurements for completed-paint timing, because image matches and throughput answer different questions.",
+          "tourOrder": 8
+        },
+        {
+          "title": "Reproduce recorded comparisons",
+          "lineRange": [
+            79,
+            120
+          ],
+          "explanation": "The reproduction section links validation inputs and explains how the installed session and Viewer captures were produced. The evidence archive keeps additional artifacts together for repeat review.",
+          "tourOrder": 8
+        }
+      ]
+    },
+    "CMakeLists.txt": {
+      "overview": "The top-level CMake file connects the Qt-free core to the native service, packaged wallpaper, Viewer, and tests. It also puts the activation descriptor and wallpaper files under the configured installation prefix.",
+      "sections": [
+        {
+          "title": "Choose build and install paths",
+          "lineRange": [
+            1,
+            30
+          ],
+          "explanation": "The core-only option returns after registering the standard C++ core and its tests. A full build finds Qt and KDE, creates WorldService, substitutes the D-Bus service template, and builds the native QML module.",
+          "tourOrder": 9
+        },
+        {
+          "title": "Exercise QML offscreen",
+          "lineRange": [
+            31,
+            81
+          ],
+          "explanation": "CTest loads the shipped components with fixtures to check clipping and quality behavior. The package-root test is conditional on the Plasma QML module, and the Viewer and seam tests cover the shared UI outside an installed Plasma session.",
+          "tourOrder": 9
+        },
+        {
+          "title": "Connect runtime targets",
+          "lineRange": [
+            83,
+            149
+          ],
+          "explanation": "The frame probe and Viewer are development targets, while the wallpaper package has an explicit install rule. The shared simhost library gives the service, tools, and tests a common render-object adapter to the Qt-free core.",
+          "tourOrder": 9
+        },
+        {
+          "title": "Verify service behavior",
+          "lineRange": [
+            151,
+            260
+          ],
+          "explanation": "The remaining suite covers publish cost, resume and lifecycle, shared mapping, and startup geometry. Installed and live tests use staged files or disposable session buses to verify activation and owner behavior.",
+          "tourOrder": 9
+        }
+      ]
+    },
+    "dbus/org.nachotek.GalacticChaos.WorldService.service.in": {
+      "overview": "This template tells the session bus how to activate WorldService. CMake writes the executable path using the installation prefix and binary directory chosen for the build.",
+      "sections": [
+        {
+          "title": "Declare the bus name",
+          "lineRange": [
+            1,
+            2
+          ],
+          "explanation": "The service stanza lists the well-known name the bus recognizes. A request for that name can trigger service startup when there is no owner.",
+          "tourOrder": 9
+        },
+        {
+          "title": "Resolve the executable",
+          "lineRange": [
+            3,
+            3
+          ],
+          "explanation": "The two CMake placeholders become the chosen prefix and binary installation path. The resulting descriptor points to the installed WorldService binary.",
+          "tourOrder": 9
+        }
+      ]
+    },
+    "src/core/cycle.cpp": {
+      "overview": "Advances lifecycle phases, emits phase and depletion events, and draws remaining stars toward black holes during collapse. Derives a deterministic seed for each cycle.",
+      "sections": []
+    },
+    "src/core/cycle.h": {
+      "overview": "Defines lifecycle phases, tunable thresholds, the observable cycle status, and the World-owned Cycle controller.",
+      "sections": []
+    },
+    "src/core/events.h": {
+      "overview": "Defines the event kinds and compact payload emitted by the World for object and lifecycle changes.",
+      "sections": []
+    },
+    "src/core/speed.cpp": {
+      "overview": "Accumulates scaled wall-clock time and runs fixed simulation steps, capping the catch-up work allowed after a stall.",
+      "sections": []
+    },
+    "src/core/speed.h": {
+      "overview": "Defines SpeedControl and its fixed-timestep pacing API for consumers of the Qt-free simulation.",
+      "sections": []
+    },
+    "tests/core/test_black_hole_growth.cpp": {
+      "overview": "Checks capped feeding, drift, idle shrinkage, dissipation, and galaxy swallowing with reproducible seeded runs.",
+      "sections": []
+    },
+    "tests/core/test_cycle.cpp": {
+      "overview": "Exercises the lifecycle on compressed fixtures, tracing collapse, Big Bang, deterministic reseeding, and renewal.",
+      "sections": []
+    },
+    "tests/core/test_cycle_phases.cpp": {
+      "overview": "Verifies observable phase progression and lifecycle events with a shortened cycle configuration.",
+      "sections": []
+    },
+    "tests/core/test_dust_cycle.cpp": {
+      "overview": "Verifies that forming stars spends finite dust and reports depletion through the World event stream.",
+      "sections": []
+    },
+    "tests/core/test_dust_endgame.cpp": {
+      "overview": "Checks the dust-triggered endgame, run-time galaxy formation and massive-star mergers, then exercises default pacing across several seeds.",
+      "sections": []
+    },
+    "tests/core/test_dust_pacing.cpp": {
+      "overview": "Compares seeded dust end times across one, two, three, and tiny output layouts and checks repeatability.",
+      "sections": []
+    },
+    "tests/core/test_galaxy_swarm.cpp": {
+      "overview": "Checks seeded galaxy and swarm generation, central mass invariants, and bound star motion while stepping.",
+      "sections": []
+    },
+    "tests/core/test_speed.cpp": {
+      "overview": "Checks that speed changes the number of fixed steps per wall-clock second while identical step counts produce identical state.",
+      "sections": []
+    },
+    "tests/core/test_support.h": {
+      "overview": "Provides lightweight test check and final-result reporting helpers for the Qt-free core tests.",
+      "sections": []
+    },
+    "tests/worldservice_live_lifecycle.cpp": {
+      "overview": "Exercises live lifecycle deltas and service-owner loss, including a comparison against a deterministic reference World.",
+      "sections": []
+    },
+    "src/core/viewmodel.h": {
+      "overview": "Defines renderable objects, Galaxy light accents, and tick-stamped Frames shared by the Viewer and WorldService.",
+      "sections": []
+    },
+    "src/worldservice/service.h": {
+      "overview": "Declares the QObject-backed World1 interface and its timers, deferred topology state, and publish history.",
+      "sections": []
+    },
+    "src/worldservice/simhost.cpp": {
+      "overview": "Paces the World independently of publication, collects objects through the common view model, and encodes World1 snapshots, changed records and ordered removal tombstones.",
+      "sections": []
+    },
+    "src/worldservice/simhost.h": {
+      "overview": "Adapts the World core to a paced producer of render-object snapshots, changed objects, and tombstones.",
+      "sections": []
+    },
+    "tests/core/test_black_holes.cpp": {
+      "overview": "Checks formation from stellar collapse, mass-scaled capture, event emission, and deterministic consumption.",
+      "sections": []
+    },
+    "tests/core/test_supernovae.cpp": {
+      "overview": "Checks age and mass thresholds, remnant and cloud creation, blast effects, and preservation of the finite dust budget.",
+      "sections": []
+    },
+    "tests/core/test_walking_skeleton.cpp": {
+      "overview": "Exercises a seeded World through its fixed step and view model using a small renderer stand-in.",
+      "sections": []
+    },
+    "tests/simhost_resume.cpp": {
+      "overview": "Injects large clock gaps and checks that resumed simulation stays bounded and publishes on a coherent cadence.",
+      "sections": []
+    },
+    "tests/test_lifecycle.cpp": {
+      "overview": "Exercises supernova removals and black-hole lifecycle, then compares a replay client's object map against the authoritative snapshot.",
+      "sections": []
+    },
+    "tests/test_simhost_speed.cpp": {
+      "overview": "Runs SimulationHost at different pacing multipliers and compares World digests after equal logical step counts.",
+      "sections": []
+    },
+    "tests/worldservice_topology_defer.cpp": {
+      "overview": "Calls WorldService directly to prove that activation waits for the first valid client output union before generating a World.",
+      "sections": []
+    },
+    "src/qmlbridge/dbusdecode.cpp": {
+      "overview": "Decodes the D-Bus object maps and object arrays used in World snapshots and deltas into Qt variants.",
+      "sections": []
+    },
+    "src/qmlbridge/dbusdecode.h": {
+      "overview": "Declares shared object-array and object-map decoders for native consumers of the WorldService protocol.",
+      "sections": []
+    },
+    "src/qmlbridge/plugin.cpp": {
+      "overview": "Registers the QML-facing WorldService client, topology types, and native dense Star renderer with the Qt declarative engine.",
+      "sections": []
+    },
+    "src/qmlbridge/topology.cpp": {
+      "overview": "Normalizes Qt screen or injected JSON topology, tracks display changes and calculates each view\u2019s world or local clip.",
+      "sections": []
+    },
+    "src/qmlbridge/topology.h": {
+      "overview": "Declares observable topology sources and the QML-facing model for display lookup, bounds and coordinate projection.",
+      "sections": []
+    },
+    "src/qmlbridge/worldserviceclient.h": {
+      "overview": "Declares the QML-facing WorldService state, topology and speed controls, snapshot and delta callbacks, and dense frame payloads.",
+      "sections": []
+    },
+    "src/render/starpoints.h": {
+      "overview": "Defines the packed Star point layout and projects object records into packed points plus a smaller Canvas object list.",
+      "sections": []
+    },
+    "src/core/black_hole.h": {
+      "overview": "Defines a black hole's position, velocity, mass, host association and consumption counters.",
+      "sections": []
+    },
+    "src/core/galaxy.h": {
+      "overview": "Defines stars, central masses, remnants and galaxies, including the rendering attributes and dynamic state stored with them.",
+      "sections": []
+    },
+    "src/core/galaxy_catalog.cpp": {
+      "overview": "Stores named galaxy archetypes used as anchors in the seeded World.",
+      "sections": []
+    },
+    "src/core/galaxy_catalog.h": {
+      "overview": "Declares the anchor catalog entries and the data used to give recognizable galaxies distinct sizes, morphology and color.",
+      "sections": []
+    },
+    "src/core/nebula.h": {
+      "overview": "Defines the nebula's finite dust reserve and configurable rates and costs for star and galaxy formation.",
+      "sections": []
+    },
+    "src/core/rng.h": {
+      "overview": "Provides a reproducible SplitMix64 generator and helpers that turn its stream into sample probabilities and bounded values.",
+      "sections": []
+    },
+    "src/core/vec2.h": {
+      "overview": "Provides the Qt-free two-dimensional vector operations used in movement and gravitational calculations.",
+      "sections": []
+    },
+    "tests/core/test_galaxy_anchors.cpp": {
+      "overview": "Verifies named anchors and procedural fillers, their morphology and rendering attributes, and seeded density invariants.",
+      "sections": []
+    },
+    "runtime/frameprobe.cpp": {
+      "overview": "Measures presented frame pacing and captures repeatable scene milestones using the same Frame model and render composition as the wallpaper and Viewer.",
+      "sections": []
+    },
+    "runtime/viewer/main.cpp": {
+      "overview": "Starts the Qt Quick Viewer, resolves layout and scene flags, and supplies an in-process ViewerWorld to the QML window.",
+      "sections": []
+    },
+    "runtime/viewer/viewerworld.h": {
+      "overview": "Declares the ViewerWorld QML API for virtual outputs, saved layouts, simulation clock and seed, and the current Frame payload.",
+      "sections": []
+    },
+    "tests/worldservice_activation.cpp": {
+      "overview": "Exercises D-Bus activation, topology and Views, Frame publication, and comparison between the installed service snapshot and a deterministic Viewer survey.",
+      "sections": []
+    },
+    "src/core/topology.h": {
+      "overview": "Declares display rectangles, output topology, and the adapter that derives World geometry from connected Views.",
+      "sections": []
+    },
+    "src/core/world_sizing.h": {
+      "overview": "Defines density settings and the population and bounds calculated from a WorldGeometry input.",
+      "sections": []
+    },
+    "tests/core/test_world_sizing.cpp": {
+      "overview": "Verifies density against covered display area, plus gaps, overlapping outputs, negative origins, seams and DPR independence.",
+      "sections": []
+    },
+    "AGENTS.md": {
+      "overview": "Points contributors to Forgejo triage conventions and the project's glossary and architectural decisions.",
+      "sections": []
+    },
+    "docs/adr/0001-use-a-plasma-wallpaper-plugin.md": {
+      "overview": "Records the decision to integrate as a native Plasma wallpaper and the current status of power-management behavior.",
+      "sections": []
+    },
+    "docs/adr/0002-use-cpp-and-qt-quick.md": {
+      "overview": "Records the use of C++ and Qt Quick for the wallpaper plugin shell.",
+      "sections": []
+    },
+    "docs/adr/0003-use-one-continuous-world.md": {
+      "overview": "Records the continuous World and per-output views, including the topology authority and the single D-Bus simulation owner.",
+      "sections": []
+    },
+    "docs/adr/0004-use-a-finite-dust-budget.md": {
+      "overview": "Records finite dust as the condition for the black-hole endgame, plus the dust threshold ruling and density-invariant pacing.",
+      "sections": []
+    },
+    "docs/adr/0005-present-each-view-with-one-shared-module.md": {
+      "overview": "Records the decision to host one WorldView module in both the wallpaper and the Viewer, sharing projection, overlap clipping, placeholder display, and repaint semantics.",
+      "sections": []
+    },
+    "docs/agents/domain.md": {
+      "overview": "Identifies the project's domain references and how to handle conflicts with recorded architectural decisions.",
+      "sections": []
+    },
+    "docs/agents/issue-tracker.md": {
+      "overview": "Documents the Forgejo repository and conventions for issue triage, relationships and pull requests.",
+      "sections": []
+    },
+    "docs/agents/triage-labels.md": {
+      "overview": "Lists the issue statuses used to route triage, agent work and human work.",
+      "sections": []
+    },
+    "docs/live-session.md": {
+      "overview": "Records the real-session verification procedure and evidence for frame pacing, mixed DPR, suspend/resume and output hotplug.",
+      "sections": []
+    },
+    "docs/proposed-tickets.md": {
+      "overview": "Preserves the original implementation ticket breakdown as historical planning context.",
+      "sections": []
+    },
+    "docs/render-performance.md": {
+      "overview": "Documents the renderer measurement method, real scene fixture, quality fallback, and recorded nested-session pacing. Links the later dense installed-wallpaper evidence.",
+      "sections": []
+    },
+    "docs/runtime-verification.md": {
+      "overview": "Records nested Plasma evidence for per-view clipping, shared ownership, motion, service lifecycle and suspend/resume observations.",
+      "sections": []
+    },
+    "docs/spec.md": {
+      "overview": "Collects the implementation decisions and verification criteria for the Plasma wallpaper, the shared World and its Views, the native service packaging, and the rendering contract.",
+      "sections": []
+    },
+    "docs/perf/raw/perf-20261210T175022Z/intervals/1x1280x800-baseline-view0.txt": {
+      "overview": "Raw presented-frame intervals in milliseconds for view0, from the 1x1280x800 baseline scene in the perf-20261210T175022Z run.",
+      "sections": []
+    },
+    "docs/perf/raw/perf-20261210T175022Z/intervals/1x1280x800-stress-auto-view0.txt": {
+      "overview": "Raw presented-frame intervals in milliseconds for view0, from the 1x1280x800 stress auto scene in the perf-20261210T175022Z run.",
+      "sections": []
+    },
+    "docs/perf/raw/perf-20261210T175022Z/intervals/1x1280x800-stress-q0-view0.txt": {
+      "overview": "Raw presented-frame intervals in milliseconds for view0, from the 1x1280x800 stress q0 scene in the perf-20261210T175022Z run.",
+      "sections": []
+    },
+    "docs/perf/raw/perf-20261210T175022Z/intervals/1x2560x1600-baseline-view0.txt": {
+      "overview": "Raw presented-frame intervals in milliseconds for view0, from the 1x2560x1600 baseline scene in the perf-20261210T175022Z run.",
+      "sections": []
+    },
+    "docs/perf/raw/perf-20261210T175022Z/intervals/1x2560x1600-stress-q0-view0.txt": {
+      "overview": "Raw presented-frame intervals in milliseconds for view0, from the 1x2560x1600 stress q0 scene in the perf-20261210T175022Z run.",
+      "sections": []
+    },
+    "docs/perf/raw/perf-20261210T175022Z/intervals/2x1280x800-baseline-view0.txt": {
+      "overview": "Raw presented-frame intervals in milliseconds for view0, from the 2x1280x800 baseline scene in the perf-20261210T175022Z run.",
+      "sections": []
+    },
+    "docs/perf/raw/perf-20261210T175022Z/intervals/2x1280x800-baseline-view1.txt": {
+      "overview": "Raw presented-frame intervals in milliseconds for view1, from the 2x1280x800 baseline scene in the perf-20261210T175022Z run.",
+      "sections": []
+    },
+    "docs/perf/raw/perf-20261210T175022Z/intervals/2x1280x800-stress-q0-view0.txt": {
+      "overview": "Raw presented-frame intervals in milliseconds for view0, from the 2x1280x800 stress q0 scene in the perf-20261210T175022Z run.",
+      "sections": []
+    },
+    "docs/perf/raw/perf-20261210T175022Z/intervals/2x1280x800-stress-q0-view1.txt": {
+      "overview": "Raw presented-frame intervals in milliseconds for view1, from the 2x1280x800 stress q0 scene in the perf-20261210T175022Z run.",
+      "sections": []
+    },
+    "docs/perf/raw/perf-20261210T175831Z/intervals/1x1280x800-baseline-view0.txt": {
+      "overview": "Raw presented-frame intervals in milliseconds for view0, from the 1x1280x800 baseline scene in the perf-20261210T175831Z run.",
+      "sections": []
+    },
+    "docs/perf/raw/perf-20261210T175831Z/intervals/1x1280x800-stress-auto-view0.txt": {
+      "overview": "Raw presented-frame intervals in milliseconds for view0, from the 1x1280x800 stress auto scene in the perf-20261210T175831Z run.",
+      "sections": []
+    },
+    "docs/perf/raw/perf-20261210T175831Z/intervals/1x1280x800-stress-q0-view0.txt": {
+      "overview": "Raw presented-frame intervals in milliseconds for view0, from the 1x1280x800 stress q0 scene in the perf-20261210T175831Z run.",
+      "sections": []
+    },
+    "docs/perf/raw/perf29-after-2x1080x1-view0.txt": {
+      "overview": "Raw presented-frame intervals in milliseconds for two-output measurement view 0, captured after renderer performance changes.",
+      "sections": []
+    },
+    "docs/perf/raw/perf29-after-2x1080x1-view1.txt": {
+      "overview": "Raw presented-frame intervals in milliseconds for two-output measurement view 1, captured after renderer performance changes.",
+      "sections": []
+    },
+    "docs/perf/raw/perf29-anim-after-view0.txt": {
+      "overview": "Raw presented-frame intervals in milliseconds for animated measurement view 0, captured after renderer performance changes.",
+      "sections": []
+    },
+    "docs/perf/raw/perf29-anim-after-view1.txt": {
+      "overview": "Raw presented-frame intervals in milliseconds for animated measurement view 1, captured after renderer performance changes.",
+      "sections": []
+    },
+    "docs/perf/raw/perf29-anim-before-view0.txt": {
+      "overview": "Raw presented-frame intervals in milliseconds for animated measurement view 0, captured before renderer performance changes.",
+      "sections": []
+    },
+    "docs/perf/raw/perf29-anim-before-view1.txt": {
+      "overview": "Raw presented-frame intervals in milliseconds for animated measurement view 1, captured before renderer performance changes.",
+      "sections": []
+    },
+    "docs/perf/raw/perf29-before-2x1080x1-view0.txt": {
+      "overview": "Raw presented-frame intervals in milliseconds for two-output measurement view 0, captured before renderer performance changes.",
+      "sections": []
+    },
+    "docs/perf/raw/perf29-before-2x1080x1-view1.txt": {
+      "overview": "Raw presented-frame intervals in milliseconds for two-output measurement view 1, captured before renderer performance changes.",
+      "sections": []
+    },
+    "docs/perf/raw/perf29-harness-1output-summary.txt": {
+      "overview": "Nested Plasma integration harness summary for one output, recording observed checks and session context.",
+      "sections": []
+    },
+    "docs/perf/raw/perf29-harness-2output-summary.txt": {
+      "overview": "Nested Plasma integration harness summary for two outputs, recording observed checks and session context.",
+      "sections": []
+    },
+    "docs/qa/2026-12-10-compliance-matrix.md": {
+      "overview": "Maps epic requirements to executed checks and evidence, documenting contradictions and remaining verification gaps.",
+      "sections": []
+    },
+    "docs/qa/2026-12-10-pacing-28-report.md": {
+      "overview": "Explains the density-invariant arc-length fix and compares consumption measurements before and after the change.",
+      "sections": []
+    },
+    "docs/qa/2026-12-23-dense-plasma-pacing.md": {
+      "overview": "Reports completed scene-paint measurements from installed Plasma containments on dense fixtures, with reproduction commands and follow-up checks on updated transport and paint behavior.",
+      "sections": []
+    },
+    "docs/qa/2026-12-23-dense-wallpaper-handoff.md": {
+      "overview": "Records installed wallpaper verification for the dense renderer, covering native Stars, textured Nebulae, and installed multi-output behavior.",
+      "sections": []
+    },
+    "runtime/README.md": {
+      "overview": "Documents the disposable nested-Plasma harness, installed layout, evidence outputs, and ways to reproduce runtime checks.",
+      "sections": []
+    },
+    "runtime/dbus-discovery-probe.sh": {
+      "overview": "Compares D-Bus activation discovery when a service descriptor exists before startup and when it appears after startup.",
+      "sections": []
+    },
+    "runtime/installed-plasma-smoke.sh": {
+      "overview": "Stages the wallpaper, starts a disposable installed-style Plasma session, and collects evidence from activation, native Star and Nebula drawing, and multi-output seam behavior.",
+      "sections": []
+    },
+    "runtime/measure-dense-plasma.sh": {
+      "overview": "Measures completed dense scene paints in installed Plasma containments and collects reproducible tick-aligned evidence.",
+      "sections": []
+    },
+    "runtime/measure-paced-frames.sh": {
+      "overview": "Runs the frame probe under a nested Wayland compositor across viewport and stress configurations and records presented-frame timings.",
+      "sections": []
+    },
+    "runtime/nested-plasma-check.sh": {
+      "overview": "Builds and installs into an isolated prefix, then orchestrates a private D-Bus and KWin session for wallpaper loading, topology, rendering, and speed assertions.",
+      "sections": []
+    },
+    "runtime/self-test.sh": {
+      "overview": "Forces a failed runtime check to prove that both the harness exit status and its written summary report failure.",
+      "sections": []
+    },
+    "runtime/viewer/layouts/baseline-1080p.json": {
+      "overview": "Defines one 1920\u00d71080 Virtual output at 1\u00d7 speed, with the standard deterministic scene seed.",
+      "sections": []
+    },
+    "runtime/viewer/layouts/baseline-dual-1080p.json": {
+      "overview": "Defines two adjacent 1920\u00d71080 Virtual outputs spanning negative and nonnegative World coordinates, with the standard seed at 3\u00d7 speed.",
+      "sections": []
+    },
+    "runtime/viewer/layouts/dual-4k-seam.json": {
+      "overview": "Preset that loads 2 virtual 3840 \u00d7 2160 outputs in a single horizontal pair, with seed 24301 and normal simulation speed.",
+      "sections": []
+    },
+    "runtime/viewer/layouts/quad-2x2-1440p.json": {
+      "overview": "Preset that loads 4 virtual 2560 \u00d7 1440 outputs in a two-by-two grid, with seed 24301 and normal simulation speed.",
+      "sections": []
+    },
+    "runtime/viewer/layouts/triple-1080-row.json": {
+      "overview": "Preset that loads 3 virtual 1920 \u00d7 1080 outputs in a single horizontal row, with seed 24301 and normal simulation speed.",
+      "sections": []
+    },
+    "tests/run-installed-smoke.sh": {
+      "overview": "Stages a temporary package install, checks the bundled QML import and optional Plasma root, then verifies activation against the installed WorldService executable.",
+      "sections": []
+    },
+    "tests/run-qml-bridge.sh": {
+      "overview": "Starts WorldService in a private session, waits for the bus name, and drives the QML bridge integration test.",
+      "sections": []
+    },
+    "tests/run-worldservice-activation.sh": {
+      "overview": "Stages the installed activation descriptor in a private data directory and runs the v1.1 WorldService activation client.",
+      "sections": []
+    },
+    "tests/run-worldservice-clients.sh": {
+      "overview": "Runs WorldService client checks in a private D-Bus session, coordinating service readiness before clients attach.",
+      "sections": []
+    },
+    "tests/run-worldservice-lifecycle.sh": {
+      "overview": "Runs live client scenarios for object removal, a new Cycle, and authority loss on the disposable session bus.",
+      "sections": []
+    },
+    ".forgejo/workflows/ci.yml": {
+      "overview": "Builds the core, service, and QML clients with Qt 6, checks install boundaries and the CTest inventory, and runs the headless suites.",
+      "sections": []
+    },
+    "docs/perf/2026-12-10-paced-frames.md": {
+      "overview": "Reports composed-renderer frame pacing for baseline and stress configurations on a nested compositor.",
+      "sections": []
+    },
+    "docs/perf/2026-12-10-renderer-perf-29.md": {
+      "overview": "Attributes composition cost with ablation runs and reports before-and-after measurements for the renderer optimization.",
+      "sections": []
+    },
+    "docs/perf/raw/perf-20261210T175022Z/results.jsonl": {
+      "overview": "Stores per-configuration raw presented-frame results for the first December 10 pacing run.",
+      "sections": []
+    },
+    "docs/perf/raw/perf-20261210T175022Z/summary.txt": {
+      "overview": "Records the compact results and verdicts for the first December 10 pacing run.",
+      "sections": []
+    },
+    "docs/perf/raw/perf-20261210T175831Z/results.jsonl": {
+      "overview": "Stores machine-readable results for the single-output pacing rerun.",
+      "sections": []
+    },
+    "docs/perf/raw/perf-20261210T175831Z/summary.txt": {
+      "overview": "Summarizes the measured single-output pacing rerun.",
+      "sections": []
+    },
+    "docs/perf/raw/perf29-ablation.jsonl": {
+      "overview": "Stores raw rendering ablation measurements used to attribute the composition cost.",
+      "sections": []
+    },
+    "docs/qa/2026-12-23-installed-merger-coalescence.webp": {
+      "overview": "Records the installed wallpaper at merger coalescence for the visual parity review.",
+      "sections": []
+    },
+    "docs/visual-baseline/Capture.qml": {
+      "overview": "Advances the Viewer to simulation milestones and saves rendered frames from one or two virtual outputs.",
+      "sections": []
+    },
+    "docs/visual-baseline/README.md": {
+      "overview": "Describes the Viewer capture procedure, named simulation milestones, and the single-output and seam comparisons.",
+      "sections": []
+    },
+    "package/contents/config/main.xml": {
+      "overview": "Declares the Plasma wallpaper Speed setting and its default for the settings and runtime QML roots.",
+      "sections": []
+    },
+    "package/contents/ui/components/BackgroundLayer.qml": {
+      "overview": "Draws the static background gradient under a View and repaints it when the renderer requests a background refresh.",
+      "sections": []
+    },
+    "package/contents/ui/components/CentralMassLayer.qml": {
+      "overview": "Draws central masses and black holes with quality-dependent silhouettes and glow, sharing extent-based clipping with the other object layers.",
+      "sections": []
+    },
+    "package/contents/ui/components/ComposedRenderer.qml": {
+      "overview": "Composes backdrop, cloud, mass, and Star layers for a View. FrameMeter controls quality, and the object layers share a Canvas.",
+      "sections": []
+    },
+    "package/contents/ui/components/DeepField.qml": {
+      "overview": "Tiles two decorative backdrop textures at different drift speeds and derives their phase from each View\u2019s World origin.",
+      "sections": []
+    },
+    "package/contents/ui/components/DeepFieldClock.qml": {
+      "overview": "Provides a common animation time for the decorative field so adjacent Views drift together.",
+      "sections": []
+    },
+    "package/contents/ui/components/FrameMeter.qml": {
+      "overview": "Samples Qt Quick frame timing, reports rolling statistics, and adjusts quality using asymmetric degrade and recovery thresholds.",
+      "sections": []
+    },
+    "package/contents/ui/components/NebulaLayer.qml": {
+      "overview": "Paints galaxy light, nebulae, and supernova remnants with quality-dependent gradients and textures under a shared View clip rule.",
+      "sections": []
+    },
+    "package/contents/ui/components/README.md": {
+      "overview": "Documents WorldView, shared component registration, renderer inputs, and quality and performance controls.",
+      "sections": []
+    },
+    "package/contents/ui/components/StarLayer.qml": {
+      "overview": "Paints the Canvas Star fallback with quantized additive glow and uses drawn extent to include seam-straddling Stars in each intersecting View.",
+      "sections": []
+    },
+    "package/contents/ui/components/qmldir": {
+      "overview": "Registers the sibling QML components for shared use by the wallpaper, Viewer, and offscreen probes.",
+      "sections": []
+    },
+    "package/contents/ui/configGeneral.qml": {
+      "overview": "Exposes Plasma's Speed setting and forwards changes to the running WorldService.",
+      "sections": []
+    },
+    "package/metadata.json": {
+      "overview": "Identifies the wallpaper KPackage and its Plasma plugin metadata.",
+      "sections": []
+    },
+    "prototype/RUN.md": {
+      "overview": "Lists commands for opening the standalone visual experiments.",
+      "sections": []
+    },
+    "prototype/black-hole-cycle.qml": {
+      "overview": "Previews black-hole endgame behavior and visual transitions between Cycles in an isolated QML sketch.",
+      "sections": []
+    },
+    "prototype/colliding-galaxies.qml": {
+      "overview": "Experiments with rendering colliding galaxies in a standalone QML sketch.",
+      "sections": []
+    },
+    "prototype/display-world.html": {
+      "overview": "Demonstrates one continuous World clipped into four display views using browser-rendered canvases.",
+      "sections": []
+    },
+    "prototype/galaxy-swarm.qml": {
+      "overview": "Previews a galaxy of orbiting stars around a central mass in standalone QML.",
+      "sections": []
+    },
+    "runtime/activation-views.py": {
+      "overview": "Reads a live WorldService snapshot and prints the configured view union for activation checks.",
+      "sections": []
+    },
+    "runtime/check-installed-seam.py": {
+      "overview": "Checks the installed-wallpaper smoke evidence for matching visible bodies on both sides of the seam.",
+      "sections": []
+    },
+    "runtime/check-motion.py": {
+      "overview": "Compares two captured frames and counts lit pixels without nearby matches to detect actual object movement.",
+      "sections": []
+    },
+    "runtime/check-real-seam.py": {
+      "overview": "Checks seam windows of neighboring containment screenshots to verify one real simulated body's glow appears on both sides.",
+      "sections": []
+    },
+    "runtime/check-slicing.py": {
+      "overview": "Checks screenshots against colored fixture objects to prove that each containment shows only its own viewport slice.",
+      "sections": []
+    },
+    "runtime/fixtures/scene-69.json": {
+      "overview": "Stores a captured WorldService snapshot as the 69-star scene for the frame-pacing probe.",
+      "sections": []
+    },
+    "runtime/generate-deep-field.py": {
+      "overview": "Generates deterministic tileable Star and distant-Galaxy backdrop textures.",
+      "sections": []
+    },
+    "runtime/generate-nebula-textures.py": {
+      "overview": "Generates procedural colorable nebula and galaxy morphology textures for the renderer.",
+      "sections": []
+    },
+    "runtime/image-overlap.py": {
+      "overview": "Compares selected pixel content in two containment images without applying World offsets.",
+      "sections": []
+    },
+    "runtime/image-world-overlap.py": {
+      "overview": "Aligns containment screenshots in World coordinates and reports their content overlap.",
+      "sections": []
+    },
+    "runtime/installed-import-probe.qml": {
+      "overview": "Loads the package-relative native extension and verifies QML type registration, signed-origin Star pixels, and texture availability.",
+      "sections": []
+    },
+    "runtime/installed-live-probe.qml": {
+      "overview": "Runs the installed WorldView against a live WorldService, checking tick advancement and visible native Star rendering.",
+      "sections": []
+    },
+    "runtime/output-probe.qml": {
+      "overview": "Lists Qt-visible output names, logical dimensions and origins, and device-pixel ratios from the nested compositor.",
+      "sections": []
+    },
+    "runtime/probe-worldservice.py": {
+      "overview": "Publishes deterministic D-Bus World1 fixtures for seam and dense-Star rendering probes.",
+      "sections": []
+    },
+    "runtime/real-seam-crossing.py": {
+      "overview": "Searches the live simulation for a body spanning the display seam, then slows motion for consistent containment captures.",
+      "sections": []
+    },
+    "runtime/settings-probe.qml": {
+      "overview": "Drives the installed wallpaper settings page and verifies that changes reach WorldService over D-Bus.",
+      "sections": []
+    },
+    "runtime/summarize-dense-plasma.py": {
+      "overview": "Summarizes dense Plasma frame traces and validates that benchmark timing windows and image captures contain usable evidence.",
+      "sections": []
+    },
+    "runtime/summarize-visual-parity.py": {
+      "overview": "Summarizes comparison traces and checks matched screenshots from the installed wallpaper and Viewer.",
+      "sections": []
+    },
+    "runtime/viewer/DenseStars.qml": {
+      "overview": "Adapts the native dense-Star scene-graph renderer to the Viewer\u2019s WorldView component interface.",
+      "sections": []
+    },
+    "runtime/viewer/PanelButton.qml": {
+      "overview": "Implements the developer viewer's flat tool control using Qt Quick primitives.",
+      "sections": []
+    },
+    "runtime/viewer/README.md": {
+      "overview": "Explains running the Viewer, arranging virtual outputs, targeting simulation milestones, and reproducing shared wallpaper visuals.",
+      "sections": []
+    },
+    "runtime/viewer/viewer.qml": {
+      "overview": "Hosts the Viewer\u2019s virtual desktop, coordinates common playback state, and supports output editing, layout presets, zoom, and fit.",
+      "sections": []
+    },
+    "src/core/CMakeLists.txt": {
+      "overview": "Builds the Qt-free simulation and View model as a reusable core library.",
+      "sections": []
+    },
+    "src/qmlbridge/CMakeLists.txt": {
+      "overview": "Builds the native QML plugin and installs both a URI-based module and the wallpaper-local directory import.",
+      "sections": []
+    },
+    "src/qmlbridge/README.md": {
+      "overview": "Documents the bridge types, QScreen-backed topology provider, and the installed and build-tree import layouts.",
+      "sections": []
+    },
+    "src/qmlbridge/qmldir": {
+      "overview": "Declares the native QML module and names the plugin Qt loads for its registered bridge types.",
+      "sections": []
+    },
+    "src/qmlbridge/qmldir.package": {
+      "overview": "Declares the native extension for the wallpaper-local QML directory import.",
+      "sections": []
+    },
+    "tests/core/CMakeLists.txt": {
+      "overview": "Builds and registers the simulation-core regression executables with CTest.",
+      "sections": []
+    },
+    "tests/qml-bridge-integration.qml": {
+      "overview": "Exercises the native QML client on a private session bus and checks state advancement and decoded render frames.",
+      "sections": []
+    },
+    "tests/qml-components/fixtures.js": {
+      "overview": "Builds fresh render-object fixtures for viewport clipping, mixed composition, clouds, and central-mass tests.",
+      "sections": []
+    },
+    "tests/qml-components/tst_backgroundlayer.qml": {
+      "overview": "Checks background painting behavior and the continuity of the decorative field across World offsets.",
+      "sections": []
+    },
+    "tests/qml-components/tst_centralmasslayer.qml": {
+      "overview": "Checks that the central-mass layer selects and counts central masses and black holes separately.",
+      "sections": []
+    },
+    "tests/qml-components/tst_composedrenderer.qml": {
+      "overview": "Loads the real four-layer composition offscreen and checks kind routing, paint completion, and shared quality behavior.",
+      "sections": []
+    },
+    "tests/qml-components/tst_composition.qml": {
+      "overview": "Tests the four render layers together and checks that their painted object families remain disjoint.",
+      "sections": []
+    },
+    "tests/qml-components/tst_framemeter.qml": {
+      "overview": "Feeds synthetic timings to verify frame statistics and the quality controller's asymmetric hysteresis.",
+      "sections": []
+    },
+    "tests/qml-components/tst_mainload.qml": {
+      "overview": "Loads the wallpaper root and checks WorldView initialization with the native client disconnected.",
+      "sections": []
+    },
+    "tests/qml-components/tst_nebulalayer.qml": {
+      "overview": "Checks cloud-kind selection, clipping, and quality changes in the nebula layer.",
+      "sections": []
+    },
+    "tests/qml-components/tst_seam_continuity.qml": {
+      "overview": "Exercises adjacent WorldViews over one shared frame and checks that bodies crossing their common edge remain visible.",
+      "sections": []
+    },
+    "tests/qml-components/tst_starlayer.qml": {
+      "overview": "Checks visible-star filtering and the half-open viewport, along with quality-dependent glow and scale.",
+      "sections": []
+    },
+    "tests/qml-components/tst_viewerload.qml": {
+      "overview": "Loads Viewer and VirtualOutput offscreen using the shared components and tests initialization, layout, and render wiring.",
+      "sections": []
+    },
+    "tests/qml-components/tst_worldview.qml": {
+      "overview": "Verifies the renderer contract of the shared WorldView, including frame-source updates and state presentation.",
+      "sections": []
+    },
+    "tests/tst_screentopology.cpp": {
+      "overview": "Cross-checks ScreenTopologySource against QGuiApplication screens, including deterministic IDs and startup speed ownership.",
+      "sections": []
+    },
+    "tests/tst_topology.cpp": {
+      "overview": "Verifies signed-logical geometry, mixed DPR, half-open clipping, valid-output filtering, and atomic topology changes.",
+      "sections": []
+    },
+    "tests/viewer_qmltest.cpp": {
+      "overview": "Bootstraps the Viewer Quick Test runner and initializes the native types needed by offscreen Viewer tests.",
+      "sections": []
+    },
+    "tests/world-coordinate-harness.qml": {
+      "overview": "Exercises representative World-coordinate transforms and display fixtures in the QML test runner.",
+      "sections": []
+    },
+    "tests/worldservice-client-cpp.cpp": {
+      "overview": "Uses Qt D-Bus to decode live WorldService snapshots and validate advancement and object identity.",
+      "sections": []
+    },
+    "tests/worldservice-client.qml": {
+      "overview": "Records that the earlier QML client proof was superseded by the project bridge.",
+      "sections": []
+    },
+    "tests/worldservice_owner_rejection.cpp": {
+      "overview": "Starts competing WorldService processes and checks that the initial owner retains the bus name and continues publishing.",
+      "sections": []
+    }
+  }
+}
