@@ -8,6 +8,7 @@
 #pragma once
 
 #include "core/vec2.h"
+#include "core/world_geometry.h"
 
 #include <cstddef>
 #include <string>
@@ -37,22 +38,6 @@ struct DisplayRect {
     }
 };
 
-// Axis-aligned bounding rectangle of the World, in logical desktop coordinates.
-struct WorldBounds {
-    double minX = 0.0;
-    double minY = 0.0;
-    double maxX = 0.0;
-    double maxY = 0.0;
-
-    double width() const { return maxX - minX; }
-    double height() const { return maxY - minY; }
-    double area() const { return width() * height(); }
-    bool contains(double wx, double wy) const
-    {
-        return wx >= minX && wx <= maxX && wy >= minY && wy <= maxY;
-    }
-};
-
 // The set of enabled displays that defines one continuous World.
 class Topology {
 public:
@@ -74,6 +59,7 @@ public:
     // (#23): population scales with the screen area a user actually sees, not
     // with the gap-inflated bounding rectangle.
     double coveredArea() const;
+    WorldGeometry worldGeometry() const;
 
     // Index of the display whose rectangle contains the World point, or -1.
     int displayContaining(double wx, double wy) const;

@@ -6,24 +6,17 @@
 
 namespace galactic {
 
-WorldSizing computeWorldSizing(const Topology &topology, const DensityConfig &config)
+WorldSizing computeWorldSizing(const WorldGeometry &geometry, const DensityConfig &config)
 {
     WorldSizing sizing;
-    if (!topology.isValid()) {
+    if (!geometry.isValid()) {
         return sizing;
     }
 
-    sizing.bounds = topology.bounds();
+    sizing.bounds = geometry.bounds;
     sizing.density = config.starsPerLogicalPixelSquared;
-
-    // Population scales with the display area a user actually sees. The World
-    // extents stay the bounding rectangle (gaps preserved for traversal), but
-    // a gap must not inflate the expected object count (#23).
-    const double area = topology.coveredArea();
+    const double area = geometry.coveredArea;
     sizing.coveredArea = area;
-    if (area <= 0.0) {
-        return sizing;
-    }
 
     // Expected star count scales linearly with World area at constant density.
     const double rawStars = area * config.starsPerLogicalPixelSquared;

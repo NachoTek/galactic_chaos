@@ -346,17 +346,17 @@ double blackHoleCaptureRadius(const BlackHole &blackHole, const WorldConfig &con
     return std::max(scaled, config.blackHoleCaptureRadiusMin);
 }
 
-World World::generate(const Topology &topology, std::uint64_t seed, const WorldConfig &config)
+World World::generate(const WorldGeometry &geometry, std::uint64_t seed, const WorldConfig &config)
 {
     World world;
     world.seed_ = seed;
-    world.topology_ = topology;
+    world.geometry_ = geometry;
     world.config_ = config;
     world.cycle_ = Cycle(config.cycle);
-    world.sizing_ = computeWorldSizing(topology, config.density);
+    world.sizing_ = computeWorldSizing(geometry, config.density);
     world.rng_ = Rng(seed);
 
-    if (!topology.isValid() || world.sizing_.expectedStars == 0) {
+    if (world.sizing_.expectedStars == 0) {
         return world;
     }
 
@@ -1733,7 +1733,7 @@ void World::restartUniverse()
     std::vector<Event> carried = std::move(events_);
     const std::uint64_t carriedCount = eventsAppended_;
 
-    World fresh = generate(topology_, nextSeed, config_);
+    World fresh = generate(geometry_, nextSeed, config_);
     fresh.tick_ = keepTick;
     fresh.elapsed_ = keepElapsed;
     fresh.cycle_ = continued;

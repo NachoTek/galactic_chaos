@@ -236,7 +236,8 @@ void WorldService::generate(const galactic::Topology &topology)
     m_views = topologyViewList(topology);
     if (const auto *visual = std::get_if<galactic::VisualSceneSettings>(&m_config)) {
         m_sim = std::make_unique<gc::SimulationHost>(
-            galactic::makeVisualWorld(topology, m_seed, visual->density, visual->scene, visual->config));
+            galactic::makeVisualWorld(topology.worldGeometry(), m_seed, visual->density,
+                                      visual->scene, visual->config));
         m_nativeStars = visual->density >= galactic::kNativeStarDensity;
     } else {
         m_sim = std::make_unique<gc::SimulationHost>(

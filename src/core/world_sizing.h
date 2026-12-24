@@ -36,9 +36,12 @@ struct WorldSizing {
     double galaxyRadius = 0.0;     // nominal swarm radius in logical pixels
 };
 
-// Compute World sizing from a topology at constant density. Extents are the
-// union bounding rectangle (gaps preserved); the star count is proportional to
-// the covered display area, not to the bounding rectangle.
-WorldSizing computeWorldSizing(const Topology &topology, const DensityConfig &config = {});
+// Compute sizing for explicit World geometry at constant density.
+WorldSizing computeWorldSizing(const WorldGeometry &geometry, const DensityConfig &config = {});
+
+inline WorldSizing computeWorldSizing(const Topology &topology, const DensityConfig &config = {})
+{
+    return computeWorldSizing(topology.worldGeometry(), config);
+}
 
 } // namespace galactic

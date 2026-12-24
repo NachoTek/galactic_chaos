@@ -38,22 +38,22 @@ inline bool parseVisualScene(std::string_view name, VisualScene &scene)
 }
 
 // The Viewer, WorldService and performance probe share these seeded scenes.
-inline World makeVisualWorld(const Topology &topology, std::uint64_t seed,
+inline World makeVisualWorld(const WorldGeometry &geometry, std::uint64_t seed,
                              int densityMultiplier, VisualScene scene, WorldConfig config = {})
 {
     config.visualPrototype = true;
     config.density.maxStars = 84000;
     config.density.starsPerLogicalPixelSquared *= densityMultiplier;
-    if (scene == VisualScene::Survey || !topology.isValid()) {
-        return World::generate(topology, seed, config);
+    if (scene == VisualScene::Survey || !geometry.isValid()) {
+        return World::generate(geometry, seed, config);
     }
 
-    config.density.galaxiesPerLogicalPixelSquared = 2.0 / topology.coveredArea();
+    config.density.galaxiesPerLogicalPixelSquared = 2.0 / geometry.coveredArea;
     config.density.starsPerLogicalPixelSquared =
-        std::max(40.0, 35.0 * densityMultiplier) / topology.coveredArea();
+        std::max(40.0, 35.0 * densityMultiplier) / geometry.coveredArea;
     const bool merger = scene == VisualScene::Merger;
     const bool starburstDemo = scene == VisualScene::Starburst || scene == VisualScene::StarburstPoor;
-    const WorldBounds bounds = topology.bounds();
+    const WorldBounds bounds = geometry.bounds;
     const Vec2 midpoint{(bounds.minX + bounds.maxX) * 0.5, (bounds.minY + bounds.maxY) * 0.5};
     config.galaxyMergeRadiusFactor = merger ? 0.40 : 0.0;
     config.enableBlackHoles = false;
@@ -69,9 +69,9 @@ inline World makeVisualWorld(const Topology &topology, std::uint64_t seed,
         config.dust.nebulaFocus = midpoint - Vec2{offset, 0.0};
         config.dust.starFormationDustCost = 3.0;
         config.dust.dustPerLogicalPixelSquared =
-            scene == VisualScene::StarburstPoor ? 32.0 / topology.coveredArea() : 1.0 / 2000.0;
+            scene == VisualScene::StarburstPoor ? 32.0 / geometry.coveredArea : 1.0 / 2000.0;
     }
-    World world = World::generate(topology, seed, config);
+    World world = World::generate(geometry, seed, config);
 
     const double radius = world.sizing().galaxyRadius;
     for (std::size_t i = 0; i < world.galaxies().size(); ++i) {
@@ -91,6 +91,12 @@ inline World makeVisualWorld(const Topology &topology, std::uint64_t seed,
         }
     }
     return world;
+}
+
+inline World makeVisualWorld(const Topology &topology, std::uint64_t seed,
+                             int densityMultiplier, VisualScene scene, WorldConfig config = {})
+{
+    return makeVisualWorld(topology.worldGeometry(), seed, densityMultiplier, scene, config);
 }
 
 } // namespace galactic

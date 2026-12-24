@@ -193,10 +193,10 @@ void ViewerWorld::regenerate()
     }
     // Fresh-session semantics: a brand-new World sized from this topology
     // (computeWorldSizing runs inside generate), elapsed reset to zero.
-    const galactic::Topology topology(std::move(displays));
+    const auto geometry = galactic::Topology(std::move(displays)).worldGeometry();
     world_ = std::make_unique<galactic::World>(densityMultiplier_ > 0
-        ? galactic::makeVisualWorld(topology, seed_, densityMultiplier_, visualScene_)
-        : galactic::World::generate(topology, seed_));
+        ? galactic::makeVisualWorld(geometry, seed_, densityMultiplier_, visualScene_)
+        : galactic::World::generate(geometry, seed_));
     targetSeconds_ = 0.0;
     emit statusChanged();
     publish();

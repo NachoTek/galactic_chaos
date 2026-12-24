@@ -90,6 +90,14 @@ double Topology::coveredArea() const
     return total;
 }
 
+WorldGeometry Topology::worldGeometry() const
+{
+    if (!isValid()) {
+        return {};
+    }
+    return {bounds(), coveredArea()};
+}
+
 int Topology::displayContaining(double wx, double wy) const
 {
     for (std::size_t i = 0; i < displays_.size(); ++i) {

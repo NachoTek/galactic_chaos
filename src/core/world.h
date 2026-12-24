@@ -159,9 +159,13 @@ double blackHoleCaptureRadius(const BlackHole &blackHole, const WorldConfig &con
 
 class World {
 public:
-    // Create a seeded World sized from the topology. Deterministic for a given
-    // seed, topology and config.
-    static World generate(const Topology &topology, std::uint64_t seed, const WorldConfig &config = {});
+    // Create a seeded World from explicit geometry. Invalid geometry yields an
+    // empty World. A given geometry, seed and config produce the same World.
+    static World generate(const WorldGeometry &geometry, std::uint64_t seed, const WorldConfig &config = {});
+    static World generate(const Topology &topology, std::uint64_t seed, const WorldConfig &config = {})
+    {
+        return generate(topology.worldGeometry(), seed, config);
+    }
 
     // Advance one fixed timestep, appending events to events().
     void step();
@@ -172,7 +176,6 @@ public:
     std::uint64_t tick() const { return tick_; }
     double elapsedSeconds() const { return elapsed_; }
     const WorldSizing &sizing() const { return sizing_; }
-    const Topology &topology() const { return topology_; }
     const WorldConfig &config() const { return config_; }
 
     const std::vector<Galaxy> &galaxies() const { return galaxies_; }
@@ -289,7 +292,7 @@ private:
     double elapsed_ = 0.0;
     std::uint64_t nextObjectId_ = 1;
     WorldSizing sizing_;
-    Topology topology_;
+    WorldGeometry geometry_;
     std::vector<Galaxy> galaxies_;
     std::vector<Nebula> nebulae_;
     std::vector<BlackHole> blackHoles_;

@@ -52,7 +52,7 @@ _Avoid_: Loop, reset
 The opening event of a **Cycle**, when the new **World** begins in a dust-filled state.
 
 **World**:
-One simulated space that spans all monitors. Each display shows a section of it, and objects can move across display boundaries.
+One simulated space with a defined size. A **View** shows a region of the **World**, and objects can move between adjacent **Views**. The wallpaper shares one **World** across its displays.
 _Avoid_: Desktop, wallpaper canvas
 
 ### Viewing

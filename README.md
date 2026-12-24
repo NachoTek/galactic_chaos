@@ -13,6 +13,32 @@ rasterisation and the endgame tuning are still open — see
 [`docs/render-performance.md`](docs/render-performance.md) and
 [`docs/qa/2026-12-10-compliance-matrix.md`](docs/qa/2026-12-10-compliance-matrix.md).
 
+## Headless engine
+
+Configure and test the C++17 engine without Qt or KDE.
+
+```sh
+cmake -S . -B build-core -DGALACTIC_CORE_ONLY=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build-core --parallel
+ctest --test-dir build-core --output-on-failure
+```
+
+A client links `galactic-core`, supplies World geometry and a seed, advances the
+simulation, and consumes a complete Frame in World coordinates.
+
+```cpp
+#include "core/viewmodel.h"
+
+auto world = galactic::World::generate(galactic::WorldGeometry::rectangle(1920, 1080), 42);
+world.step();
+auto frame = galactic::buildViewModel(world);
+```
+
+The [Viewer](runtime/viewer/README.md) is an in-process proof-of-concept client.
+Plasma and the Viewer derive their default World geometry from display
+coverage. A standalone client can choose its World size independently of the
+window it renders into.
+
 ## Requirements
 
 - KDE Plasma 6 (the QML contract floor is 6.0; host and CI testing today is on

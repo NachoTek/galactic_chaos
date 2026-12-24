@@ -179,7 +179,7 @@ int main()
         CHECK(adjacentWorld.starCount() == gappedWorld.starCount());
         CHECK(adjacentWorld.galaxies().size() == gappedWorld.galaxies().size());
         // Different bounds still hold the two universes apart.
-        CHECK(adjacentWorld.topology().bounds().width() != gappedWorld.topology().bounds().width());
+        CHECK(adjacentWorld.sizing().bounds.width() != gappedWorld.sizing().bounds.width());
     }
 
     // --- #23: overlapping (cloned) outputs are not double-counted ----------

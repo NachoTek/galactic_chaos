@@ -83,7 +83,7 @@ QVariantMap tombstonesToMap(std::uint64_t id, galactic::RenderKind kind)
 
 SimulationHost::SimulationHost(const galactic::Topology &topology, std::uint64_t seed,
                                const galactic::WorldConfig &config)
-    : SimulationHost(galactic::World::generate(topology, seed, config))
+    : SimulationHost(galactic::World::generate(topology.worldGeometry(), seed, config))
 {
 }
 

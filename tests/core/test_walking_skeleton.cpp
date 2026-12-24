@@ -36,8 +36,16 @@ int main()
     const Topology topology = oneDisplay();
     const WorldConfig config;
 
-    // A seeded World generates objects sized from the topology.
-    World world = World::generate(topology, 42, config);
+    // A headless client supplies the World size without a display topology.
+    const auto geometry = WorldGeometry::rectangle(1920.0, 1080.0);
+    World world = World::generate(geometry, 42, config);
+    const World displayWorld = World::generate(topology, 42, config);
+    CHECK(world.stateDigest() == displayWorld.stateDigest());
+    CHECK_NEAR(world.initialDust(), displayWorld.initialDust(), 1e-9);
+    const RenderFrame initialFrame = buildViewModel(world);
+    CHECK_NEAR(initialFrame.worldBounds.width(), 1920.0, 1e-9);
+    CHECK_NEAR(initialFrame.worldBounds.height(), 1080.0, 1e-9);
+    CHECK(World::generate(WorldGeometry::rectangle(-1.0, 1080.0), 42).galaxies().empty());
     CHECK(world.seed() == 42);
     CHECK(world.galaxies().size() > 0);
     CHECK(world.starCount() == world.sizing().expectedStars);
@@ -71,7 +79,7 @@ int main()
         WorldConfig restarting = config;
         restarting.cycle.endgameDustFraction = 1.0;
         restarting.cycle.collapseDurationSeconds = kFixedTimestepSeconds;
-        World busy = World::generate(topology, 42, restarting);
+        World busy = World::generate(geometry, 42, restarting);
         // Read the log through a cursor the whole way, as the cycle tests do.
         std::vector<Event> read;
         World::EventCursor cursor = busy.eventCursor();
@@ -87,6 +95,10 @@ int main()
         CHECK(busy.events().size() <= kMaxEventLogEntries);
         CHECK(!busy.events().empty() && busy.events().back().kind == EventKind::BigBang); // the newest stayed
         CHECK(read.size() == busy.eventCursor()); // the cursor lost nothing across the wraps
+        CHECK(busy.cycle().cycleIndex() > 0);
+        const RenderFrame restartedFrame = buildViewModel(busy);
+        CHECK_NEAR(restartedFrame.worldBounds.width(), initialFrame.worldBounds.width(), 1e-9);
+        CHECK_NEAR(restartedFrame.worldBounds.height(), initialFrame.worldBounds.height(), 1e-9);
     }
 
     // Determinism: same seed and same steps => identical state and events.
