@@ -7,6 +7,8 @@
 // property. No D-Bus, no Plasma session: see runtime/viewer/README.md.
 //
 // usage: galactic-chaos-viewer [--layout FILE] [--seed N] [--qml FILE]
+#include "core/visualscene.h"
+#include "render/densestarfield.h"
 #include "viewerworld.h"
 
 #include <QCommandLineOption>
@@ -68,7 +70,16 @@ int main(int argc, char *argv[])
     const QCommandLineOption qmlOption(QStringLiteral("qml"),
                                        QStringLiteral("Viewer QML override."),
                                        QStringLiteral("file"));
-    parser.addOptions({layoutOption, seedOption, qmlOption});
+    const QCommandLineOption densityOption(QStringLiteral("density"),
+        QStringLiteral("Prototype Star density multiplier (0 uses the baseline)."),
+        QStringLiteral("0-1200"), QString::number(galactic::kDefaultVisualDensity));
+    const QCommandLineOption sceneOption(QStringLiteral("scene"),
+        QStringLiteral("Prototype scene: survey, passage, merger, starburst, or starburst-poor."),
+        QStringLiteral("name"), QStringLiteral("survey"));
+    const QCommandLineOption qualityOption(QStringLiteral("quality"),
+        QStringLiteral("Prototype quality (0 full, 1 balanced, 2 low, -1 adaptive)."),
+        QStringLiteral("level"), QStringLiteral("0"));
+    parser.addOptions({layoutOption, seedOption, qmlOption, densityOption, sceneOption, qualityOption});
     parser.process(app);
 
     const QString qmlPath = parser.isSet(qmlOption) ? parser.value(qmlOption)
@@ -99,8 +110,24 @@ int main(int argc, char *argv[])
         world.setSeed(seed);
     }
 
+    bool validDensity = false;
+    const int density = parser.value(densityOption).toInt(&validDensity);
+    bool validQuality = false;
+    const int quality = parser.value(qualityOption).toInt(&validQuality);
+    galactic::VisualScene scene;
+    if (!validQuality || quality < -1 || quality > 2 || !validDensity || density < 0 || density > galactic::kMaxVisualDensity
+        || !galactic::parseVisualScene(parser.value(sceneOption).toStdString(), scene)
+        || (density == 0 && scene != galactic::VisualScene::Survey)) {
+        std::fprintf(stderr, "viewer: choose a valid prototype scene, density, and quality\n");
+        return 2;
+    }
+    world.setVisualScene(scene, density);
+
+    qmlRegisterType<DenseStarField>("GalacticChaos.Viewer", 1, 0, "DenseStarField");
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty(QStringLiteral("viewerWorld"), &world);
+    engine.rootContext()->setContextProperty(QStringLiteral("viewerQuality"),
+        density > 0 || parser.isSet(qualityOption) ? quality : -1);
     engine.load(QUrl::fromLocalFile(qmlPath));
     if (engine.rootObjects().isEmpty()) {
         std::fprintf(stderr, "viewer: failed to load %s\n", qPrintable(qmlPath));

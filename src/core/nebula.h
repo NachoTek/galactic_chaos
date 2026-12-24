@@ -8,6 +8,7 @@
 #include "core/vec2.h"
 
 #include <cstdint>
+#include <optional>
 
 namespace galactic {
 
@@ -25,7 +26,7 @@ struct DustConfig {
     // stranded below the formation cost.
     double starFormationDustCost = 50.0;
     // Mean wall-clock interval between formation attempts, in simulation
-    // seconds. Larger is rarer. <= 0 disables star formation. This is the
+    // seconds. Larger is rarer. <= 0 disables ordinary formation. This is the
     // pacing knob for the ~1 h dust-extinction target (#26); it is calibrated
     // on the built-in two-output default topology (~80 objects).
     double starFormationMeanIntervalSeconds = 85.0;
@@ -37,8 +38,12 @@ struct DustConfig {
     // keeps the fraction of dust spent per second constant: one output no
     // longer drains twice as fast, three no longer take half again as long.
     double starFormationReferenceArea = 2.0 * 1920.0 * 1080.0;
+    // Simulation seconds between births in a Starburst. <= 0 disables bursts.
+    double starburstIntervalSeconds = 1.5;
     // Nebula visual radius as a fraction of the World's shorter side.
     double nebulaRadiusFactor = 0.12;
+    // A seeded scene can gather its starting Nebulae around a World position.
+    std::optional<Vec2> nebulaFocus;
 
     // --- Galaxy formation during the run (#27) ---------------------------
     // A sufficiently massive nebula condenses into a new galaxy once its
@@ -70,6 +75,9 @@ struct Nebula {
     bool depletedReported = false;
     // This nebula already condensed into a new galaxy (#27).
     bool galaxySeeded = false;
+    // Absolute simulation times, both zero outside a Starburst.
+    double starburstEndsAt = 0.0;
+    double nextStarburstBirthAt = 0.0;
 
     // 0..1 fade driven by how much dust is left.
     double brightness() const

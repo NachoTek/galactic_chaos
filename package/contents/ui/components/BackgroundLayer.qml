@@ -10,6 +10,8 @@ Item {
     id: layer
 
     property int qualityLevel: 0
+    property real viewX: 0
+    property real viewY: 0
     property color topColor: "#0a1024"
     property color bottomColor: "#04060c"
     // The colour black holes punch their horizon to; keep in sync with
@@ -81,5 +83,10 @@ Item {
             ++layer.paintCount
             layer.repainted()
         }
+    }
+    DeepField {
+        anchors.fill: parent
+        viewX: layer.viewX
+        viewY: layer.viewY
     }
 }

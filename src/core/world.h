@@ -34,6 +34,7 @@ inline constexpr std::size_t kMaxEventLogEntries = 4096;
 
 struct WorldConfig {
     DensityConfig density;
+    bool visualPrototype = false;
     // Finite dust budget, nebulae and dust-gated star formation (#6).
     DustConfig dust;
     // Stars with at least this mass become supernovae at the end of their life.
@@ -247,8 +248,16 @@ public:
     std::uint64_t stateDigest() const;
 
 private:
+    struct Encounter {
+        std::pair<std::uint64_t, std::uint64_t> galaxies;
+        std::vector<std::uint64_t> triggeredNebulae;
+    };
+
     void placeNebulae();
-    void tryFormStar(double dtSeconds);
+    void tryFormStar();
+    void formStar(Nebula &nebula, bool starburst);
+    void triggerStarbursts(Encounter &encounter, const Vec2 &midpoint);
+    void stepStarbursts();
     // #7: fade supernova dust clouds.
     void stepRemnants(double dtSeconds);
     // #10: galaxy bulk motion, encounter tides and merges.
@@ -286,7 +295,7 @@ private:
     std::vector<BlackHole> blackHoles_;
     // Ordered pairs of galaxy ids currently inside each other's encounter
     // zone, so a crossing is reported once rather than every step.
-    std::vector<std::pair<std::uint64_t, std::uint64_t>> activeEncounters_;
+    std::vector<Encounter> activeEncounters_;
     // Bounded event log: the newest events, oldest first. Kept across a cycle
     // restart.
     std::vector<Event> events_;

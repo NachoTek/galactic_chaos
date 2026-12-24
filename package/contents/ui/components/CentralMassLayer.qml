@@ -59,7 +59,8 @@ Item {
     function clipExtent(o) {
         // This layer's drawn extent for the clip rule: the half-width of the
         // square around a mass's centre that must intersect the view.
-        var r = (o.radius !== undefined ? o.radius : 1) * 2
+        var scale = o.textured ? layer.spriteScale * 5.5 : 2
+        var r = (o.radius !== undefined ? o.radius : 1) * scale
         return r < 2 ? 2 : r
     }
 
@@ -101,7 +102,7 @@ Item {
             canvas.requestPaint()
     }
 
-    function paintCentral(c, lx, ly, core, col, level) {
+    function paintCentral(c, lx, ly, core, col, level, textured) {
         // Outer bloom.
         if (level <= 1) {
             var bloomR = core * (level === 0 ? 5.5 : 3.6)
@@ -113,10 +114,22 @@ Item {
             c.fillRect(lx - bloomR, ly - bloomR, bloomR * 2, bloomR * 2)
         }
         // Dense hot core.
-        c.fillStyle = "#fff6d8"
-        c.beginPath()
-        c.arc(lx, ly, core, 0, Math.PI * 2)
-        c.fill()
+        if (textured) {
+            for (var j = 0; j < 12; ++j) {
+                var theta = j * 2.399963
+                var spread = Math.sqrt(j / 12) * core * 1.6
+                c.fillStyle = Qt.rgba(1, 0.91, 0.72, 0.65 - 0.025 * j)
+                c.beginPath()
+                c.arc(lx + Math.cos(theta) * spread, ly + Math.sin(theta) * spread,
+                      Math.max(0.45, core * 0.2), 0, Math.PI * 2)
+                c.fill()
+            }
+        } else {
+            c.fillStyle = "#fff6d8"
+            c.beginPath()
+            c.arc(lx, ly, core, 0, Math.PI * 2)
+            c.fill()
+        }
     }
 
     function paintBlackHole(c, lx, ly, radius, col, level) {
@@ -180,6 +193,8 @@ Item {
             if (radius < 2)
                 radius = 2
 
+            if (o.textured)
+                c.globalAlpha = o.brightness
             if (hole) {
                 // Rims composite normally; the horizon punch needs
                 // source-over to actually darken.
@@ -191,8 +206,9 @@ Item {
             } else {
                 layer.paintCentral(c, lx, ly, radius,
                                    layer.colorOf(o, { r: 1.0, g: 0.84, b: 0.42 }),
-                                   level)
+                                   level, o.textured === true)
             }
+            c.globalAlpha = 1
         }
 
         c.globalCompositeOperation = "source-over"

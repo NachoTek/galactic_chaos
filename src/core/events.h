@@ -26,6 +26,7 @@ enum class EventKind : std::uint8_t {
     // kind starts at 16 so an existing numeric mapping can never be reused.
     GalaxyFormed = 16,      // a nebula condensed into a new galaxy (#27)
     StarMerged = 17,        // two massive stars merged and collapsed (#27)
+    StarCaptured = 18,      // a star settled into a different surviving galaxy
 };
 
 struct Event {

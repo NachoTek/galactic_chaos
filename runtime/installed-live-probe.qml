@@ -1,0 +1,60 @@
+import QtQuick
+import QtTest
+
+Item {
+    id: host
+    width: 800
+    height: 600
+
+    TestCase {
+        name: "InstalledLiveWallpaper"
+        when: windowShown
+
+        function test_renderFramesPaint() {
+            const component = Qt.createComponent("../package/contents/ui/main.qml")
+            compare(component.status, Component.Ready, component.errorString())
+            const root = createTemporaryObject(component, host, {
+                width: host.width, height: host.height, qualityPin: 0
+            })
+            verify(root !== null)
+            tryVerify(() => root.sceneReady && root.hasView, 15000)
+            const view = findChild(root, "worldView")
+            const scene = findChild(view, "composedRenderer")
+            const source = view.frameSource
+            verify(view.visible)
+
+            // SnapshotRender alone cannot advance this tick or repaint the View.
+            const tick = source.tick
+            const repaint = view.repaintCount
+            tryVerify(() => source.tick > tick && view.repaintCount > repaint, 15000)
+            verify(source.nativeStars && source.starPoints.byteLength > 0)
+            tryVerify(() => findChild(view, "denseStarField") !== null)
+            const stars = findChild(view, "denseStarField")
+
+            const nebula = scene.children.find(layer => layer.cloudTextures !== undefined)
+            verify(nebula !== undefined)
+            const canvas = nebula.textureCanvas
+            tryVerify(() => [...nebula.cloudTextures, ...nebula.galaxyTextures]
+                .every(texture => canvas.isImageLoaded(texture)))
+            const paintedRevision = canvas.paintRevision
+            tryVerify(() => canvas.paintRevision > paintedRevision && nebula.texturedDrawCount > 0,
+                      10000, "live scene draws loaded textures on the shared Canvas")
+
+            // Let the Big Bang opening finish before freezing the Star batch
+            // for a pixel comparison. The earliest Stars can quantize to zero
+            // alpha while the already loaded textures are drawing.
+            tryVerify(() => source.elapsedUsec >= 2800000, 10000)
+            // Compare the native batch to an empty View at the same tick.
+            view.deferRepaint = true
+            scene.visible = false
+            stars.visible = false
+            const empty = grabImage(view)
+            stars.visible = true
+            tryVerify(() => !empty.equals(grabImage(view)), 5000,
+                      "the native Star batch contributes pixels to the installed View")
+            console.log("rendered live tick=" + source.tick
+                        + " textured draws=" + nebula.texturedDrawCount
+                        + " view=" + JSON.stringify(root.viewRect))
+        }
+    }
+}

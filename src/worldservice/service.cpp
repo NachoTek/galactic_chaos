@@ -1,19 +1,95 @@
 #include "worldservice/service.h"
-#include "worldservice/simhost.h"
+#include "render/starpoints.h"
 
+#include <QDataStream>
+#include <QDateTime>
+#include <QLoggingCategory>
+#include <QJsonDocument>
+#include <QIODevice>
 #include <QDBusArgument>
+#include <QDBusConnection>
+#include <QDBusConnectionInterface>
+#include <QDBusMessage>
 #include <QDBusVariant>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QTimer>
 #include <QVariant>
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <deque>
 #include <string>
 #include <vector>
 
+#ifdef Q_OS_LINUX
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+
+Q_LOGGING_CATEGORY(cycleTrace, "galacticchaos.visual.cycle", QtWarningMsg)
+Q_LOGGING_CATEGORY(publishTrace, "galacticchaos.pacing.publish", QtWarningMsg)
+
 namespace {
+
+QDBusUnixFileDescriptor shareStarPoints(const QByteArray &points)
+{
+#ifdef Q_OS_LINUX
+    if (QDBusConnection::sessionBus().connectionCapabilities().testFlag(QDBusConnection::UnixFileDescriptorPassing)) {
+        const int fd = memfd_create("galactic-chaos-stars", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+        if (fd < 0)
+            return {};
+
+        QFile file;
+        if (!file.open(fd, QIODevice::WriteOnly, QFileDevice::AutoCloseHandle)) {
+            close(fd);
+            return {};
+        }
+
+        // All containments see the same immutable byte range, even when
+        // a recipient retains its descriptor after the next Frame.
+        constexpr int seals = F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL;
+        if (file.write(points) == points.size() && file.flush() && fcntl(fd, F_ADD_SEALS, seals) == 0)
+            return QDBusUnixFileDescriptor(fd);
+    }
+#else
+    Q_UNUSED(points)
+#endif
+    return {};
+}
+
+QByteArray packObjects(const QVariantList &objects)
+{
+    QByteArray bytes;
+    QDataStream stream(&bytes, QIODevice::WriteOnly);
+    stream.setVersion(QDataStream::Qt_6_0);
+    stream << objects;
+    return bytes;
+}
+
+void sendCompatibilitySignals(const QDBusConnection &bus, qulonglong tick, qulonglong elapsedUsec,
+                              const QByteArray &objects, const QVariantList &changes)
+{
+    const auto path = QString::fromLatin1(WorldService::kObjectPath);
+    const auto interface = QStringLiteral("org.nachotek.GalacticChaos.World1");
+    auto dense = QDBusMessage::createSignal(path, interface, QStringLiteral("DenseFrame"));
+    dense << tick << elapsedUsec << objects;
+    bus.send(dense);
+    auto delta = QDBusMessage::createSignal(path, interface, QStringLiteral("Delta"));
+    delta << tick << elapsedUsec << QVariant::fromValue(changes);
+    bus.send(delta);
+}
+
+QDBusPendingCall waitForBusDrain(const QDBusConnection &bus)
+{
+    // A reply on the same connection confirms that the daemon has read all
+    // preceding messages. Merely queuing a signal in libdbus is not enough.
+    return bus.asyncCall(QDBusMessage::createMethodCall(
+        QStringLiteral("org.freedesktop.DBus"), QStringLiteral("/org/freedesktop/DBus"),
+        QStringLiteral("org.freedesktop.DBus"), QStringLiteral("GetId")));
+}
 
 QVariantMap deltaEntryMap(const WorldService::DeltaEntry &entry)
 {
@@ -119,7 +195,7 @@ bool validSpeed(double speed)
 
 WorldService::WorldService(const galactic::Topology &topology, std::uint64_t seed,
                            double publishIntervalSeconds, std::size_t logLimit, double speed,
-                           const galactic::WorldConfig &config, QObject *parent)
+                           const WorldSettings &config, QObject *parent)
     : QObject(parent)
     , m_seed(seed)
     , m_publishInterval(publishIntervalSeconds)
@@ -132,7 +208,7 @@ WorldService::WorldService(const galactic::Topology &topology, std::uint64_t see
 }
 
 WorldService::WorldService(std::uint64_t seed, double publishIntervalSeconds, std::size_t logLimit,
-                           double speed, const galactic::WorldConfig &config, QObject *parent)
+                           double speed, const WorldSettings &config, QObject *parent)
     : QObject(parent)
     , m_seed(seed)
     , m_publishInterval(publishIntervalSeconds)
@@ -158,12 +234,23 @@ void WorldService::generate(const galactic::Topology &topology)
 {
     m_topology = topology;
     m_views = topologyViewList(topology);
-    m_sim = std::make_unique<gc::SimulationHost>(topology, m_seed, m_config);
+    if (const auto *visual = std::get_if<galactic::VisualSceneSettings>(&m_config)) {
+        m_sim = std::make_unique<gc::SimulationHost>(
+            galactic::makeVisualWorld(topology, m_seed, visual->density, visual->scene, visual->config));
+        m_nativeStars = visual->density >= galactic::kNativeStarDensity;
+    } else {
+        m_sim = std::make_unique<gc::SimulationHost>(
+            topology, m_seed, std::get<galactic::WorldConfig>(m_config));
+    }
     m_sim->setSpeed(m_speed);
     // Publish the epoch-0 state immediately so an early Snapshot is never empty
     // and its tick lines up with the change log.
     const gc::PublishFrame frame = m_sim->publish(0.0);
     record(frame);
+    if (m_nativeStars) {
+        m_packedObjects = packObjects(frame.all);
+        updateRenderFrame();
+    }
 
     m_ready = true;
     m_clock->start();
@@ -220,6 +307,15 @@ bool WorldService::SetSpeed(double speed)
     return m_sim->setSpeed(speed);
 }
 
+bool WorldService::SetCaptureTick(qulonglong tick)
+{
+    if (!m_captureEnabled || !m_sim || !m_nativeStars
+        || (tick != 0 && tick <= m_sim->world().tick()))
+        return false;
+    m_captureTick = tick;
+    return true;
+}
+
 QVariantMap WorldService::Snapshot()
 {
     QVariantMap map;
@@ -232,7 +328,30 @@ QVariantMap WorldService::Snapshot()
     map.insert(QStringLiteral("views"), m_views);
     // Additive v1.1: a client can tell a deferred service from a sized one.
     map.insert(QStringLiteral("topologyConfigured"), m_ready);
+    map.insert(QStringLiteral("nativeStars"), m_nativeStars);
     return map;
+}
+
+QVariantMap WorldService::SnapshotPacked()
+{
+    QVariantMap snapshot = Snapshot();
+    if (m_nativeStars) {
+        snapshot.remove(QStringLiteral("objects"));
+        snapshot.insert(QStringLiteral("packedObjects"), m_packedObjects);
+    }
+    return snapshot;
+}
+
+QVariantMap WorldService::SnapshotRender()
+{
+    QVariantMap snapshot = Snapshot();
+    if (m_nativeStars) {
+        snapshot.insert(QStringLiteral("tick"), m_renderTick);
+        snapshot.insert(QStringLiteral("elapsedUsec"), m_renderElapsedUsec);
+        snapshot.insert(QStringLiteral("objects"), m_sceneObjects);
+        snapshot.insert(QStringLiteral("starPoints"), m_starPoints);
+    }
+    return snapshot;
 }
 
 QVariantMap WorldService::QueryDelta(qulonglong since)
@@ -279,12 +398,136 @@ void WorldService::onTick()
         return;
     }
     const double now = double(m_clock->elapsed()) / 1000.0;
-    m_sim->advanceTo(now);
-    if (m_sim->publishDue(now, m_publishInterval)) {
-        const gc::PublishFrame frame = m_sim->publish(now);
-        record(frame);
-        Q_EMIT Delta(frame.tick, frame.elapsedUsec, frame.changed);
+    if (m_captureTick != 0)
+        m_sim->advanceTo(now, 0.25, m_captureTick);
+    else
+        m_sim->advanceTo(now);
+    // Keep only one render publication in flight. After a stall, publish
+    // the latest Frame, including a capture tick held by the simulation.
+    if (m_nativeStars && now >= m_nextRender && m_sim->world().tick() > m_renderTick
+        && (!m_pendingRenderDrain || m_pendingRenderDrain->isFinished())) {
+        // Keep the nominal cadence through timer jitter, and skip missed
+        // deadlines after a stall instead of sending a burst of old Frames.
+        m_nextRender += m_renderInterval;
+        if (now >= m_nextRender)
+            m_nextRender = now + m_renderInterval;
+        updateRenderFrame();
+        const auto &galaxies = m_sim->world().galaxies();
+        const bool overlap = galaxies.size() == 2
+            && std::hypot(galaxies[0].center.x - galaxies[1].center.x,
+                          galaxies[0].center.y - galaxies[1].center.y)
+                < galaxies[0].radius + galaxies[1].radius;
+        qCDebug(publishTrace) << QDateTime::currentMSecsSinceEpoch() << m_renderTick
+                             << m_renderElapsedUsec << m_starPoints.size() / sizeof(gc::StarPoint)
+                             << galaxies.size() << int(overlap);
+        qCDebug(cycleTrace) << m_renderTick << m_sim->world().cycle().cycleIndex()
+                            << m_sim->world().cycle().elapsedInCycle();
+        sendRenderFrame(now);
     }
+    if (m_pendingSignals.valid()
+        && m_pendingSignals.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+        m_pendingCompatibilityDrain = m_pendingSignals.get();
+    // Keep a bounded ordered outbox. Committing a ready Frame doesn't wait
+    // for a prior D-Bus send unless the sender has fallen two Frames behind.
+    constexpr std::size_t compatibilityQueueLimit = 2;
+    if (m_compatibilityOutbox.size() < compatibilityQueueLimit && m_pendingPublication.valid()
+        && m_pendingPublication.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        auto publication = m_pendingPublication.get();
+        const auto &frame = publication.frame;
+        m_sim->commit(frame, publication.capturedAt);
+        m_packedObjects = publication.objects;
+        record(frame);
+        m_compatibilityOutbox.push_back(std::move(publication));
+    }
+    if (!m_pendingSignals.valid() && !m_compatibilityOutbox.empty()
+        && (!m_pendingCompatibilityDrain || m_pendingCompatibilityDrain->isFinished())) {
+        auto publication = std::move(m_compatibilityOutbox.front());
+        m_compatibilityOutbox.pop_front();
+        const auto bus = QDBusConnection::sessionBus();
+        if (auto *dispatcher = bus.interface()) {
+            // Qt's bus interface lives on the D-Bus thread. Sending there
+            // lets libdbus update the socket notifiers when its write buffer
+            // fills. Keep only one pair queued there and retain the bounded
+            // outbox so a slow dispatch thread cannot accumulate Frames.
+            auto send = std::make_shared<std::packaged_task<QDBusPendingCall()>>(
+                [bus, tick = publication.frame.tick, elapsed = publication.frame.elapsedUsec,
+                 objects = std::move(publication.objects),
+                 changes = std::move(publication.frame.changed)]() {
+                    sendCompatibilitySignals(bus, tick, elapsed, objects, changes);
+                    return waitForBusDrain(bus);
+                });
+            m_pendingSignals = send->get_future();
+            if (!QMetaObject::invokeMethod(dispatcher, [send]() { (*send)(); }, Qt::QueuedConnection))
+                m_pendingSignals = {};
+        }
+    }
+    if (!m_pendingPublication.valid() && m_sim->publishDue(now, m_publishInterval)) {
+        if (m_nativeStars) {
+            // Only one encoder may update the delta baseline at a time.
+            m_pendingPublication = std::async(std::launch::async,
+                [sim = m_sim.get(), input = m_sim->capture(), now]() mutable {
+                    auto frame = sim->encode(std::move(input));
+                    auto objects = packObjects(frame.all);
+                    return PackedPublication{std::move(frame), std::move(objects), now};
+                });
+        } else {
+            const auto frame = m_sim->publish(now);
+            record(frame);
+            Q_EMIT Delta(frame.tick, frame.elapsedUsec, frame.changed);
+        }
+    }
+}
+
+void WorldService::sendRenderFrame(double now)
+{
+    const auto bus = QDBusConnection::sessionBus();
+    const auto points = shareStarPoints(m_starPoints);
+    bool sentFd = false;
+    if (points.isValid()) {
+        // The Qt 6.4 exported-signal relay copies the marshalled descriptor
+        // message and aborts if the copy fails. Send with the final path.
+        auto message = QDBusMessage::createSignal(
+            QString::fromLatin1(kObjectPath), QStringLiteral("org.nachotek.GalacticChaos.World1"),
+            QStringLiteral("RenderFrameFd"));
+        message << m_renderTick << m_renderElapsedUsec << QVariant::fromValue(points)
+                << QJsonDocument::fromVariant(m_sceneObjects).toJson(QJsonDocument::Compact);
+        sentFd = bus.send(message);
+    }
+
+    // Retain the inline signal for older bridges and transports without
+    // descriptor support. A newer client drops the duplicate tick.
+    const bool inlineDue = now >= m_nextInlineRender;
+    if (inlineDue) {
+        m_nextInlineRender += m_publishInterval;
+        if (now >= m_nextInlineRender)
+            m_nextInlineRender = now + m_publishInterval;
+    }
+    if (!sentFd || inlineDue)
+        Q_EMIT RenderFrame(m_renderTick, m_renderElapsedUsec, m_starPoints, m_sceneObjects);
+    m_pendingRenderDrain = waitForBusDrain(bus);
+}
+
+void WorldService::updateRenderFrame()
+{
+    // Serialize native points directly from the same projection as the
+    // Viewer. Only Canvas objects need QVariant maps on this path.
+    const auto frame = galactic::buildViewModel(m_sim->world());
+    m_renderTick = frame.tick;
+    m_renderElapsedUsec = static_cast<qulonglong>(frame.elapsedSeconds * 1.0e6);
+    m_starPoints.clear();
+    m_starPoints.reserve(frame.objects.size() * sizeof(gc::StarPoint));
+    m_sceneObjects.clear();
+    for (const auto &object : frame.objects) {
+        if (object.kind == galactic::RenderKind::Star) {
+            gc::appendStarPoint(m_starPoints, object.x, object.y, object.brightness,
+                                object.red, object.green, object.blue);
+            if (object.diffuseRadius <= 0.0)
+                continue;
+        }
+        m_sceneObjects.append(gc::objectToMap(object));
+    }
+    for (const auto &cloud : frame.clouds)
+        m_sceneObjects.append(gc::objectToMap(cloud));
 }
 
 void WorldService::record(const gc::PublishFrame &frame)

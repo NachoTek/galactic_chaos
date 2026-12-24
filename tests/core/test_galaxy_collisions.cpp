@@ -4,12 +4,13 @@
 // by exchanging energy, close pairs merge their central masses, and a galaxy
 // that misses another passes straight through it. Everything stays
 // deterministic.
-#include "core/world.h"
+#include "core/visualscene.h"
 #include "test_support.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <map>
 #include <set>
 #include <vector>
 
@@ -138,6 +139,205 @@ int main()
                 CHECK(event.radius > 0.0);
             }
         }
+    }
+
+    // A seeded passage across two outputs can exchange Stars without a merge.
+    {
+        const Topology seam({DisplayRect{"A", 0, 0, 1920, 1080, 1},
+                             DisplayRect{"B", 1920, 0, 1920, 1080, 1}});
+        World world = makeVisualWorld(seam, 24301, 12, VisualScene::Passage);
+        std::map<std::uint64_t, std::uint64_t> originalHosts;
+        for (const Galaxy &galaxy : world.galaxies()) {
+            for (const Star &star : galaxy.stars) {
+                originalHosts.emplace(star.id, galaxy.id);
+            }
+        }
+        for (int i = 0; i < 3000; ++i) {
+            world.step();
+        }
+        CHECK(world.galaxies().size() == 2);
+        CHECK(world.starCount() == originalHosts.size());
+        CHECK(countKind(world, EventKind::StarCaptured) > 0);
+        bool changedHosts = false;
+        std::set<std::uint64_t> survivingIds;
+        for (const Galaxy &galaxy : world.galaxies()) {
+            for (const Star &star : galaxy.stars) {
+                CHECK(survivingIds.insert(star.id).second);
+                CHECK(originalHosts.count(star.id) == 1);
+                changedHosts |= originalHosts.at(star.id) != galaxy.id;
+            }
+        }
+        CHECK(changedHosts);
+    }
+
+    // The same close passage triggers extra formation only with local dust.
+    {
+        WorldConfig config = encounterConfig();
+        config.dust.maxNebulae = 1;
+        config.dust.starFormationMeanIntervalSeconds = 1e12;
+        config.galaxyInitialSpeedMax = 0.0;
+        config.density.galaxiesPerLogicalPixelSquared = 2.0 / oneDisplay().coveredArea();
+        const auto encounter = [&](double dustDensity, bool nearDust) {
+            config.dust.dustPerLogicalPixelSquared = dustDensity;
+            World world = World::generate(oneDisplay(), 24301, config);
+            const Vec2 nebula = world.nebulae().front().position;
+            const Vec2 midpoint = nearDust ? nebula
+                : Vec2{nebula.x < 960.0 ? 1720.0 : 200.0, 540.0};
+            for (std::size_t i = 0; i < world.galaxies().size(); ++i) {
+                Galaxy &galaxy = world.galaxies()[i];
+                const double side = i == 0 ? -1.0 : 1.0;
+                const Vec2 center = midpoint + Vec2{side * 40.0, 0.0};
+                for (Star &star : galaxy.stars) {
+                    star.position += center - galaxy.center;
+                }
+                galaxy.center = center;
+                galaxy.central.position = center;
+            }
+            return world;
+        };
+        World rich = encounter(1.0 / 2000.0, true);
+        World poor = encounter(1.0 / 100000.0, true);
+        World remote = encounter(1.0 / 2000.0, false);
+        World repeat = rich;
+
+        // A final partial-cost birth spends the last dust and starts collapse.
+        config.dust.starburstIntervalSeconds = 0.5;
+        config.cycle.endgameDustFraction = 0.0;
+        World depleting = encounter(401.0 / oneDisplay().coveredArea(), true);
+
+        for (int i = 0; i < 12 * 120; ++i) {
+            rich.step();
+            poor.step();
+            remote.step();
+            repeat.step();
+            depleting.step();
+        }
+        CHECK(countKind(rich, EventKind::GalaxyCollision) == 1);
+        CHECK(countKind(poor, EventKind::GalaxyCollision) == 1);
+        CHECK(countKind(remote, EventKind::GalaxyCollision) == 1);
+        CHECK(rich.galaxyMerges() == 0);
+        CHECK(rich.starsFormed() >= 3);
+        CHECK(poor.starsFormed() == 0);
+        CHECK(remote.starsFormed() == 0);
+        CHECK_NEAR(rich.dustConsumed(), rich.starsFormed() * config.dust.starFormationDustCost, 1e-9);
+        CHECK(rich.dustRemaining() > 0.0);
+        CHECK_NEAR(poor.dustRemaining(), poor.initialDust(), 0.0);
+        CHECK_NEAR(remote.dustRemaining(), remote.initialDust(), 0.0);
+        CHECK(rich.stateDigest() == repeat.stateDigest());
+        CHECK(depleting.starsFormed() == 9);
+        CHECK_NEAR(depleting.dustConsumed(), 401.0, 1e-9);
+        CHECK_NEAR(depleting.dustRemaining(), 0.0, 0.0);
+        CHECK(countKind(depleting, EventKind::DustDepleted) == 1);
+        CHECK(countKind(depleting, EventKind::EndgameReached) == 1);
+        CHECK(depleting.cyclePhase() == CyclePhase::Collapse);
+        for (const Event &event : rich.events()) {
+            if (event.kind == EventKind::StarFormed) {
+                const Nebula &nebula = rich.nebulae().front();
+                CHECK((Vec2{event.x, event.y} - nebula.position).length() < nebula.radius * 0.5);
+                CHECK(event.tick <= 8 * 120);
+            }
+        }
+
+        // The midpoint drifts into the Nebula after contact starts and stays
+        // inside long enough that a repeat burst would produce extra births.
+        World entering = encounter(1.0 / 1000.0, true);
+        const Nebula &nebula = entering.nebulae().front();
+        auto &pair = entering.galaxies();
+        pair[1].central.mass = pair[0].central.mass;
+        for (Galaxy &galaxy : pair) {
+            const Vec2 offset{0.0, nebula.radius + 1.0};
+            galaxy.center += offset;
+            galaxy.central.position += offset;
+            for (Star &star : galaxy.stars) {
+                star.position += offset;
+            }
+            galaxy.velocity = Vec2{0.0, -10.0};
+        }
+        entering.step();
+        CHECK(entering.activeEncounterCount() == 1);
+        CHECK(entering.starsFormed() == 0);
+        for (int i = 0; i < 120 && entering.starsFormed() == 0; ++i) {
+            entering.step();
+        }
+        CHECK(entering.starsFormed() == 1);
+        for (Galaxy &galaxy : pair) {
+            galaxy.velocity = Vec2{};
+        }
+        const double burstEndsAt = nebula.starburstEndsAt;
+        while (entering.elapsedSeconds() < burstEndsAt) {
+            entering.step();
+        }
+        const auto burstBirths = entering.starsFormed();
+        CHECK(burstBirths > 1);
+        for (int i = 0; i < 120; ++i) {
+            entering.step();
+        }
+        CHECK(entering.activeEncounterCount() == 1);
+        CHECK(countKind(entering, EventKind::GalaxyCollision) == 1);
+        const Vec2 midpoint = (pair[0].center + pair[1].center) * 0.5;
+        CHECK((midpoint - nebula.position).length() < nebula.radius);
+        CHECK(nebula.dust >= 8 * config.dust.starFormationDustCost);
+        CHECK(nebula.starburstEndsAt == 0.0);
+        CHECK(entering.starsFormed() == burstBirths);
+        CHECK_NEAR(entering.dustConsumed(), burstBirths * config.dust.starFormationDustCost, 1e-9);
+    }
+
+    // A Star responds to a neighbouring field before either host enters
+    // the encounter zone. World-space integration is independent of its label.
+    {
+        WorldConfig config;
+        config.visualPrototype = true;
+        config.enableGalaxyDynamics = false;
+        World withNeighbour = World::generate(oneDisplay(), 24301, config);
+        auto &galaxies = withNeighbour.galaxies();
+        galaxies.resize(2);
+        Galaxy &host = galaxies.front();
+        Galaxy &neighbour = galaxies.back();
+        CHECK(!host.stars.empty());
+        neighbour.center = host.center + Vec2{4.0 * (host.radius + neighbour.radius), 0.0};
+        neighbour.central.position = neighbour.center;
+        World withoutNeighbour = withNeighbour;
+        withoutNeighbour.galaxies().pop_back();
+        withNeighbour.step();
+        withoutNeighbour.step();
+        const Vec2 extraVelocity = withNeighbour.galaxies()[0].stars[0].velocity
+            - withoutNeighbour.galaxies()[0].stars[0].velocity;
+        CHECK(extraVelocity.dot(neighbour.center - host.center) > 0.0);
+    }
+
+    // Both cores have to spiral into contact before relabelling the system.
+    // The final mass includes both central masses and every retained Star.
+    {
+        World world = makeVisualWorld(oneDisplay(), 24301, 1200, VisualScene::Merger);
+        const auto totalMass = [](const World &state) {
+            double total = 0.0;
+            for (const Galaxy &galaxy : state.galaxies()) {
+                total += galaxy.central.mass;
+                for (const Star &star : galaxy.stars)
+                    total += star.mass;
+            }
+            return total;
+        };
+        const double startingMass = totalMass(world);
+        const std::uint64_t startingStars = world.starCount();
+        CHECK(startingStars == 42000);
+        const double combinedCoreMass = world.galaxies()[0].central.mass + world.galaxies()[1].central.mass;
+        double previousSeparation = 0.0;
+        int overlappingTicks = 0;
+        for (int i = 0; i < 6000 && world.galaxies().size() == 2; ++i) {
+            const Galaxy &a = world.galaxies()[0];
+            const Galaxy &b = world.galaxies()[1];
+            previousSeparation = (a.center - b.center).length();
+            overlappingTicks += previousSeparation < (a.radius + b.radius) * 0.4;
+            world.step();
+        }
+        CHECK(overlappingTicks > 120);
+        CHECK(previousSeparation < 5.0);
+        CHECK(world.galaxies().size() == 1);
+        CHECK(world.galaxyMerges() == 1);
+        CHECK(world.starCount() == startingStars);
+        CHECK_NEAR(world.galaxies().front().central.mass, combinedCoreMass, 1e-8);
+        CHECK_NEAR(totalMass(world), startingMass, 1e-7);
     }
 
     // --- Close pairs merge their central masses ---------------------------

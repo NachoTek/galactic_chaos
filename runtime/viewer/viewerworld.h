@@ -23,16 +23,20 @@
 #pragma once
 
 #include <QObject>
+#include <QPointF>
+#include <QRgb>
 #include <QStringList>
 #include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
 #include <QVector>
 
+#include <limits>
 #include <memory>
 
 namespace galactic {
 class World;
+enum class VisualScene;
 }
 
 class ViewerWorld : public QObject
@@ -46,6 +50,9 @@ class ViewerWorld : public QObject
     // every view — the layers clip to their own rectangle, exactly as with the
     // service's published list.
     Q_PROPERTY(QVariantList objects READ objects NOTIFY objectsChanged)
+    Q_PROPERTY(QByteArray starPoints READ starPoints NOTIFY objectsChanged)
+    Q_PROPERTY(bool nativeStars READ nativeStars NOTIFY statusChanged)
+    Q_PROPERTY(int objectCount READ objectCount NOTIFY objectsChanged)
     // True while a World exists for the current Arrangement.
     Q_PROPERTY(bool ready READ ready NOTIFY statusChanged)
     // Pace multiplier, clamped to the wallpaper config range (0.25x..60x).
@@ -62,7 +69,11 @@ public:
     explicit ViewerWorld(QObject *parent = nullptr);
     // Out of line: holds a unique_ptr to a forward-declared core type.
     ~ViewerWorld() override;
+    void setVisualScene(galactic::VisualScene scene, int density);
 
+    bool nativeStars() const;
+    int objectCount() const { return objectCount_; }
+    QByteArray starPoints() const { return starPoints_; }
     QVariantList outputs() const;
     QVariantList objects() const;
     bool ready() const;
@@ -74,6 +85,10 @@ public:
 
     void setSpeed(double speed);
     void setSeed(quint64 seed);
+
+    // Advance to an exact future tick, then hold the published Frame until
+    // another milestone is requested.
+    Q_INVOKABLE bool runToTick(quint64 tick);
 
     // Arrangement editing. All geometry goes through here so the snapping
     // and overlap rules cannot be bypassed by the UI.
@@ -137,10 +152,15 @@ private:
 
     QVector<VirtualOutputData> outputs_;
     QVariantList objects_;
+    QByteArray starPoints_;
+    int objectCount_ = 0;
     std::unique_ptr<galactic::World> world_;
     double speed_ = 1.0;
     quint64 seed_ = 24301; // the repo's canonical demo seed
+    galactic::VisualScene visualScene_{};
+    int densityMultiplier_ = 0;
     double targetSeconds_ = 0.0;
+    quint64 stopTick_ = std::numeric_limits<quint64>::max();
     QString layoutDir_;
     QStringList layouts_;
     QTimer publishTimer_;

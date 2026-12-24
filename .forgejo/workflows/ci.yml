@@ -96,7 +96,7 @@ jobs:
                    core-speed-control worldservice-speed core-cycle-phases \
                    core-cycle-restart worldservice-lifecycle \
                    worldservice-lifecycle-live \
-                   worldservice-topology-defer worldservice-activation \
+                   worldservice-topology-defer worldservice-activation installed-visual-smoke \
                    worldservice-owner-rejection runtime-harness-selftest \
                    worldservice-resume \
                    render-starlayer render-nebulalayer render-centralmasslayer \

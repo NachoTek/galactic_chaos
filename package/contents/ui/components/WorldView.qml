@@ -35,6 +35,7 @@ Item {
     // per published frame — WorldServiceClient in the wallpaper, ViewerWorld
     // in the Viewer.
     property var frameSource: null
+    property Component nativeStarComponent
     // The scene may be drawn. The host decides what ready means for its
     // frame source; until then the placeholder is shown.
     property bool ready: false
@@ -53,8 +54,22 @@ Item {
     // or a level pinned for measurement.
     property bool autoQuality: true
     property int qualityPin: -1
+    property real nativeObjectPixelScale: 1
+
+    // Materialize the installed client's Canvas objects once per Frame, so
+    // the layers share plain JavaScript data while counting and painting.
+    readonly property var nativeCanvasObjects: {
+        if (!frameSource || frameSource.nativeStars !== true)
+            return null
+        const json = frameSource.canvasObjectsJson
+        if (json !== undefined)
+            return JSON.parse(json)
+        return frameSource.sceneObjects === undefined ? null : frameSource.sceneObjects
+    }
 
     readonly property int activeQuality: scene.activeQuality
+    signal objectsPainted()
+    signal scenePainted(double tick, int quality)
 
     // Repaints requested since creation, and placeholder paints. Test seams,
     // like the layers' paintCount: they let a test prove the repaint
@@ -94,6 +109,7 @@ Item {
             return
         ++_repaintCount
         scene.refresh()
+        starBatch.sync()
     }
 
     // Repaint the background with the objects: the view's size, readiness
@@ -155,12 +171,33 @@ Item {
         objectName: "composedRenderer"
         anchors.fill: parent
         visible: view.ready && view.hasView
-        objects: view.frameSource ? view.frameSource.objects : []
+        objects: view.nativeCanvasObjects !== null ? view.nativeCanvasObjects
+                 : view.frameSource ? view.frameSource.objects : []
         viewX: view.viewX
         viewY: view.viewY
         autoQuality: view.autoQuality
+        // Dense scenes use diffuse starlight even at the automatic fallback.
+        maxAutoQuality: starBatch.active ? 1 : 2
+        objectPixelScale: starBatch.active ? view.nativeObjectPixelScale : 1
         qualityPin: view.qualityPin
         meterRunning: view.autoQuality
         driveFrames: false
+        onObjectsPainted: view.objectsPainted()
+        sceneTick: starBatch.active && frameSource.tick !== undefined ? frameSource.tick : -1
+        onScenePainted: (tick, quality) => view.scenePainted(tick, quality)
+    }
+
+    Loader {
+        id: starBatch
+        anchors.fill: parent
+        clip: true
+        active: view.ready && view.hasView && view.frameSource && view.frameSource.nativeStars === true
+        sourceComponent: view.nativeStarComponent
+        onLoaded: sync()
+
+        function sync() {
+            if (item && view.frameSource.starPoints !== undefined)
+                item.setFrame(view.frameSource.starPoints, view.viewX, view.viewY)
+        }
     }
 }

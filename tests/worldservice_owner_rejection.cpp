@@ -15,12 +15,14 @@
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
 #include <QDBusInterface>
+#include <QDBusMessage>
 #include <QDBusReply>
+#include <QDBusVariant>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QProcess>
 #include <QString>
-#include <QVariantMap>
+#include <QThread>
 
 #include <cstdio>
 
@@ -73,19 +75,17 @@ bool waitForOwner(int timeoutMs)
     return hasOwner();
 }
 
-// Snapshot tick, or 0 when the owner is gone / not answering.
-qulonglong snapshotTick()
+// Read the same published tick that Snapshot reports without repeatedly
+// transferring the entire dense World just to check owner liveness.
+qulonglong publishedTick()
 {
-    QDBusInterface api(QString::fromLatin1(kService), QString::fromLatin1(kPath),
-                       QString::fromLatin1(kInterface), QDBusConnection::sessionBus());
-    if (!api.isValid()) {
-        return 0;
-    }
-    const QDBusReply<QVariantMap> reply = api.call(QStringLiteral("Snapshot"));
-    if (!reply.isValid()) {
-        return 0;
-    }
-    return reply.value().value(QStringLiteral("tick")).toULongLong();
+    auto message = QDBusMessage::createMethodCall(
+        QString::fromLatin1(kService), QString::fromLatin1(kPath),
+        QStringLiteral("org.freedesktop.DBus.Properties"), QStringLiteral("Get"));
+    message << QString::fromLatin1(kInterface) << QStringLiteral("tick");
+    const QDBusReply<QDBusVariant> reply =
+        QDBusConnection::sessionBus().call(message, QDBus::Block, 1000);
+    return reply.isValid() ? reply.value().variant().toULongLong() : 0;
 }
 
 // True when the service advances its tick within `windowMs` (it is serving,
@@ -97,7 +97,7 @@ bool advancesTick(int windowMs)
     timer.start();
     qulonglong baseline = 0;
     while (timer.elapsed() < windowMs) {
-        const qulonglong now = snapshotTick();
+        const qulonglong now = publishedTick();
         if (now > 0) {
             if (baseline == 0) {
                 baseline = now;
@@ -105,7 +105,7 @@ bool advancesTick(int windowMs)
                 return true;
             }
         }
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        QThread::msleep(20);
     }
     return false;
 }
@@ -122,8 +122,10 @@ int main(int argc, char **argv)
         return 2;
     }
 
+    // Keep tick liveness independent of dense-scene throughput on the runner.
     const QStringList args{QStringLiteral("--default-topology"), QStringLiteral("--seed"),
-                           QStringLiteral("4242")};
+                           QStringLiteral("4242"), QStringLiteral("--density"),
+                           QStringLiteral("12")};
 
     check(!hasOwner(), QStringLiteral("no WorldService owner on the fresh disposable bus"));
 
@@ -135,7 +137,7 @@ int main(int argc, char **argv)
 
     const qint64 firstPid = ownerPid();
     check(firstPid > 0, QStringLiteral("first owner reports a process id"));
-    check(advancesTick(3000), QStringLiteral("first owner is serving (Snapshot tick advances)"));
+    check(advancesTick(3000), QStringLiteral("first owner is serving (published tick advances)"));
 
     // The load-bearing check: a second service on the same bus must fail.
     QProcess second;
@@ -147,8 +149,7 @@ int main(int argc, char **argv)
     check(exited, QStringLiteral("second service exited instead of running alongside the owner"));
 
     const int exitCode = second.exitCode();
-    const QString output = QString::fromLocal8Bit(second.readAllStandardError())
-        + QString::fromLocal8Bit(second.readAllStandardOutput());
+    const QString output = QString::fromLocal8Bit(second.readAllStandardOutput());
     std::printf("owner-rejection: second exit=%d output=%s\n", exitCode,
                 output.trimmed().toLocal8Bit().constData());
 

@@ -65,6 +65,100 @@ examples in `runtime/viewer/layouts/`. The binary is **not installed** and is
 not a ctest (it needs a display). A pure-QML smoke test (`render-viewerload`)
 runs offscreen in the normal test lane.
 
+## Visual prototype
+
+The [release baseline](../../docs/visual-baseline/README.md) records the seeded 1080p frames, capture procedure and asset checks.
+
+The Viewer defaults to the prototype at 1,200× baseline Star density (approximately 42,000 simulated Stars at 1080p) and full render quality.
+The survey opens with the Big Bang. The encounter scenes put a seeded pair at
+the centre of the Arrangement so the same passage or merger can be reviewed on
+one output or across a seam.
+
+```sh
+./build/galactic-chaos-viewer --scene survey
+./build/galactic-chaos-viewer --scene passage
+./build/galactic-chaos-viewer --scene merger --layout dual-4k-seam
+./build/galactic-chaos-viewer --density 0
+```
+
+`--density N` sets the simulated Star population multiplier from 1 to 1,200. Density zero
+uses the standard wallpaper scene configuration. The prototype caps the initial
+population at 84,000. At 64× and higher the Viewer batches the Stars as native
+Qt Quick points. The QML composition still draws the large Nebulae, central masses
+and diffuse starlight. `--quality -1` enables the
+adaptive policy. Levels 0, 1 and 2 pin full, balanced and low quality.
+
+### Compare a Starburst with a dust-poor passage
+
+Use the 1080p Arrangement with seed 24301 and full quality. Both scenes start
+with 42,000 Stars and the same Galaxy orbits and Nebula locations.
+
+```sh
+./build/galactic-chaos-viewer --layout baseline-1080p --seed 24301 --density 1200 --quality 0 --scene starburst
+./build/galactic-chaos-viewer --layout baseline-1080p --seed 24301 --density 1200 --quality 0 --scene starburst-poor
+```
+
+The full-quality tick-960 captures show two compact blue-white knots between
+the bright Galaxy arms in the rich scene, around (920, 507) and (920, 570)
+in the 1920×1080 image. Their diffuse glow fades as the young Stars spread.
+The rich World has formed 174 Stars by that Frame. The matching dust-poor
+World has formed zero. [Dust-rich Frame](../../docs/visual-baseline/frames/starburst-960.png) · [Dust-poor Frame](../../docs/visual-baseline/frames/starburst-poor-960.png)
+
+The [baseline capture procedure](../../docs/visual-baseline/README.md#reproduce)
+also saves tick 120 on approach and tick 1320 after the burst. By tick 1320
+the rich World has formed 202 Stars and spent 606 of its 1,037 dust units.
+The dust-poor World still has its 32 units.
+
+A Galaxy encounter can trigger one burst per Nebula while the Galaxies are in
+contact. Their midpoint must be within the Nebula's radius, and the Nebula must
+have at least eight Stars' worth of dust. The burst lasts up to six simulation
+seconds. Each birth draws from that Nebula's existing reservoir. The regular dust
+depletion threshold still controls the Cycle's collapse.
+
+### Survey and composition
+
+The 1080p survey shows a spiral, barred spiral, elliptical, irregular and
+lenticular Galaxy. The arms and bar are denser parts of populated disks.
+The visible-light palette mixes
+warm ivory bulges with near-white starlight and pale blue hot Stars. Older
+populations are warmer on average, especially in ellipticals. The diffuse glow
+carries the stronger Galaxy accents and follows the Stars during encounters.
+Gas can carry
+stronger hues, as in Hubble's pink hydrogen regions. These are visual cues
+derived from the simulation's relative mass and age.
+
+[Hubble's Whirlpool Galaxy](https://science.nasa.gov/mission/hubble/science/explore-the-night-sky/hubble-messier-catalog/messier-51/) · [Hubble's Messier 49](https://science.nasa.gov/missions/hubble/hubble-captures-the-brilliant-heart-of-a-massive-galaxy/) · [NASA's guide to stellar colour](https://science.nasa.gov/exoplanets/stars/)
+
+The optical layer adds smooth bulges, mottled arms and dark dust lanes to the
+resolved Stars. It fades during close encounters as the deforming Star field
+and its diffuse glow take over. [NASA Hubble galaxy gallery](https://science.nasa.gov/gallery/hubbles-galaxies/)
+
+Emission fronts, reflection clouds and bipolar shells use seeded textures.
+Rebuild the Nebula and Galaxy textures with `python3 runtime/generate-nebula-textures.py`.
+Star trajectories sum the softened fields of Galaxy cores, their smooth stellar
+mass distributions and roaming black holes in World coordinates.
+
+A separate deep field adds faint distant galaxies and stars with occasional
+diffraction spikes. Both layers drift slowly at different rates on a shared
+World coordinate grid. They have no simulation state and playback speed
+affects only the simulated scene. Rebuild the tiles with
+`python3 runtime/generate-deep-field.py` (Pillow).
+
+The frame probe measures the Canvas composition and is useful at low densities.
+At high densities the Viewer uses a separate point batch, so the probe's Canvas
+numbers do not represent that path. For a Canvas measurement, use the same
+preset, seed, density and scene speed. Run on a display session with the output geometry under
+test. The report includes scene publishes, per-output Canvas paints and
+presentation intervals.
+
+```sh
+./build/galactic-chaos-frame-probe \
+  --qml "$PWD/package/contents/ui/components/ComposedRenderer.qml" \
+  --animate --publish-only --scene passage --visual-density 12 \
+  --animate-seed 24301 --animate-speed 3 --outputs 2 --quality 0 \
+  --warmup 1 --duration 8
+```
+
 ## Controls
 
 | Where | What |

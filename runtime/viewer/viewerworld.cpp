@@ -11,7 +11,8 @@
 // otherwise rewrite Cycle::emit() and break the parse.
 #include "core/topology.h"
 #include "core/viewmodel.h"
-#include "core/world.h"
+#include "core/visualscene.h"
+#include "render/starpoints.h"
 
 #include "worldservice/simhost.h"
 
@@ -43,22 +44,13 @@ constexpr double kMinSpeed = 0.25;        // mirrors package/contents/config/mai
 constexpr double kMaxSpeed = 60.0;
 constexpr int kRegenDebounceMs = 250;     // settle time after the last edit
 
-QVariantList frameObjects(const galactic::RenderFrame &frame)
-{
-    QVariantList list;
-    list.reserve(int(frame.objects.size() + frame.clouds.size()));
-    for (const galactic::RenderObject &object : frame.objects)
-        list.push_back(gc::objectToMap(object));
-    for (const galactic::RenderObject &cloud : frame.clouds)
-        list.push_back(gc::objectToMap(cloud));
-    return list;
-}
+
 
 // Fixed 1/120 s steps only (the core's own timestep invariant); the epsilon
 // absorbs floating-point representation, never a whole step.
-void advanceTo(galactic::World &world, double targetSeconds)
+void advanceTo(galactic::World &world, double targetSeconds, quint64 stopTick)
 {
-    while (world.elapsedSeconds() + 1.0e-9 < targetSeconds)
+    while (world.tick() < stopTick && world.elapsedSeconds() + 1.0e-9 < targetSeconds)
         world.step();
 }
 
@@ -96,6 +88,7 @@ ViewerWorld::ViewerWorld(QObject *parent)
     QDir().mkpath(layoutDir_);
     refreshLayouts();
 
+    publishTimer_.setTimerType(Qt::PreciseTimer);
     publishTimer_.setInterval(int(std::round(1000.0 / kPublishHz)));
     connect(&publishTimer_, &QTimer::timeout, this, &ViewerWorld::publish);
     publishTimer_.start();
@@ -113,6 +106,14 @@ ViewerWorld::ViewerWorld(QObject *parent)
 
 ViewerWorld::~ViewerWorld() = default;
 
+void ViewerWorld::setVisualScene(galactic::VisualScene scene, int density)
+{
+    visualScene_ = scene;
+    densityMultiplier_ = density;
+    regenTimer_.stop();
+    regenerate();
+}
+
 QVariantList ViewerWorld::outputs() const
 {
     QVariantList list;
@@ -121,6 +122,8 @@ QVariantList ViewerWorld::outputs() const
         list.push_back(o.toMap());
     return list;
 }
+
+bool ViewerWorld::nativeStars() const { return densityMultiplier_ >= galactic::kNativeStarDensity; }
 
 QVariantList ViewerWorld::objects() const { return objects_; }
 
@@ -169,6 +172,8 @@ void ViewerWorld::regenerate()
     if (outputs_.isEmpty()) {
         world_.reset();
         objects_.clear();
+        starPoints_.clear();
+        objectCount_ = 0;
         emit statusChanged();
         emit objectsChanged();
         return;
@@ -188,8 +193,10 @@ void ViewerWorld::regenerate()
     }
     // Fresh-session semantics: a brand-new World sized from this topology
     // (computeWorldSizing runs inside generate), elapsed reset to zero.
-    world_ = std::make_unique<galactic::World>(
-        galactic::World::generate(galactic::Topology(std::move(displays)), seed_));
+    const galactic::Topology topology(std::move(displays));
+    world_ = std::make_unique<galactic::World>(densityMultiplier_ > 0
+        ? galactic::makeVisualWorld(topology, seed_, densityMultiplier_, visualScene_)
+        : galactic::World::generate(topology, seed_));
     targetSeconds_ = 0.0;
     emit statusChanged();
     publish();
@@ -197,14 +204,44 @@ void ViewerWorld::regenerate()
 
 void ViewerWorld::publish()
 {
-    if (!world_)
+    if (!world_ || tick() >= stopTick_)
         return;
     // The publish target accumulates at the current pace, so a speed change
     // applies to future progression only — never a leap of the World.
     targetSeconds_ += (1.0 / kPublishHz) * speed_;
-    advanceTo(*world_, targetSeconds_);
-    objects_ = frameObjects(galactic::buildViewModel(*world_));
+    advanceTo(*world_, targetSeconds_, stopTick_);
+    if (tick() == stopTick_) {
+        publishTimer_.stop();
+        targetSeconds_ = world_->elapsedSeconds();
+    }
+    const galactic::RenderFrame frame = galactic::buildViewModel(*world_);
+    objects_.clear();
+    starPoints_.clear();
+    objectCount_ = int(frame.objects.size() + frame.clouds.size());
+    if (nativeStars())
+        starPoints_.reserve(qsizetype(frame.objects.size() * sizeof(gc::StarPoint)));
+    for (const galactic::RenderObject &object : frame.objects) {
+        if (nativeStars() && object.kind == galactic::RenderKind::Star) {
+            gc::appendStarPoint(starPoints_, object.x, object.y, object.brightness,
+                                object.red, object.green, object.blue);
+            if (object.diffuseRadius <= 0.0)
+                continue;
+        }
+        objects_.push_back(gc::objectToMap(object));
+    }
+    for (const galactic::RenderObject &cloud : frame.clouds)
+        objects_.push_back(gc::objectToMap(cloud));
     emit objectsChanged();
+}
+
+bool ViewerWorld::runToTick(quint64 tick)
+{
+    if (!world_ || tick <= this->tick())
+        return false;
+    stopTick_ = tick;
+    if (!publishTimer_.isActive())
+        publishTimer_.start();
+    return true;
 }
 
 bool ViewerWorld::overlaps(const VirtualOutputData &a, const VirtualOutputData &b)

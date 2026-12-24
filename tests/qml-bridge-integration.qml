@@ -33,7 +33,7 @@ TestCase {
                 "client starts disconnected before start()")
         client.start()
         tryCompare(client, "status", WorldServiceClient.Ready, 8000)
-        verify(client.tick > 0, "tick advanced")
+        tryVerify(function() { return client.tick > 0 }, 8000, "tick advanced")
         verify(client.revision >= 1, "snapshot revision present")
         verify(client.objects.length > 1, "real simulation publishes many objects")
         verify(client.objects[0].id.length > 0, "objects carry stable string ids")
@@ -42,11 +42,11 @@ TestCase {
         compare(client.lastError, "")
     }
 
-    function test_02_deltaSignalsAdvanceTick() {
+    function test_02_liveFramesAdvanceTick() {
         var before = client.tick
         tryVerify(function() { return client.tick > before }, 8000,
-                  "Delta signal advanced the tick")
-        // Applying a Delta also advances the local cursor.
+                  "Live Frame advanced the tick")
+        // Applying a live Frame also advances the local cursor.
         verify(client.cursor > 0)
     }
 

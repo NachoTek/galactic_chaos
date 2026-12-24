@@ -9,22 +9,22 @@
 // There is deliberately no hardcoded default in this path.
 #pragma once
 
-#include "core/topology.h"
-#include "core/world.h"
+#include "core/visualscene.h"
+#include "worldservice/simhost.h"
 
 #include <QObject>
+#include <QDBusPendingCall>
+#include <QDBusUnixFileDescriptor>
 #include <QVariantList>
 #include <QVariantMap>
 
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <future>
 #include <memory>
-
-namespace gc {
-class SimulationHost;
-struct PublishFrame;
-} // namespace gc
+#include <optional>
+#include <variant>
 
 class QElapsedTimer;
 class QTimer;
@@ -40,16 +40,20 @@ class WorldService final : public QObject
     Q_PROPERTY(bool topologyConfigured READ topologyConfigured NOTIFY topologyConfiguredChanged)
 
 public:
+    static constexpr auto kObjectPath = "/org/nachotek/GalacticChaos/World";
+    using WorldSettings = std::variant<galactic::WorldConfig, galactic::VisualSceneSettings>;
+
     // Explicit topology (CLI/env/--default-topology or a deterministic test):
     // generates the World immediately.
+
     WorldService(const galactic::Topology &topology, std::uint64_t seed,
                  double publishIntervalSeconds, std::size_t logLimit,
-                 double speed = 1.0, const galactic::WorldConfig &config = {},
+                 double speed = 1.0, const WorldSettings &config = {},
                  QObject *parent = nullptr);
 
     // Deferred: no World until SetTopology() is called by a client.
     WorldService(std::uint64_t seed, double publishIntervalSeconds, std::size_t logLimit,
-                 double speed = 1.0, const galactic::WorldConfig &config = {},
+                 double speed = 1.0, const WorldSettings &config = {},
                  QObject *parent = nullptr);
 
     ~WorldService() override;
@@ -58,6 +62,7 @@ public:
     qulonglong elapsedUsec() const;
     double speed() const;
     bool topologyConfigured() const { return m_ready; }
+    void setRenderInterval(double seconds) { m_renderInterval = seconds; }
 
     // One published tick retained in the bounded change log.
     struct DeltaEntry {
@@ -77,12 +82,20 @@ public Q_SLOTS:
     // clients that never call it are unaffected and run at 1x. Before a World
     // exists the value is retained and applied at generation time.
     bool SetSpeed(double speed);
+    // Available only in an explicitly enabled installed capture session.
+    bool SetCaptureTick(qulonglong tick);
 
     QVariantMap Snapshot();
+    QVariantMap SnapshotPacked();
+    QVariantMap SnapshotRender();
     QVariantMap QueryDelta(qulonglong since);
 
 Q_SIGNALS:
     void Delta(qulonglong tick, qulonglong elapsedUsec, QVariantList changes);
+    void DenseFrame(qulonglong tick, qulonglong elapsedUsec, QByteArray objects);
+    void RenderFrame(qulonglong tick, qulonglong elapsedUsec, QByteArray points, QVariantList scene);
+    // Declared for D-Bus introspection. onTick sends this message directly.
+    void RenderFrameFd(qulonglong tick, qulonglong elapsedUsec, QDBusUnixFileDescriptor points, QByteArray sceneJson);
     void topologyConfiguredChanged(bool configured);
 
 private Q_SLOTS:
@@ -92,6 +105,8 @@ private:
     void init();
     void generate(const galactic::Topology &topology);
     void record(const gc::PublishFrame &frame);
+    void updateRenderFrame();
+    void sendRenderFrame(double now);
 
     std::unique_ptr<gc::SimulationHost> m_sim;
     galactic::Topology m_topology;
@@ -100,9 +115,32 @@ private:
     std::unique_ptr<QTimer> m_timer;
     std::uint64_t m_seed = 0;
     double m_publishInterval = 1.0 / 30.0;
+    double m_renderInterval = m_publishInterval;
+    double m_nextRender = 0.0;
+    double m_nextInlineRender = 0.0;
+    qulonglong m_renderTick = 0;
+    qulonglong m_renderElapsedUsec = 0;
     std::size_t m_logLimit = 600;
     double m_speed = 1.0;
-    galactic::WorldConfig m_config;
+    WorldSettings m_config;
+    bool m_nativeStars = false;
+    const bool m_captureEnabled = qEnvironmentVariableIntValue("GALACTIC_CHAOS_CAPTURE") == 1;
+    qulonglong m_captureTick = 0;
+    QByteArray m_packedObjects;
+    QByteArray m_starPoints;
+    QVariantList m_sceneObjects;
     bool m_ready = false;
     std::deque<DeltaEntry> m_log;
+
+    struct PackedPublication {
+        gc::PublishFrame frame;
+        QByteArray objects;
+        double capturedAt;
+    };
+    // Declare last so an outstanding encoder joins before its inputs are destroyed.
+    std::future<PackedPublication> m_pendingPublication;
+    std::future<QDBusPendingCall> m_pendingSignals;
+    std::optional<QDBusPendingCall> m_pendingCompatibilityDrain;
+    std::optional<QDBusPendingCall> m_pendingRenderDrain;
+    std::deque<PackedPublication> m_compatibilityOutbox;
 };

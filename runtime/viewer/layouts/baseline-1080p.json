@@ -1,0 +1,8 @@
+{
+    "version": 1,
+    "seed": 24301,
+    "speed": 1.0,
+    "outputs": [
+        { "id": "V1", "x": 0, "y": 0, "width": 1920, "height": 1080, "dpr": 1 }
+    ]
+}

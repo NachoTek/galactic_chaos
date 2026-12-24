@@ -1,6 +1,10 @@
 #pragma once
 
+#include <QDBusUnixFileDescriptor>
+#include <QTimer>
+
 #include <QDBusServiceWatcher>
+#include <QHash>
 #include <QObject>
 #include <QPointer>
 #include <QVariantList>
@@ -33,6 +37,11 @@ class WorldServiceClient : public QObject
     Q_PROPERTY(qulonglong elapsedUsec READ elapsedUsec NOTIFY elapsedUsecChanged)
     Q_PROPERTY(uint revision READ revision NOTIFY revisionChanged)
     Q_PROPERTY(QVariantList objects READ objects NOTIFY objectsChanged)
+    Q_PROPERTY(bool renderOnly MEMBER m_renderOnly)
+    Q_PROPERTY(bool nativeStars READ nativeStars NOTIFY objectsChanged)
+    Q_PROPERTY(QByteArray starPoints READ starPoints NOTIFY objectsChanged)
+    Q_PROPERTY(QVariantList sceneObjects READ sceneObjects NOTIFY objectsChanged)
+    Q_PROPERTY(QString canvasObjectsJson READ canvasObjectsJson NOTIFY objectsChanged)
     Q_PROPERTY(qulonglong cursor READ cursor NOTIFY cursorChanged)
     Q_PROPERTY(QString lastError READ lastError NOTIFY lastErrorChanged)
     Q_PROPERTY(QString serviceName READ serviceName CONSTANT)
@@ -65,6 +74,10 @@ public:
     qulonglong elapsedUsec() const { return m_elapsedUsec; }
     uint revision() const { return m_revision; }
     QVariantList objects() const { return m_objects; }
+    bool nativeStars() const { return m_nativeStars; }
+    QByteArray starPoints() const { return m_starPoints; }
+    QString canvasObjectsJson() const;
+    QVariantList sceneObjects() const { return m_nativeStars ? m_sceneObjects : m_objects; }
     QVariantMap objectById(const QString &id) const;
     qulonglong cursor() const { return m_cursor; }
     QString lastError() const { return m_lastError; }
@@ -105,6 +118,10 @@ Q_SIGNALS:
 private Q_SLOTS:
     void onServiceOwnerChanged(const QString &service, const QString &oldOwner, const QString &newOwner);
     void onDelta(qulonglong tick, qulonglong elapsedUsec, QVariantList changes);
+    void onRenderFrame(qulonglong tick, qulonglong elapsedUsec, const QByteArray &points, QVariantList scene);
+    void onRenderFrameFd(qulonglong tick, qulonglong elapsedUsec, const QDBusUnixFileDescriptor &points,
+                         const QByteArray &sceneJson);
+    void onDenseFrame(qulonglong tick, qulonglong elapsedUsec, const QByteArray &encodedObjects);
     void onSnapshotReply(const QDBusMessage &message);
     void onSnapshotError(const QDBusError &error, const QDBusMessage &message);
     void onDeltaReply(const QDBusMessage &message);
@@ -126,6 +143,12 @@ private:
     void applyDelta(qulonglong tick, qulonglong elapsedUsec, const QVariantList &changes);
     void setCursor(qulonglong cursor);
     void clearObjects();
+    void setDeltaSubscription(bool subscribe);
+    void requestSnapshot(const QString &method);
+    void indexObjects();
+    void updateRenderFrame();
+    void finishLiveFrame(qulonglong tick, qulonglong elapsedUsec);
+    void flushRenderFrame();
     // New service epoch (first start or owner replacement): publish topology,
     // restore the last explicitly-set pace, then fetch a Snapshot.
     void beginEpoch();
@@ -140,6 +163,23 @@ private:
     qulonglong m_elapsedUsec = 0;
     uint m_revision = 0;
     QVariantList m_objects;
+    QHash<QString, qsizetype> m_objectIndices;
+    bool m_nativeStars = false;
+    bool m_renderOnly = false;
+    QByteArray m_starPoints;
+    QVariantList m_sceneObjects;
+    QString m_canvasObjectsJson;
+    struct PendingRenderFrame {
+        qulonglong tick = 0;
+        qulonglong elapsedUsec = 0;
+        QByteArray points;
+        QDBusUnixFileDescriptor file;
+        QVariantList scene;
+        QByteArray sceneJson;
+    };
+    PendingRenderFrame m_pendingRenderFrame;
+    QTimer m_renderTimer;
+    bool m_deltaSubscribed = false;
     qulonglong m_cursor = 0;
     QString m_lastError;
     QDBusServiceWatcher *m_watcher = nullptr;

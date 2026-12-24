@@ -28,7 +28,7 @@ add_test(NAME world-coordinate COMMAND /usr/lib/qt6/bin/qmltestrunner -input ${C
 # --- Tickets #15/#16: stylized render components and frame meter (QML) -----
 # Each component is instantiated in isolation with fixture object lists; the
 # tests assert load, per-layer item counts, view clipping and the quality knob.
-foreach(_render_test starlayer nebulalayer centralmasslayer backgroundlayer framemeter composition composedrenderer worldview)
+foreach(_render_test starlayer nebulalayer centralmasslayer framemeter composition composedrenderer worldview)
     add_test(NAME render-${_render_test}
              COMMAND /usr/lib/qt6/bin/qmltestrunner
                      -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml-components/tst_${_render_test}.qml
@@ -85,6 +85,7 @@ target_link_libraries(galactic-chaos-frame-probe PRIVATE
 # No bus, no service, no Plasma session — see runtime/viewer/README.md.
 add_executable(galactic-chaos-viewer
     runtime/viewer/main.cpp
+    src/render/densestarfield.h
     runtime/viewer/viewerworld.cpp
     runtime/viewer/viewerworld.h)
 target_link_libraries(galactic-chaos-viewer PRIVATE
@@ -93,6 +94,13 @@ target_link_libraries(galactic-chaos-viewer PRIVATE
 # any working directory (--qml overrides).
 target_compile_definitions(galactic-chaos-viewer PRIVATE
     GC_VIEWER_QML="${CMAKE_CURRENT_SOURCE_DIR}/runtime/viewer/viewer.qml")
+add_executable(viewer-qmltest tests/viewer_qmltest.cpp
+    runtime/viewer/viewerworld.cpp runtime/viewer/viewerworld.h)
+target_include_directories(viewer-qmltest PRIVATE runtime/viewer)
+target_link_libraries(viewer-qmltest PRIVATE galacticchaos-simhost Qt6::Gui Qt6::Qml Qt6::QuickTest)
+add_test(NAME render-backgroundlayer COMMAND viewer-qmltest
+    -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml-components/tst_backgroundlayer.qml
+    -platform offscreen)
 add_executable(worldservice-client-cpp tests/worldservice-client-cpp.cpp)
 target_link_libraries(worldservice-client-cpp PRIVATE Qt6::Core Qt6::DBus)
 add_test(NAME worldservice-clients-cpp COMMAND dbus-run-session -- ${CMAKE_COMMAND} -E env WORLDSERVICE=$<TARGET_FILE:galactic-chaos-worldservice> CLIENT=$<TARGET_FILE:worldservice-client-cpp> bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/run-worldservice-clients.sh)
@@ -295,13 +303,25 @@ add_test(NAME worldservice-topology-defer COMMAND worldservice-topology-defer)
 # it, and after the owner is killed a new owner must receive topology again and
 # get the persisted pace re-applied.
 add_executable(worldservice-activation tests/worldservice_activation.cpp)
-target_link_libraries(worldservice-activation PRIVATE galacticchaos-qmlbridge Qt6::Core Qt6::DBus)
+target_link_libraries(worldservice-activation PRIVATE galacticchaos-qmlbridge galacticchaos-simhost Qt6::Core Qt6::DBus)
 target_compile_features(worldservice-activation PRIVATE cxx_std_17)
 add_test(NAME worldservice-activation COMMAND ${CMAKE_COMMAND} -E env
     WORLDSERVICE=$<TARGET_FILE:galactic-chaos-worldservice>
     ACTIVATION_CLIENT=$<TARGET_FILE:worldservice-activation>
     bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/run-worldservice-activation.sh)
 set_tests_properties(worldservice-activation PROPERTIES TIMEOUT 120)
+
+# Exercise the package's native renderer and textures and activate the staged
+# service binary on a disposable bus. No Plasma session is needed for this seam.
+add_test(NAME installed-visual-smoke COMMAND bash
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/run-installed-smoke.sh
+    ${CMAKE_BINARY_DIR}
+    ${KDE_INSTALL_DATADIR}/plasma/wallpapers/org.nachotek.galactic-chaos
+    /usr/lib/qt6/bin/qmltestrunner
+    $<TARGET_FILE:worldservice-activation>
+    ${KDE_INSTALL_BINDIR}
+    "${PLASMA_QML_DIR}")
+set_tests_properties(installed-visual-smoke PROPERTIES TIMEOUT 120)
 
 # Real service binary + real bridge client on a disposable session bus: removal
 # propagation (ghost), Big Bang replacement with cursor convergence, and

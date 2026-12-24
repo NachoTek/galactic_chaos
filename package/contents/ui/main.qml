@@ -67,7 +67,9 @@ WallpaperItem {
 
     WorldServiceClient {
         id: client
+        renderOnly: true
         Component.onCompleted: start()
+        onLastErrorChanged: if (lastError) console.warn("WorldService: " + lastError)
     }
 
     // In-process authoritative topology: every output visible to plasmashell.
@@ -161,6 +163,9 @@ WallpaperItem {
         }
     }
 
+    LoggingCategory { id: paintTrace; name: "galacticchaos.pacing.paint"; defaultLogLevel: LoggingCategory.Warning }
+    property double lastTracedTick: -1
+
     // One View onto the World (components/WorldView.qml): the placeholder
     // until the scene is Ready, then the shipped composition, repainted once
     // per published frame. The module itself renders nothing without a view,
@@ -171,11 +176,21 @@ WallpaperItem {
         anchors.fill: parent
         // This root's frame source: the WorldServiceClient.
         frameSource: client
+        nativeStarComponent: Component { DenseStarField {} }
+        // The diffuse surface is filtered at presentation. The native point
+        // batch and deep field continue to use the full output resolution.
+        nativeObjectPixelScale: 0.5
         ready: root.sceneReady
         hasView: root.hasView
         viewX: root.hasView ? root.viewRect.x : 0
         viewY: root.hasView ? root.viewRect.y : 0
         autoQuality: root.autoQuality
         qualityPin: root.qualityPin
+        onScenePainted: (tick, quality) => {
+            if (tick !== root.lastTracedTick) {
+                root.lastTracedTick = tick
+                console.debug(paintTrace, Date.now(), root.viewRect.id, tick, quality)
+            }
+        }
     }
 }

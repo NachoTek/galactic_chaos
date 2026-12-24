@@ -6,7 +6,9 @@
 #include "core/topology.h"
 #include "core/world.h"
 
+#include <array>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace galactic {
@@ -17,6 +19,23 @@ enum class RenderKind : std::uint8_t {
     Nebula = 2,
     SupernovaRemnant = 3,
     BlackHole = 4,
+};
+
+// Optical light below the resolution of individual Stars. It shares the
+// central object's World position and follows the same projection as the disk.
+struct GalaxyLight {
+    GalaxyMorphology morphology;
+    double radius;
+    double opacity;
+    double orientation;
+    double axisRatio;
+    double spin;
+
+    bool operator==(const GalaxyLight &other) const
+    {
+        return morphology == other.morphology && radius == other.radius && opacity == other.opacity
+            && orientation == other.orientation && axisRatio == other.axisRatio && spin == other.spin;
+    }
 };
 
 // One drawable body in World (signed logical) coordinates.
@@ -31,6 +50,10 @@ struct RenderObject {
     double red = 1.0;
     double green = 1.0;
     double blue = 1.0;
+    double diffuseRadius = 0.0;
+    std::array<double, 3> diffuseColor{1.0, 1.0, 1.0};
+    bool textured = false;
+    std::optional<GalaxyLight> galaxyLight;
 };
 
 // A complete frame of the World, unclipped. One frame serves every view:

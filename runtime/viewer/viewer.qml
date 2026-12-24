@@ -30,6 +30,7 @@ Window {
     color: "#04070d"
 
     readonly property var world: typeof viewerWorld !== "undefined" ? viewerWorld : null
+    readonly property int qualityPin: typeof viewerQuality !== "undefined" ? viewerQuality : -1
     readonly property var outputs: world ? world.outputs : []
     readonly property var selected: findSelected()
     property string selectedId: ""
@@ -49,23 +50,6 @@ Window {
     // Refit on structural changes until the user takes over the viewport.
     property bool autoFit: true
 
-    // Union bounding rectangle of the Arrangement (gaps preserved), falling
-    // back to a nominal full-HD desktop while empty.
-    readonly property var bounds: {
-        var minX = 0, minY = 0, maxX = 1920, maxY = 1080
-        for (var i = 0; i < outputs.length; ++i) {
-            var o = outputs[i]
-            if (i === 0) {
-                minX = o.x; minY = o.y
-                maxX = o.x + o.width; maxY = o.y + o.height
-            } else {
-                minX = Math.min(minX, o.x); minY = Math.min(minY, o.y)
-                maxX = Math.max(maxX, o.x + o.width); maxY = Math.max(maxY, o.y + o.height)
-            }
-        }
-        return { minX: minX, minY: minY, maxX: maxX, maxY: maxY }
-    }
-
     function findSelected() {
         for (var i = 0; i < outputs.length; ++i)
             if (outputs[i].id === selectedId)
@@ -74,21 +58,30 @@ Window {
     }
 
     function fitAll() {
-        // Width/height handlers fire during component creation, before the
-        // bounds binding has been evaluated — skip until then.
-        if (!bounds)
+        if (!canvas || outputs.length === 0)
             return
-        var bw = bounds.maxX - bounds.minX
-        var bh = bounds.maxY - bounds.minY
+        var first = outputs[0]
+        var minX = first.x
+        var minY = first.y
+        var maxX = first.x + first.width
+        var maxY = first.y + first.height
+        for (var i = 1; i < outputs.length; ++i) {
+            var o = outputs[i]
+            minX = Math.min(minX, o.x)
+            minY = Math.min(minY, o.y)
+            maxX = Math.max(maxX, o.x + o.width)
+            maxY = Math.max(maxY, o.y + o.height)
+        }
+        var bw = maxX - minX
+        var bh = maxY - minY
         var availW = canvas.width - 80
         var availH = canvas.height - 80
         if (bw <= 0 || bh <= 0 || availW <= 0 || availH <= 0)
             return
         zoom = Math.min(availW / bw, availH / bh)
-        // Center the union's bounding box: shift by its corner, because
-        // content coordinates are World coordinates.
-        panX = (canvas.width - bw * zoom) / 2 - bounds.minX * zoom
-        panY = (canvas.height - bh * zoom) / 2 - bounds.minY * zoom
+        // Content coordinates are World coordinates.
+        panX = (canvas.width - bw * zoom) / 2 - minX * zoom
+        panY = (canvas.height - bh * zoom) / 2 - minY * zoom
         autoFit = true
         fittedCount = outputs.length
     }
@@ -177,11 +170,9 @@ Window {
             fitAll()
     }
 
-    onWidthChanged: if (autoFit) fitAll()
-    onHeightChanged: if (autoFit) fitAll()
     Component.onCompleted: {
         syncModel()
-        fitAll()
+        Qt.callLater(fitAll)
     }
 
     // ------------------------------------------------------------------ --
@@ -227,7 +218,7 @@ Window {
                         var base = win.outputs.length + " output(s)"
                         if (!win.world.ready)
                             return base + " · no world — placeholder"
-                        return base + " · " + win.world.objects.length + " objects · tick "
+                        return base + " · " + win.world.objectCount + " objects · tick "
                                + win.world.tick + " · seed " + win.world.seed
                     }
                 }
@@ -560,6 +551,8 @@ Window {
     Rectangle {
         id: canvas
         objectName: "arrangementCanvas"
+        onWidthChanged: if (win.autoFit) Qt.callLater(win.fitAll)
+        onHeightChanged: if (win.autoFit) Qt.callLater(win.fitAll)
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         anchors.left: panel.right
@@ -626,6 +619,7 @@ Window {
                     selected: win.selectedId === model.id
                     badgesVisible: win.showBadges
                     viewZoom: win.zoom
+                    qualityPin: win.qualityPin
                     z: win.selectedId === model.id ? 2 : 1
 
                     onSelectRequested: function(id) { win.selectedId = id }

@@ -12,9 +12,21 @@ _Avoid_: Galaxy body, monolith
 One small luminous body in a galaxy swarm. Stars are the units that move and scatter in the scene.
 _Avoid_: Particle, sprite
 
+**Galaxy encounter**:
+A close passage in which two **Galaxies** disturb each other's **Stars**. Stars may be flung away or captured by the other **Galaxy**.
+
+**Galaxy merger**:
+A **Galaxy encounter** that leaves a single **Galaxy** formed from the two swarms.
+
+**Starburst**:
+A brief, local increase in **Star** formation that a **Galaxy encounter** can trigger where **Cosmic dust** is available.
+
 **Supernova**:
 The explosive end of a massive star, driven by its age and size. Only the most massive stars go supernova.
 _Avoid_: Nova, explosion
+
+**Supernova remnant**:
+The expanding gas and dust left behind by a **Supernova**.
 
 **Cosmic dust**:
 The solid grains in a nebula that star formation consumes. It is the reservoir that limits how many stars a cloud can make.
@@ -33,8 +45,11 @@ A massive object that forms inside a galaxy, consumes stars and galaxies, grows 
 _Avoid_: Singularity, vortex
 
 **Cycle**:
-One full arc of the scene, starting from a dust-filled mist, through star and galaxy formation, to the last black hole consuming everything and a big bang starting over.
+One full arc of the scene, from the **Big Bang** and dust-filled opening through **Star** and **Galaxy** formation to the final collapse.
 _Avoid_: Loop, reset
+
+**Big Bang**:
+The opening event of a **Cycle**, when the new **World** begins in a dust-filled state.
 
 **World**:
 One simulated space that spans all monitors. Each display shows a section of it, and objects can move across display boundaries.

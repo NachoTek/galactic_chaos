@@ -7,12 +7,98 @@ namespace galactic {
 
 namespace {
 
-void appendGalaxy(RenderFrame &frame, const Galaxy &galaxy)
+double inclinationStrength(const World &world, const Galaxy &galaxy)
+{
+    const double settle = galaxy.lastEncounterTick == 0
+        ? 1.0
+        : std::min(1.0, double(world.tick() - galaxy.lastEncounterTick) / 600.0);
+    double strength = settle * settle * (3.0 - 2.0 * settle);
+    for (const Galaxy &other : world.galaxies()) {
+        if (other.id == galaxy.id) {
+            continue;
+        }
+        const double span = std::max(1.0, galaxy.radius + other.radius);
+        const double separation = (other.center - galaxy.center).length() / span;
+        // Release the visual projection as hosts approach. Both swarms render
+        // in the same plane where capture or a merger can change ownership.
+        const double start = std::max(1.0, world.config().galaxyEncounterRadiusFactor);
+        const double t = std::clamp((separation - start) / 0.65, 0.0, 1.0);
+        strength = std::min(strength, t * t * (3.0 - 2.0 * t));
+    }
+    return strength;
+}
+
+// The toy mass and lifetime are proxies for stellar populations. Keep the
+// display colors near white, with warm older populations and blue-white hot
+// stars, as seen in visible-light Hubble imagery.
+double populationWarmth(GalaxyColor color, GalaxyMorphology morphology)
+{
+    double warmth = 0.0;
+    switch (color) {
+    case GalaxyColor::BlueWhite: warmth = -0.10; break;
+    case GalaxyColor::White: break;
+    case GalaxyColor::YellowWhite: warmth = 0.10; break;
+    case GalaxyColor::OrangeRed: warmth = 0.21; break;
+    }
+    if (morphology == GalaxyMorphology::Elliptical) {
+        warmth += 0.25;
+    } else if (morphology == GalaxyMorphology::Lenticular) {
+        warmth += 0.19;
+    }
+    return warmth;
+}
+
+void colorStarlight(RenderObject &body, const Star &star, double radialFraction,
+                    double population, const WorldConfig &config)
+{
+    const double age = std::clamp(star.age / std::max(config.massiveStarLifespan, 1.0), 0.0, 1.0);
+    const double mass = std::clamp((star.mass - config.minStarMass)
+        / std::max(config.maxStarMass - config.minStarMass, 1e-9), 0.0, 1.0);
+    const double bulge = std::clamp(1.0 - radialFraction * 1.65, 0.0, 1.0);
+    const double hot = mass * mass * (1.0 - 0.7 * age);
+    const double tint = population + 0.50 * bulge + 0.36 * age
+        + 0.18 * (1.0 - mass) - 0.93 * hot;
+    const double warm = std::clamp(tint, 0.0, 1.0);
+    const double cool = std::clamp(-tint, 0.0, 1.0);
+
+    // Warm ivory through neutral white to pale blue, with no fluorescent hues.
+    body.red = 1.0 - 0.29 * cool;
+    body.green = 0.975 - 0.20 * warm - 0.12 * cool;
+    body.blue = 0.95 - 0.43 * warm + 0.05 * cool;
+}
+
+std::array<double, 3> glowAccent(GalaxyMorphology morphology)
+{
+    switch (morphology) {
+    case GalaxyMorphology::Spiral:       return {0.42, 0.61, 1.0};
+    case GalaxyMorphology::BarredSpiral: return {0.77, 0.49, 1.0};
+    case GalaxyMorphology::Elliptical:   return {1.0, 0.78, 0.53};
+    case GalaxyMorphology::Lenticular:   return {1.0, 0.66, 0.46};
+    case GalaxyMorphology::Irregular:    return {0.48, 0.70, 0.92};
+    case GalaxyMorphology::Dwarf:        return {0.63, 0.64, 0.90};
+    }
+    return {1.0, 1.0, 1.0};
+}
+
+void appendGalaxy(RenderFrame &frame, const World &world, const Galaxy &galaxy,
+                  double opening)
 {
     double cr = 1.0;
     double cg = 1.0;
     double cb = 1.0;
     galaxyColorRgb(galaxy.color, cr, cg, cb);
+
+    const bool prototype = world.config().visualPrototype;
+    const double strength = prototype ? inclinationStrength(world, galaxy) : 0.0;
+    const double angle = double(galaxy.id % 97) * 2.399963;
+    const Vec2 minorAxis{-std::sin(angle), std::cos(angle)};
+    double inclination = 0.08 + 0.60 * double((galaxy.id * 37) % 79) / 78.0;
+    if (galaxy.morphology == GalaxyMorphology::Elliptical) {
+        inclination *= 0.35;
+    } else if (galaxy.morphology == GalaxyMorphology::Lenticular) {
+        inclination = std::max(inclination, 0.70);
+    }
+    const double flattening = inclination * strength;
 
     RenderObject body;
     body.id = galaxy.central.id;
@@ -25,20 +111,83 @@ void appendGalaxy(RenderFrame &frame, const Galaxy &galaxy)
     body.red = std::min(cr + 0.15, 1.0);
     body.green = std::min(cg + 0.15, 1.0);
     body.blue = std::min(cb + 0.15, 1.0);
+    if (prototype) {
+        body.textured = true;
+        body.brightness = opening;
+        if (!galaxy.stars.empty() && strength > 0.0) {
+            const double abundance = std::min(1.0, double(galaxy.stars.size()) / 70.0);
+            const bool rotates = galaxy.morphology == GalaxyMorphology::Spiral
+                || galaxy.morphology == GalaxyMorphology::BarredSpiral;
+            const double spin = rotates ? frame.elapsedSeconds * 0.095 - angle : 0.0;
+            body.galaxyLight = GalaxyLight{galaxy.morphology, galaxy.radius * 1.29,
+                opening * strength * abundance * 0.90, angle, 1.0 - flattening, spin};
+        }
+        body.red = 1.0;
+        body.green = 0.89;
+        body.blue = 0.72;
+        if (galaxy.central.type == CentralMassType::BlackHole) {
+            body.kind = RenderKind::BlackHole;
+            body.radius *= 0.75;
+            body.green = 0.80;
+            body.blue = 0.59;
+        }
+    }
     frame.objects.push_back(body);
 
+    const double warmth = prototype ? populationWarmth(galaxy.color, galaxy.morphology) : 0.0;
     for (const Star &star : galaxy.stars) {
         RenderObject body;
         body.id = star.id;
         body.kind = RenderKind::Star;
-        body.x = star.position.x;
-        body.y = star.position.y;
+        const Vec2 offset = star.position - galaxy.center;
+        const double radialFraction = offset.length() / galaxy.radius;
+        const double outerFade = std::clamp(2.0 - radialFraction, 0.0, 1.0);
+        const Vec2 projected = star.position - minorAxis * (offset.dot(minorAxis) * flattening * outerFade);
+        body.x = projected.x;
+        body.y = projected.y;
         body.radius = 0.4 + std::sqrt(std::max(star.mass, 0.0)) * 0.18;
         // Cooler, dimmer as a star ages relative to its lifespan.
         body.brightness = std::clamp(1.0 - star.age / 1800.0, 0.15, 1.0);
         body.red = cr;
         body.green = cg;
         body.blue = cb;
+        if (prototype) {
+            body.textured = true;
+            const double variation = double((star.id * 31) % 67) / 66.0;
+            body.radius *= 0.42 + variation * 0.42;
+            const double outskirts = std::clamp((radialFraction - 0.55) / 0.52, 0.0, 1.0);
+            const double edgeFade = outskirts * outskirts * (3.0 - 2.0 * outskirts);
+            body.brightness *= opening * (0.20 + 0.80 * variation * variation)
+                * (1.0 - 0.56 * strength * edgeFade);
+            colorStarlight(body, star, radialFraction, warmth, world.config());
+            const double youngBurst = star.bornInStarburst
+                ? std::max(1.0 - star.age / 14.0, 0.0) : 0.0;
+            body.brightness += youngBurst * (opening - body.brightness);
+            body.radius *= 1.0 + 0.5 * youngBurst;
+            if (youngBurst > 0.0) {
+                body.red += (0.72 - body.red) * youngBurst;
+                body.green += (0.92 - body.green) * youngBurst;
+                body.blue += (1.0 - body.blue) * youngBurst;
+            }
+            if (star.diffuseHostRadius > 0.0) {
+                body.diffuseRadius = std::clamp(star.diffuseHostRadius * (0.18 + 0.10 * variation), 10.0, 45.0);
+                const auto accent = glowAccent(star.diffuseMorphology);
+                const double tint = 0.40 + 0.43 * star.diffuseRadialFraction;
+                RenderObject intrinsic;
+                colorStarlight(intrinsic, star, star.diffuseRadialFraction,
+                    populationWarmth(star.diffusePopulation, star.diffuseMorphology), world.config());
+                body.diffuseColor = {
+                    intrinsic.red * (1.0 - tint) + accent[0] * tint,
+                    intrinsic.green * (1.0 - tint) + accent[1] * tint,
+                    intrinsic.blue * (1.0 - tint) + accent[2] * tint,
+                };
+            } else if (star.bornInStarburst && star.age < 0.65) {
+                // A small blue-white glow makes the young knot visible in the
+                // native point batch, where individual Stars are pixel-sized.
+                body.diffuseRadius = 15.0 * (1.0 - star.age / 0.65);
+                body.diffuseColor = {0.20, 0.69, 1.0};
+            }
+        }
         frame.objects.push_back(body);
     }
 
@@ -54,9 +203,14 @@ void appendGalaxy(RenderFrame &frame, const Galaxy &galaxy)
         cloud.y = remnant.position.y;
         cloud.radius = remnant.radius * (1.0 + 0.6 * (remnant.age / std::max(remnant.lifetime, 1e-9)));
         cloud.brightness = std::clamp(remnant.brightness(), 0.0, 1.0);
+        if (prototype) {
+            // A compact, brief flash expands into the long-lived remnant.
+            cloud.radius *= 0.28 + 0.72 * std::min(1.0, remnant.age / 1.2);
+        }
         cloud.red = 1.0;
         cloud.green = 0.55;
         cloud.blue = 0.4;
+        cloud.textured = prototype;
         frame.clouds.push_back(cloud);
     }
 }
@@ -80,7 +234,7 @@ void appendBlackHoles(RenderFrame &frame, const World &world)
     }
 }
 
-void appendNebulae(RenderFrame &frame, const World &world)
+void appendNebulae(RenderFrame &frame, const World &world, double opening)
 {
     for (const Nebula &nebula : world.nebulae()) {
         RenderObject cloud;
@@ -96,6 +250,17 @@ void appendNebulae(RenderFrame &frame, const World &world)
         cloud.red = 0.55;
         cloud.green = 0.45;
         cloud.blue = 0.85;
+        if (world.config().visualPrototype) {
+            cloud.textured = true;
+            const Vec2 midpoint{(frame.worldBounds.minX + frame.worldBounds.maxX) * 0.5,
+                                (frame.worldBounds.minY + frame.worldBounds.maxY) * 0.5};
+            cloud.x = midpoint.x + (cloud.x - midpoint.x) * opening;
+            cloud.y = midpoint.y + (cloud.y - midpoint.y) * opening;
+            const double screenSpan = std::min(frame.worldBounds.width(), frame.worldBounds.height());
+            cloud.radius = std::max(cloud.radius * 2.8, screenSpan * 0.38)
+                * (0.35 + 0.65 * fraction) * (0.22 + 0.78 * opening);
+            cloud.brightness *= 1.0 - 0.65 * (1.0 - opening);
+        }
         frame.clouds.push_back(cloud);
     }
 }
@@ -117,11 +282,19 @@ RenderFrame buildViewModel(const World &world)
     frame.tick = world.tick();
     frame.elapsedSeconds = world.elapsedSeconds();
     frame.worldBounds = world.sizing().bounds;
+    const double age = std::clamp(world.cycle().elapsedInCycle() / 2.8, 0.0, 1.0);
+    const double opening = !world.config().visualPrototype || world.initialDust() <= 0.0
+        ? 1.0
+        : age * age * (3.0 - 2.0 * age);
+    std::size_t objectCount = world.blackHoles().size();
+    for (const Galaxy &galaxy : world.galaxies())
+        objectCount += 1 + galaxy.stars.size();
+    frame.objects.reserve(objectCount);
     for (const Galaxy &galaxy : world.galaxies()) {
-        appendGalaxy(frame, galaxy);
+        appendGalaxy(frame, world, galaxy, opening);
     }
     appendBlackHoles(frame, world);
-    appendNebulae(frame, world);
+    appendNebulae(frame, world, opening);
     appendDustBudget(frame, world);
     return frame;
 }

@@ -259,6 +259,8 @@ int runGhost()
                                      &log);
 
     WorldServiceClient client;
+    // Exercise the wallpaper's SnapshotRender/Delta path on a non-dense World.
+    client.setProperty("renderOnly", true);
     QSet<QString> seenIds;
     QSet<QString> removedIds;
     QHash<QString, QVariantMap> previous;
@@ -626,7 +628,9 @@ int runBigBang()
 
     // --- cursor older than the change log (fallback path) ------------------
     QByteArray logB;
-    QProcess *serviceB = startService({QStringLiteral("--publish-hz"), QStringLiteral("60"),
+    // Exercise replay rollover with the sparse protocol fixture at 60 Hz.
+    QProcess *serviceB = startService({QStringLiteral("--density"), QStringLiteral("0"),
+                                       QStringLiteral("--publish-hz"), QStringLiteral("60"),
                                        QStringLiteral("--log-ticks"), QStringLiteral("20")},
                                       &logB);
     WorldServiceClient clientB;
@@ -651,7 +655,10 @@ int runBigBang()
 int runOwnerLoss()
 {
     QByteArray log;
-    QProcess *service = startService({QStringLiteral("--publish-hz"), QStringLiteral("60")}, &log);
+    // Keep native publication and cursor handling in this epoch check.
+    // The activation test covers owner replacement at the default density.
+    const QStringList args{QStringLiteral("--density"), QStringLiteral("64")};
+    QProcess *service = startService(args, &log);
 
     WorldServiceClient client;
     client.start();
@@ -673,7 +680,7 @@ int runOwnerLoss()
     check(client.cursor() == 0, "client discards its cursor on owner loss");
 
     // A new owner registers: the client must reset and refetch a Snapshot.
-    service = startService({QStringLiteral("--publish-hz"), QStringLiteral("60")}, &log);
+    service = startService(args, &log);
     check(waitUntil([&]() { return client.status() == WorldServiceClient::Ready; }, 15000),
           "client refetches a Snapshot when a new owner registers");
     check(!client.objects().isEmpty(), "client has a fresh object set from the new epoch");

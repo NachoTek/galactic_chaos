@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+# Run against a built tree and save evidence from a disposable Plasma session.
+set -euo pipefail
+
+repo=$(cd "$(dirname "$0")/.." && pwd)
+build=$(realpath "${1:?usage: installed-plasma-smoke.sh BUILD EVIDENCE}")
+mkdir -p "${2:?supply an evidence directory}"
+evidence=$(realpath "$2")
+service=org.nachotek.GalacticChaos.WorldService
+interface=org.nachotek.GalacticChaos.World1
+world_path=/org/nachotek/GalacticChaos/World
+
+if [[ -z ${GC_SMOKE_ROOT:-} ]]; then
+    GC_SMOKE_ROOT=$(mktemp -d)
+    trap 'rm -rf "$GC_SMOKE_ROOT"' EXIT
+    export GC_SMOKE_ROOT
+    export XDG_DATA_HOME="$GC_SMOKE_ROOT/data"
+    cmake --install "$build" --prefix "$GC_SMOKE_ROOT/stage" >"$evidence/install.log"
+    mkdir -p "$XDG_DATA_HOME/dbus-1/services" "$GC_SMOKE_ROOT/probes"
+    ln -s "$GC_SMOKE_ROOT/stage/share/plasma" "$XDG_DATA_HOME/plasma"
+    ln -s "$XDG_DATA_HOME/plasma/wallpapers/org.nachotek.galactic-chaos" "$GC_SMOKE_ROOT/package"
+    cp "$repo/runtime/installed-live-probe.qml" "$repo/runtime/installed-import-probe.qml" "$GC_SMOKE_ROOT/probes/"
+    cat >"$XDG_DATA_HOME/dbus-1/services/$service.service" <<SERVICE
+[D-BUS Service]
+Name=$service
+Exec=$GC_SMOKE_ROOT/stage/bin/galactic-chaos-worldservice
+SERVICE
+    cp /usr/share/dbus-1/services/org.kde.ActivityManager.service \
+        "$XDG_DATA_HOME/dbus-1/services/"
+    cat >"$GC_SMOKE_ROOT/bus.conf" <<BUS
+<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir=$GC_SMOKE_ROOT</listen>
+  <servicedir>$XDG_DATA_HOME/dbus-1/services</servicedir>
+  <policy context="default">
+    <allow send_destination="*"/>
+    <allow receive_sender="*"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+BUS
+    dbus-run-session --config-file="$GC_SMOKE_ROOT/bus.conf" -- bash "$0" "$build" "$evidence"
+    exit
+fi
+
+export XDG_RUNTIME_DIR="$GC_SMOKE_ROOT/run" XDG_CONFIG_HOME="$GC_SMOKE_ROOT/config"
+export XDG_CACHE_HOME="$GC_SMOKE_ROOT/cache" HOME="$GC_SMOKE_ROOT/home"
+export XDG_DATA_DIRS=/usr/local/share:/usr/share
+export WAYLAND_DISPLAY=gc-installed-smoke QT_QPA_PLATFORM=wayland QT_FORCE_STDERR_LOGGING=1
+export KDE_FULL_SESSION=true XDG_CURRENT_DESKTOP=KDE XDG_SESSION_TYPE=wayland
+unset QML_IMPORT_PATH QML2_IMPORT_PATH QT_QUICK_BACKEND GALACTIC_CHAOS_TOPOLOGY \
+    GALACTIC_CHAOS_TOPOLOGY_JSON GALACTIC_CHAOS_SPEED GALACTIC_CHAOS_SEED \
+    GALACTIC_CHAOS_WORLD_CONFIG
+mkdir -m 700 "$XDG_RUNTIME_DIR"
+mkdir -p "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$HOME"
+ulimit -c 0
+
+bus_call() {
+    gdbus call --session --timeout 5 --dest org.freedesktop.DBus \
+        --object-path /org/freedesktop/DBus --method "org.freedesktop.DBus.$1" "${@:2}"
+}
+
+shell_call() {
+    gdbus call --session --timeout 10 --dest org.kde.plasmashell \
+        --object-path /PlasmaShell --method "org.kde.PlasmaShell.$1" "${@:2}"
+}
+
+stop_world() {
+    local pid
+    pid=$(bus_call GetConnectionUnixProcessID "$service" 2>/dev/null |
+        sed -nE 's/^\(uint32 ([0-9]+),\)$/\1/p') || true
+    if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; fi
+}
+
+cleanup() {
+    stop_world
+    kill "${children[@]}" 2>/dev/null || true
+    wait || true
+}
+kwin_wayland --virtual --socket "$WAYLAND_DISPLAY" --no-lockscreen --no-global-shortcuts \
+    --no-kactivities --width 800 --height 600 --output-count 3 >"$evidence/kwin.log" 2>&1 &
+children=("$!")
+trap cleanup EXIT
+for _ in {1..100}; do
+    [[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]] && break
+    sleep .1
+done
+[[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]]
+
+kscreen-doctor output.Virtual-1.disable output.Virtual-2.disable >"$evidence/live-output.log" 2>&1
+kscreen-doctor -o >>"$evidence/live-output.log"
+
+# Start the staged executable by default D-Bus activation, through the
+# installed WallpaperItem. The QML probe checks native pixels and texture draws.
+timeout 70s /usr/lib/qt6/bin/qmltestrunner -input "$GC_SMOKE_ROOT/probes/installed-live-probe.qml" \
+    >"$evidence/live-render.log" 2>&1
+timeout 30s /usr/lib/qt6/bin/qmltestrunner -input "$GC_SMOKE_ROOT/probes/installed-import-probe.qml" \
+    >"$evidence/signed-render.log" 2>&1
+grep -q '^PASS.*test_signedOriginPixels' "$evidence/signed-render.log"
+stop_world
+for _ in {1..40}; do
+    [[ $(bus_call NameHasOwner "$service") == "(false,)" ]] && break
+    sleep .1
+done
+rm "$XDG_DATA_HOME/dbus-1/services/$service.service"
+
+# The compositor exposes an adjacent seam plus a gap at mixed DPRs.
+kscreen-doctor output.Virtual-0.position.0,0 \
+    output.Virtual-1.enable output.Virtual-1.position.800,0 output.Virtual-1.scale.1.5 \
+    output.Virtual-2.enable output.Virtual-2.position.1480,120 >"$evidence/configure.log" 2>&1
+kscreen-doctor -o >"$evidence/outputs.log"
+timeout 15s /usr/lib/qt6/bin/qmltestrunner -input "$repo/runtime/output-probe.qml" \
+    >"$evidence/qt-outputs.log" 2>&1
+python3 "$repo/runtime/probe-worldservice.py" --dense-seam >"$evidence/frames.log" 2>&1 &
+children+=("$!")
+for _ in {1..40}; do
+    [[ $(bus_call NameHasOwner "$service") == "(true,)" ]] && break
+    sleep .1
+done
+[[ $(bus_call NameHasOwner "$service") == "(true,)" ]]
+
+plasmashell --no-respawn >"$evidence/plasmashell.log" 2>&1 &
+children+=("$!")
+for _ in {1..80}; do
+    if shell_call evaluateScript 'print(desktops().length)' 2>/dev/null | grep -q 3; then break; fi
+    sleep .25
+done
+shell_call evaluateScript 'desktops().forEach(d => d.wallpaperPlugin = "org.nachotek.galactic-chaos"); print("selected")'
+for _ in {1..80}; do
+    grep -q 'startup speed=.* applied' "$evidence/plasmashell.log" && break
+    sleep .25
+done
+grep -q 'startup speed=.* applied' "$evidence/plasmashell.log"
+
+for phase in negative before during after gap; do
+    gdbus call --session --timeout 5 --dest "$service" --object-path "$world_path" \
+        --method "$interface.HoldFrame" "$phase"
+    # The shared Canvas uploads asynchronously after receiving the held frame.
+    sleep .2
+    for screen in Virtual-0 Virtual-1 Virtual-2; do
+        shot="$evidence/$phase-$screen.png"
+        rm -f "$shot"
+        for _ in {1..20}; do
+            if shell_call grabContainmentImage "$screen" 0 0 "$shot" | grep -q true &&
+                [[ -s $shot ]]; then break; fi
+            sleep .25
+        done
+        [[ -s $shot ]]
+    done
+done
+kscreen-doctor -o >"$evidence/outputs-after.log"
+grep 'TOPOLOGY root.*matched' "$evidence/plasmashell.log" | sort -u >"$evidence/views.txt"
+python3 "$repo/runtime/check-installed-seam.py" "$evidence" | tee "$evidence/seam-pixels.log"

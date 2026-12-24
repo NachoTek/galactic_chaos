@@ -19,6 +19,7 @@
 #include <QVariantMap>
 
 #include <cstdint>
+#include <limits>
 #include <unordered_map>
 #include <vector>
 
@@ -27,6 +28,12 @@ namespace gc {
 // One published tick: the object states that changed since the previous
 // publish, any removal tombstones, and the full current object set (for
 // snapshots). `changed` holds tombstones first, then changed/added objects.
+struct PublishInput {
+    std::uint64_t tick;
+    qulonglong elapsedUsec;
+    std::vector<galactic::RenderObject> objects;
+};
+
 struct PublishFrame {
     std::uint64_t tick = 0;
     qulonglong elapsedUsec = 0;
@@ -51,11 +58,14 @@ public:
     SimulationHost(const galactic::Topology &topology, std::uint64_t seed,
                    const galactic::WorldConfig &config = {});
 
+    explicit SimulationHost(galactic::World world);
+
     // Advance the World with fixed steps until it reaches elapsedSeconds of
     // real (service) time scaled by the current speed multiplier. A bounded
     // backlog (default 0.25 s) is dropped rather than replaying a huge
     // catch-up burst after a stall.
-    void advanceTo(double elapsedSeconds, double maxBacklogSeconds = 0.25);
+    void advanceTo(double elapsedSeconds, double maxBacklogSeconds = 0.25,
+                   std::uint64_t stopTick = std::numeric_limits<std::uint64_t>::max());
 
     // Runtime debug speed (#11): a pacing multiplier. The fixed logical
     // timestep never changes, so the same number of logical steps always
@@ -73,6 +83,12 @@ public:
     // and changed dicts for objects that appeared or changed. Records the new
     // baseline.
     PublishFrame publish(double nowSeconds);
+
+    // Capture is on the World thread. Only one encoder may run at a time;
+    // it owns the delta baseline until it returns. Commit is on the World thread.
+    PublishInput capture() const;
+    PublishFrame encode(PublishInput input);
+    void commit(const PublishFrame &frame, double nowSeconds);
 
     void stepOnce() { world_.step(); }
     const galactic::World &world() const { return world_; }

@@ -15,11 +15,28 @@ const std::vector<GalaxyArchetype> kAnchors = {
     {"Whirlpool (M51)", GalaxyMorphology::Spiral, GalaxyColor::White, CentralMassType::DenseCore, 1.30, 1.3},
 };
 
+// A five-Galaxy Viewer survey shows the major shapes side by side.
+const std::vector<GalaxyArchetype> kSurveyAnchors = {
+    kAnchors[0],
+    {"NGC 1300", GalaxyMorphology::BarredSpiral, GalaxyColor::BlueWhite, CentralMassType::DenseCore, 1.38, 1.2},
+    {"Messier 49", GalaxyMorphology::Elliptical, GalaxyColor::YellowWhite, CentralMassType::BlackHole, 1.25, 1.9},
+    kAnchors[2],
+    kAnchors[4],
+    kAnchors[1],
+    kAnchors[3],
+    kAnchors[5],
+};
+
 } // namespace
 
 const std::vector<GalaxyArchetype> &galaxyAnchors()
 {
     return kAnchors;
+}
+
+const std::vector<GalaxyArchetype> &galaxySurveyAnchors()
+{
+    return kSurveyAnchors;
 }
 
 } // namespace galactic

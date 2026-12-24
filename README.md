@@ -176,6 +176,18 @@ galactic-chaos-worldservice --topology-json \
 Common flags: `--seed`, `--speed`, `--publish-hz`, `--log-ticks`,
 `--default-topology` (test/benchmark fixture only, never a silent fallback).
 
+The activated service defaults to the Viewer's survey with seed 24301 and
+density 1200× (41,472 initial Stars on one 1920×1080 output, capped at 84,000).
+The wallpaper uses the same native Qt Quick Star batch as the Viewer and
+loads the bundled Galaxy, Nebula and deep-field textures from its package.
+For a disposable session, the service accepts the Viewer's `--scene survey|passage|merger`,
+`--seed N` and `--density N` arguments. Use `--density 0` for the earlier
+sparse survey. The dense service defaults to a 5 Hz publication target and
+retains four published deltas. The wallpaper receives native Star points and
+the objects used by its Canvas layers. The full Snapshot and QueryDelta
+methods remain available to other clients.
+`--publish-hz` overrides the target for measurements.
+
 ## Verify
 
 ```bash

@@ -39,7 +39,7 @@
 // otherwise rewrite Cycle::emit() and break the parse.
 #include "core/topology.h"
 #include "core/viewmodel.h"
-#include "core/world.h"
+#include "core/visualscene.h"
 
 #include "worldserviceclient.h"
 #include "worldservice/simhost.h"
@@ -96,6 +96,9 @@ struct Options
     double warmupSeconds = 3.0;
     double durationSeconds = 30.0;
     bool animate = false;
+    bool publishOnly = false;
+    int visualDensity = 0;
+    galactic::VisualScene scene = galactic::VisualScene::Survey;
     unsigned long long animateSeed = 24301;
     double animateSpeed = 1.0;
     int animateHz = 30;      // the shipped publish cadence (WorldService default)
@@ -192,7 +195,8 @@ void usage(const char *argv0)
         "          [--capture-width N] [--capture-height N] [--at-tick T]\n"
         "          [--outputs N] [--quality 0|1|2] [--auto] [--multiply N]\n"
         "          [--warmup S] [--duration S] [--label NAME] [--raw-dir DIR]\n"
-        "          [--animate [--animate-seed N] [--animate-speed F] [--animate-hz N]]\n",
+        "          [--animate [--animate-seed N] [--animate-speed F] [--animate-hz N]]\n"
+        "          [--publish-only] [--visual-density N] [--scene survey|passage|merger|starburst|starburst-poor]\n",
         argv0);
 }
 
@@ -225,7 +229,16 @@ bool parseArgs(int argc, char **argv, Options *opt, QString *error)
         else if (arg == "--animate-seed") opt->animateSeed = value(i, arg).toULongLong();
         else if (arg == "--animate-speed") opt->animateSpeed = value(i, arg).toDouble();
         else if (arg == "--animate-hz") opt->animateHz = value(i, arg).toInt();
-        else if (arg == "--auto") opt->autoQuality = true;
+        else if (arg == "--publish-only") opt->publishOnly = true;
+        else if (arg == "--visual-density") {
+            bool ok = false;
+            opt->visualDensity = value(i, arg).toInt(&ok);
+            if (!ok || opt->visualDensity < 1 || opt->visualDensity > galactic::kMaxVisualDensity)
+                *error = "--visual-density must be an integer from 1 to 1200";
+        } else if (arg == "--scene") {
+            if (!galactic::parseVisualScene(value(i, arg).toStdString(), opt->scene))
+                *error = "unknown prototype scene";
+        } else if (arg == "--auto") opt->autoQuality = true;
         else if (arg == "-h" || arg == "--help") { usage(argv[0]); std::exit(0); }
         else { *error = "unknown option: " + arg; return false; }
         if (!error->isEmpty())
@@ -241,6 +254,11 @@ bool parseArgs(int argc, char **argv, Options *opt, QString *error)
     }
     if (opt->outputs < 1) {
         *error = "--outputs must be >= 1";
+        return false;
+    }
+    if ((!opt->animate && (opt->visualDensity > 0 || opt->publishOnly))
+        || (opt->scene != galactic::VisualScene::Survey && opt->visualDensity == 0)) {
+        *error = "prototype measurement requires --animate and an encounter needs --visual-density";
         return false;
     }
     if (opt->animate && (opt->animateHz < 1 || opt->animateHz > 240)) {
@@ -350,13 +368,15 @@ struct Animator
     std::map<unsigned long long, QPointF> last;
 
     void start(const galactic::Topology &topo, unsigned long long worldSeed, int publishHz,
-               double worldSpeed)
+               double worldSpeed, int density, galactic::VisualScene scene)
     {
         topology = topo;
         seed = worldSeed;
         hz = publishHz;
         speed = worldSpeed;
-        world = std::make_unique<galactic::World>(galactic::World::generate(topo, seed));
+        world = std::make_unique<galactic::World>(density > 0
+            ? galactic::makeVisualWorld(topo, seed, density, scene)
+            : galactic::World::generate(topo, seed));
         capture(first);
         capture(last);
     }
@@ -526,7 +546,7 @@ int runMeasure(int argc, char **argv)
         animator = std::make_unique<Animator>();
         animator->start(galactic::Topology(std::move(displays)),
                         static_cast<unsigned long long>(opt.animateSeed), opt.animateHz,
-                        opt.animateSpeed);
+                        opt.animateSpeed, opt.visualDensity, opt.scene);
         std::fprintf(stderr,
                      "frameprobe: animate seed=%llu speed=%.3f hz=%d objects=%d\n",
                      opt.animateSeed, opt.animateSpeed, opt.animateHz,
@@ -597,7 +617,7 @@ int runMeasure(int argc, char **argv)
         rootItem->setProperty("qualityPin", opt.autoQuality ? -1 : opt.quality);
         rootItem->setProperty("autoQuality", opt.autoQuality);
         rootItem->setProperty("meterRunning", opt.autoQuality);
-        rootItem->setProperty("driveFrames", true);
+        rootItem->setProperty("driveFrames", !opt.publishOnly);
 
         view->setGeometry(geo);
         view->showFullScreen();
@@ -658,7 +678,12 @@ int runMeasure(int argc, char **argv)
     const int totalUpdates = animator
         ? int(std::ceil((opt.warmupSeconds + opt.durationSeconds) * double(opt.animateHz)))
         : 0;
+    QVector<int> paintsAtStart(views.size());
+    QVector<int> paintsAtEnd(views.size());
+    int updatesAtStart = 0;
+    int updatesAtEnd = 0;
     QTimer animateTimer;
+    animateTimer.setTimerType(Qt::PreciseTimer);
     if (animator) {
         animateTimer.setInterval(std::max(1, 1000 / opt.animateHz));
         QObject::connect(&animateTimer, &QTimer::timeout, [&]() {
@@ -666,14 +691,28 @@ int runMeasure(int argc, char **argv)
                 return;
             animator->advance();
             const QVariantList list = animator->objects();
-            for (QQuickView *view : views)
-                view->rootObject()->setProperty("objects", list);
+            for (QQuickView *view : views) {
+                QQuickItem *root = view->rootObject();
+                root->setProperty("objects", list);
+                if (opt.publishOnly)
+                    QMetaObject::invokeMethod(root, "refresh");
+            }
         });
         animateTimer.start();
     }
     QTimer::singleShot(int(opt.warmupSeconds * 1000.0), &app, [&]() {
         filterStartNs = clock.nsecsElapsed();
         filterEndNs = filterStartNs + qint64(opt.durationSeconds * 1.0e9);
+        if (opt.publishOnly && animator) {
+            updatesAtStart = animator->updates;
+            for (int i = 0; i < views.size(); ++i)
+                paintsAtStart[i] = views[i]->rootObject()->property("objectPaintCount").toInt();
+            QTimer::singleShot(int(opt.durationSeconds * 1000.0), Qt::PreciseTimer, &app, [&]() {
+                updatesAtEnd = animator->updates;
+                for (int i = 0; i < views.size(); ++i)
+                    paintsAtEnd[i] = views[i]->rootObject()->property("objectPaintCount").toInt();
+            });
+        }
     });
 
     QEventLoop loop;
@@ -700,6 +739,10 @@ int runMeasure(int argc, char **argv)
         Stats s = Stats::from(values);
         QJsonObject vj = s.toJson();
         vj["view"] = i;
+        if (opt.publishOnly) {
+            vj["scene_paints"] = paintsAtEnd[i] - paintsAtStart[i];
+            vj["scene_paint_hz"] = r2((paintsAtEnd[i] - paintsAtStart[i]) / opt.durationSeconds);
+        }
         vj["screen"] = views[i]->screen()->name();
         vj["logical_width"] = views[i]->screen()->geometry().width();
         vj["logical_height"] = views[i]->screen()->geometry().height();
@@ -768,8 +811,9 @@ int runMeasure(int argc, char **argv)
     bool deterministic = true;
     QString stateDigest;
     if (animator) {
-        galactic::World reference =
-            galactic::World::generate(animator->topology, animator->seed);
+        galactic::World reference = opt.visualDensity > 0
+            ? galactic::makeVisualWorld(animator->topology, animator->seed, opt.visualDensity, opt.scene)
+            : galactic::World::generate(animator->topology, animator->seed);
         for (int n = 1; n <= animator->updates; ++n)
             stepWorldTo(reference, n, animator->hz, animator->speed);
         deterministic = reference.stateDigest() == animator->world->stateDigest()
@@ -802,6 +846,20 @@ int runMeasure(int argc, char **argv)
         result["animate_speed"] = r2(animator->speed);
         result["animate_hz"] = animator->hz;
         result["scene_updates"] = animator->updates;
+        if (opt.publishOnly)
+            result["scene_publish_hz"] = r2((updatesAtEnd - updatesAtStart) / opt.durationSeconds);
+        if (opt.visualDensity > 0) {
+            result["visual_density"] = opt.visualDensity;
+            int captures = 0;
+            int flung = 0;
+            for (const galactic::Event &event : animator->world->events()) {
+                captures += event.kind == galactic::EventKind::StarCaptured;
+                flung += event.kind == galactic::EventKind::StarFlung;
+            }
+            result["stars_captured"] = captures;
+            result["stars_flung"] = flung;
+            result["galaxy_mergers"] = int(animator->world->galaxyMerges());
+        }
         result["deterministic"] = deterministic;
         result["state_digest"] = stateDigest;
         const MotionStats world = displacementStats(animator->first, animator->last, nullptr);

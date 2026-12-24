@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <string>
 #include <unordered_map>
@@ -47,6 +48,25 @@ std::uint64_t fnvMixString(std::uint64_t hash, const std::string &value)
 {
     hash = fnvMixU64(hash, value.size());
     return fnvMix(hash, value.data(), value.size());
+}
+
+double stellarMass(const Galaxy &galaxy)
+{
+    double mass = 0.0;
+    for (const Star &star : galaxy.stars)
+        mass += star.mass;
+    return mass;
+}
+
+void sampleDiffuseStarlight(Star &star, const Galaxy &galaxy, std::size_t population)
+{
+    const auto stride = std::max<std::size_t>(1, population / 55);
+    if (star.id % stride != 0)
+        return;
+    star.diffuseHostRadius = galaxy.radius;
+    star.diffuseRadialFraction = std::min(1.0, (star.position - galaxy.center).length() / galaxy.radius);
+    star.diffuseMorphology = galaxy.morphology;
+    star.diffusePopulation = galaxy.color;
 }
 
 Vec2 unitFromAngle(double angle)
@@ -161,6 +181,24 @@ double sampleSwarmAngle(GalaxyMorphology morphology, double radiusFraction, doub
     const double armCenter = armBase + armWidth * 0.5;
     const double spread = armWidth * 0.55;
     return armCenter + (uJitter - 0.5) * spread + twist * 0.15;
+}
+
+// Modulate the density continuously so the arms and bar retain inter-arm Stars.
+double surveyAngle(GalaxyMorphology morphology, double radius, double azimuth, double scatter)
+{
+    if (morphology == GalaxyMorphology::Irregular || morphology == GalaxyMorphology::Dwarf) {
+        return azimuth - 0.24 * std::sin(3.0 * azimuth + 2.7 * radius)
+            + 0.13 * (scatter - 0.5);
+    }
+    if (morphology != GalaxyMorphology::Spiral && morphology != GalaxyMorphology::BarredSpiral)
+        return azimuth;
+
+    const bool barred = morphology == GalaxyMorphology::BarredSpiral;
+    const double windingRadius = barred ? std::max(0.0, radius - 0.34) : radius;
+    const double phase = 3.9 * std::log1p(windingRadius * 1.5);
+    const double contrast = barred && radius < 0.34 ? 0.91 : 0.83;
+    return azimuth - 0.5 * contrast * std::sin(2.0 * (azimuth - phase))
+        + 0.18 * (scatter - 0.5);
 }
 
 double computeStarLifespan(double mass, const WorldConfig &config)
@@ -339,7 +377,8 @@ World World::generate(const Topology &topology, std::uint64_t seed, const WorldC
     const double cellW = usableW / static_cast<double>(cols);
     const double cellH = usableH / static_cast<double>(rows);
 
-    const std::vector<GalaxyArchetype> &anchors = galaxyAnchors();
+    const std::vector<GalaxyArchetype> &anchors = config.visualPrototype && galaxyCount >= 5
+        ? galaxySurveyAnchors() : galaxyAnchors();
     const std::uint64_t anchorCount =
         config.includeAnchors ? std::min<std::uint64_t>(anchors.size(), galaxyCount) : 0;
 
@@ -415,9 +454,23 @@ World World::generate(const Topology &topology, std::uint64_t seed, const WorldC
             star.id = world.nextObjectId_++;
 
             // Shape-specific radial profile, always inside the swarm.
-            const double radiusFraction = sampleRadiusFraction(galaxy.morphology, rng.nextDouble());
+            const double radialSample = rng.nextDouble();
+            double radiusFraction = sampleRadiusFraction(galaxy.morphology, radialSample);
+            double angle;
+            if (config.visualPrototype) {
+                // Disks are populated all the way to the centre.
+                if (galaxy.morphology == GalaxyMorphology::Spiral
+                    || galaxy.morphology == GalaxyMorphology::BarredSpiral) {
+                    radiusFraction = std::sqrt(radialSample);
+                }
+                const double azimuth = kTwoPi * (double(s) + rng.nextDouble()) / double(starCount);
+                angle = surveyAngle(galaxy.morphology, radiusFraction, azimuth, rng.nextDouble());
+                if (galaxy.morphology == GalaxyMorphology::Irregular)
+                    radiusFraction *= 0.83 + 0.17 * std::sin(2.0 * angle + 1.2);
+            } else {
+                angle = sampleSwarmAngle(galaxy.morphology, radiusFraction, rng.nextDouble(), rng.nextDouble());
+            }
             const double r = std::max(galaxy.radius * radiusFraction, 0.01 * galaxy.radius);
-            const double angle = sampleSwarmAngle(galaxy.morphology, radiusFraction, rng.nextDouble(), rng.nextDouble());
             const Vec2 radial = unitFromAngle(angle);
             star.position = galaxy.center + radial * r;
 
@@ -440,6 +493,20 @@ World World::generate(const Topology &topology, std::uint64_t seed, const WorldC
             star.lifeExpectancy = computeStarLifespan(star.mass, config);
 
             galaxy.stars.push_back(star);
+        }
+    }
+
+    if (config.visualPrototype) {
+        for (Galaxy &galaxy : world.galaxies_) {
+            const double stars = stellarMass(galaxy);
+            const double scale = std::max(1.0, galaxy.radius * 0.42);
+            for (Star &star : galaxy.stars) {
+                sampleDiffuseStarlight(star, galaxy, galaxy.stars.size());
+                const double radius = (star.position - galaxy.center).length();
+                const double enclosed = stars * std::pow(radius / std::hypot(radius, scale), 3);
+                star.velocity *= std::sqrt(1.0 + enclosed / galaxy.central.mass);
+                star.velocity += galaxy.velocity;
+            }
         }
     }
 
@@ -483,7 +550,10 @@ void World::placeNebulae()
         nebula.id = nextObjectId_++;
 
         // Anchor nebulae near a galaxy so their star formation feeds a swarm.
-        if (!galaxies_.empty()) {
+        if (config_.dust.nebulaFocus) {
+            const double offset = (static_cast<double>(i) + 0.5) / static_cast<double>(count) - 0.5;
+            nebula.position = *config_.dust.nebulaFocus + Vec2{0.0, offset * baseRadius};
+        } else if (!galaxies_.empty()) {
             const std::size_t host = static_cast<std::size_t>(rng_.nextBounded(galaxies_.size()));
             const Galaxy &galaxy = galaxies_[host];
             const double angle = rng_.range(0.0, kTwoPi);
@@ -507,7 +577,7 @@ void World::placeNebulae()
     }
 }
 
-void World::tryFormStar(double /*dtSeconds*/)
+void World::tryFormStar()
 {
     if (config_.dust.starFormationDustCost <= 0.0 || nebulae_.empty()) {
         return;
@@ -549,8 +619,53 @@ void World::tryFormStar(double /*dtSeconds*/)
         }
     }
 
-    // No swarm to join and no condensation this attempt: the dust stays until
-    // another nebula condenses into a galaxy.
+    formStar(nebula, false);
+}
+
+void World::triggerStarbursts(Encounter &encounter, const Vec2 &midpoint)
+{
+    constexpr double durationSeconds = 6.0;
+    constexpr double minimumStarCosts = 8.0;
+    const double cost = config_.dust.starFormationDustCost;
+    if (config_.dust.starburstIntervalSeconds <= 0.0 || cost <= 0.0) {
+        return;
+    }
+
+    for (Nebula &nebula : nebulae_) {
+        if (nebula.starburstEndsAt > elapsed_ || nebula.dust < minimumStarCosts * cost
+            || (nebula.position - midpoint).lengthSquared() > nebula.radius * nebula.radius
+            || std::find(encounter.triggeredNebulae.begin(), encounter.triggeredNebulae.end(), nebula.id)
+                != encounter.triggeredNebulae.end()) {
+            continue;
+        }
+        encounter.triggeredNebulae.push_back(nebula.id);
+        nebula.starburstEndsAt = elapsed_ + durationSeconds;
+        nebula.nextStarburstBirthAt = elapsed_;
+    }
+}
+
+void World::stepStarbursts()
+{
+    const double interval = std::max(config_.dust.starburstIntervalSeconds, kFixedTimestepSeconds);
+    for (Nebula &nebula : nebulae_) {
+        if (nebula.starburstEndsAt == 0.0) {
+            continue;
+        }
+        while (nebula.nextStarburstBirthAt < nebula.starburstEndsAt
+               && nebula.nextStarburstBirthAt <= elapsed_ && nebula.dust > 1e-9 && !galaxies_.empty()) {
+            formStar(nebula, true);
+            nebula.nextStarburstBirthAt += interval;
+        }
+        if (elapsed_ >= nebula.starburstEndsAt || nebula.dust <= 1e-9) {
+            nebula.starburstEndsAt = 0.0;
+            nebula.nextStarburstBirthAt = 0.0;
+        }
+    }
+}
+
+void World::formStar(Nebula &nebula, bool starburst)
+{
+    // A Star needs a swarm to join.
     if (galaxies_.empty()) {
         return;
     }
@@ -576,19 +691,22 @@ void World::tryFormStar(double /*dtSeconds*/)
     }
     const double massFraction = std::clamp(spend / cost, 0.25, 1.0);
 
-    // Mostly low-mass stars, as in a real initial mass function.
+    // Ordinary formation favors low masses. A Starburst puts more of its
+    // births at the hot, luminous end of the same stellar mass range.
     const double massU = rng_.nextDouble();
+    const double massRange = config_.maxStarMass - config_.minStarMass;
     const double fullMass = config_.minStarMass
-        + (config_.maxStarMass - config_.minStarMass) * massU * massU;
+        + (starburst ? massRange * std::sqrt(massU) : massRange * massU * massU);
     const double mass = std::max(config_.minStarMass * 0.5, fullMass * massFraction);
 
     const double angle = rng_.range(0.0, kTwoPi);
-    const double offset = rng_.range(0.0, nebula.radius * 0.4);
+    const double offset = rng_.range(0.0, nebula.radius * (starburst ? 0.065 : 0.4));
     const Vec2 radial = unitFromAngle(angle);
 
     Star star;
     star.id = nextObjectId_++;
     star.position = nebula.position + radial * offset;
+    star.bornInStarburst = starburst;
     star.mass = mass;
     star.age = 0.0;
     star.lifeExpectancy = computeStarLifespan(mass, config_);
@@ -598,6 +716,10 @@ void World::tryFormStar(double /*dtSeconds*/)
     star.velocity = radial.perpendicular() * (circular * rng_.range(0.85, 1.0))
         + radial * (circular * rng_.range(-0.05, 0.05));
 
+    if (config_.visualPrototype) {
+        star.velocity += galaxy.velocity;
+        sampleDiffuseStarlight(star, galaxy, galaxy.stars.size() + 1);
+    }
     nebula.dust = std::max(nebula.dust - spend, 0.0);
     galaxy.stars.push_back(star);
     ++starsFormed_;
@@ -688,12 +810,16 @@ bool World::spawnGalaxyFromNebula(std::size_t nebulaIndex)
         if (speed >= escape && speed > 0.0) {
             star.velocity = star.velocity * (0.9 * escape / speed);
         }
+        if (config_.visualPrototype)
+            star.velocity += galaxy.velocity;
 
         const double massU = rng_.nextDouble();
         star.mass = config_.minStarMass
             + (config_.maxStarMass - config_.minStarMass) * massU * massU;
         star.age = 0.0;
         star.lifeExpectancy = computeStarLifespan(star.mass, config_);
+        if (config_.visualPrototype)
+            sampleDiffuseStarlight(star, galaxy, starterStars);
         galaxy.stars.push_back(star);
     }
 
@@ -710,7 +836,7 @@ bool World::spawnGalaxyFromNebula(std::size_t nebulaIndex)
 namespace {
 
 // Flag stars an encounter has unbound, emitting exactly one event per star.
-void markFlungStars(Galaxy &galaxy, std::uint64_t tick, std::vector<Event> &events)
+void markFlungStars(Galaxy &galaxy, std::uint64_t tick, std::vector<Event> &events, double stars, bool inertial)
 {
     const double gm = kGravitationalConstant * galaxy.central.mass;
     for (Star &star : galaxy.stars) {
@@ -718,7 +844,9 @@ void markFlungStars(Galaxy &galaxy, std::uint64_t tick, std::vector<Event> &even
             continue;
         }
         const double distance = std::max((star.position - galaxy.central.position).length(), 1e-9);
-        const double energy = 0.5 * star.velocity.lengthSquared() - gm / distance;
+        const Vec2 velocity = inertial ? star.velocity - galaxy.velocity : star.velocity;
+        const double energy = 0.5 * velocity.lengthSquared() - gm / distance
+            - kGravitationalConstant * stars / std::hypot(distance, galaxy.radius * 0.42);
         if (energy < 0.0) {
             continue;
         }
@@ -726,6 +854,82 @@ void markFlungStars(Galaxy &galaxy, std::uint64_t tick, std::vector<Event> &even
         events.push_back(Event{EventKind::StarFlung, tick, star.id, star.position.x, star.position.y,
                                star.mass, 0.0});
     }
+}
+
+Vec2 softenedPull(Vec2 delta, double mass, double softening)
+{
+    const double distanceSquared = delta.lengthSquared() + softening * softening;
+    return delta * (kGravitationalConstant * mass
+                    / (distanceSquared * std::sqrt(distanceSquared)));
+}
+
+// A snapshot keeps force evaluation independent of swarm iteration order.
+struct GalacticField {
+    Vec2 position;
+    double coreMass;
+    double stellarMass;
+    double coreScaleSquared;
+    double stellarScaleSquared;
+
+    Vec2 pull(Vec2 starPosition) const
+    {
+        const Vec2 delta = position - starPosition;
+        const double distanceSquared = delta.lengthSquared();
+        const double coreDistance = distanceSquared + coreScaleSquared;
+        const double stellarDistance = distanceSquared + stellarScaleSquared;
+        return delta * (kGravitationalConstant *
+            (coreMass / (coreDistance * std::sqrt(coreDistance))
+             + stellarMass / (stellarDistance * std::sqrt(stellarDistance))));
+    }
+};
+
+void applyTide(Galaxy &host, const Galaxy &visitor, double softening, double timestep)
+{
+    const Vec2 bulkPull = softenedPull(visitor.center - host.center, visitor.central.mass, softening);
+    for (Star &star : host.stars) {
+        const Vec2 pull = softenedPull(visitor.center - star.position, visitor.central.mass, softening);
+        star.velocity += (pull - bulkPull) * timestep;
+    }
+}
+
+// A visitor can strip a star when the new orbit is substantially more bound
+// than the old orbit. The energy margin prevents repeated swaps in overlap.
+// Compare binding in each centre's rest frame.
+void captureStars(Galaxy &host, Galaxy &visitor, std::uint64_t tick, std::vector<Event> &events,
+                  double hostStars, double visitorStars, bool inertial)
+{
+    const double reachSquared = visitor.radius * visitor.radius;
+    auto remaining = std::remove_if(host.stars.begin(), host.stars.end(), [&](const Star &star) {
+        const double distanceSquared = (star.position - visitor.center).lengthSquared();
+        if (distanceSquared >= reachSquared) {
+            return false;
+        }
+        const Vec2 oldVelocity = inertial ? star.velocity - host.velocity : star.velocity;
+        const Vec2 velocity = oldVelocity + host.velocity - visitor.velocity;
+        const double softening = std::max(1.0, visitor.radius * 0.02);
+        const double binding = kGravitationalConstant * visitor.central.mass
+            / std::sqrt(distanceSquared + softening * softening)
+            + kGravitationalConstant * visitorStars
+                / std::hypot(std::sqrt(distanceSquared), visitor.radius * 0.42);
+        const double oldSoftening = std::max(1.0, host.radius * 0.02);
+        const double oldDistance = (star.position - host.center).length();
+        const double oldBinding = kGravitationalConstant * host.central.mass / std::hypot(oldDistance, oldSoftening)
+            + kGravitationalConstant * hostStars / std::hypot(oldDistance, host.radius * 0.42);
+        const double newEnergy = 0.5 * velocity.lengthSquared() - binding;
+        const double oldEnergy = 0.5 * oldVelocity.lengthSquared() - oldBinding;
+        if (newEnergy >= std::min(-0.2 * binding, oldEnergy - 0.25 * binding)) {
+            return false;
+        }
+        Star captured = star;
+        if (!inertial)
+            captured.velocity = velocity;
+        captured.flung = false;
+        visitor.stars.push_back(captured);
+        events.push_back(Event{EventKind::StarCaptured, tick, captured.id, captured.position.x,
+                               captured.position.y, captured.mass, 0.0});
+        return true;
+    });
+    host.stars.erase(remaining, host.stars.end());
 }
 
 } // namespace
@@ -748,6 +952,12 @@ void World::stepGalaxyDynamics(double dtSeconds)
 {
     const std::size_t count = galaxies_.size();
     std::vector<char> removed(count, 0);
+    const bool physical = config_.visualPrototype;
+    std::vector<double> stars(count);
+    if (physical) {
+        for (std::size_t i = 0; i < count; ++i)
+            stars[i] = stellarMass(galaxies_[i]);
+    }
 
     if (count >= 2) {
         for (std::size_t i = 0; i < count; ++i) {
@@ -765,71 +975,95 @@ void World::stepGalaxyDynamics(double dtSeconds)
                 // Softening keeps a close pair from producing a slingshot that
                 // a 1/120 s step cannot integrate.
                 const double softening = std::max(0.5 * (a.radius + b.radius), 1.0);
-                const double denom = r2 + softening * softening;
-                const double inv = 1.0 / std::sqrt(denom);
-                const double inv3 = inv * inv * inv;
-
-                a.velocity += delta * (kGravitationalConstant * b.central.mass * inv3 * dtSeconds);
-                b.velocity -= delta * (kGravitationalConstant * a.central.mass * inv3 * dtSeconds);
+                const double massA = a.central.mass + stars[i];
+                const double massB = b.central.mass + stars[j];
+                const Vec2 pullA = softenedPull(delta, massB, softening);
+                const Vec2 pullB = softenedPull(delta * -1.0, massA, softening);
+                a.velocity += pullA * dtSeconds;
+                b.velocity += pullB * dtSeconds;
 
                 const double encounterRadius =
                     config_.galaxyEncounterRadiusFactor * (a.radius + b.radius);
                 const std::pair<std::uint64_t, std::uint64_t> key{std::min(a.id, b.id),
                                                                  std::max(a.id, b.id)};
                 const bool inContact = encounterRadius > 0.0 && r2 <= encounterRadius * encounterRadius;
-                const auto it = std::find(activeEncounters_.begin(), activeEncounters_.end(), key);
-                if (inContact && it == activeEncounters_.end()) {
-                    activeEncounters_.push_back(key);
-                    const Vec2 mid = a.center + delta * 0.5;
-                    events_.push_back(Event{EventKind::GalaxyCollision, tick_, std::min(a.id, b.id),
-                                            mid.x, mid.y, 0.0, encounterRadius});
-                } else if (!inContact && it != activeEncounters_.end()) {
-                    activeEncounters_.erase(it);
-                }
+                auto it = std::find_if(activeEncounters_.begin(), activeEncounters_.end(),
+                                       [&key](const Encounter &encounter) { return encounter.galaxies == key; });
                 if (!inContact) {
+                    if (it != activeEncounters_.end()) {
+                        activeEncounters_.erase(it);
+                    }
                     continue;
                 }
-
-                // Tidal energy exchange: each swarm is pulled toward the
-                // passer-by, so stars gain speed and some are flung clean out.
-                const Vec2 kickA = delta
-                    * (kGravitationalConstant * b.central.mass * config_.galaxyEncounterBoost * inv3
-                       * dtSeconds);
-                const Vec2 kickB = delta
-                    * (-kGravitationalConstant * a.central.mass * config_.galaxyEncounterBoost * inv3
-                       * dtSeconds);
-                for (Star &star : a.stars) {
-                    star.velocity += kickA;
+                const Vec2 midpoint = a.center + delta * 0.5;
+                if (it == activeEncounters_.end()) {
+                    activeEncounters_.push_back(Encounter{key, {}});
+                    it = std::prev(activeEncounters_.end());
+                    events_.push_back(Event{EventKind::GalaxyCollision, tick_, key.first,
+                                            midpoint.x, midpoint.y, 0.0, encounterRadius});
                 }
-                for (Star &star : b.stars) {
-                    star.velocity += kickB;
-                }
-                markFlungStars(a, tick_, events_);
-                markFlungStars(b, tick_, events_);
+                triggerStarbursts(*it, midpoint);
 
-                const double mergeRadius = config_.galaxyMergeRadiusFactor * (a.radius + b.radius);
-                if (config_.galaxyMergeRadiusFactor > 0.0 && r2 <= mergeRadius * mergeRadius) {
-                    // Merge b into a. The surviving galaxy keeps the lower index
-                    // so the pair loop above stays valid for the rest of the step.
-                    const Vec2 mid = a.center + delta * 0.5;
-                    const double totalMass = a.central.mass + b.central.mass;
-                    const Vec2 momentum =
-                        a.velocity * a.central.mass + b.velocity * b.central.mass;
-                    if (totalMass > 0.0) {
-                        a.velocity = momentum * (1.0 / totalMass);
+                a.lastEncounterTick = tick_;
+                b.lastEncounterTick = tick_;
+                const double span = a.radius + b.radius;
+                const double mergeRadius = config_.galaxyMergeRadiusFactor * span;
+                bool coalesced = mergeRadius > 0.0 && r2 <= mergeRadius * mergeRadius;
+                if (physical) {
+                    const double pairMass = massA + massB;
+                    const Vec2 relativeVelocity = b.velocity - a.velocity;
+                    const double escapeSquared = 2.0 * kGravitationalConstant * pairMass
+                        / std::sqrt(r2 + softening * softening);
+                    const bool bound = relativeVelocity.lengthSquared() < escapeSquared;
+                    // Approximate dynamical friction from an unresolved wake.
+                    // Apply opposite impulses so the pair retains its momentum.
+                    if (mergeRadius > 0.0 && bound) {
+                        const double overlap = 1.0 - std::sqrt(r2) / encounterRadius;
+                        const double decay = 1.0 - std::exp(-dtSeconds * 0.65 * overlap);
+                        a.velocity += relativeVelocity * (decay * massB / pairMass);
+                        b.velocity -= relativeVelocity * (decay * massA / pairMass);
                     }
-                    a.central.mass = totalMass;
+                    const double coreContact = std::min(mergeRadius, std::max(2.0, span * 0.018));
+                    coalesced = bound && mergeRadius > 0.0 && r2 <= coreContact * coreContact
+                        && (b.velocity - a.velocity).lengthSquared() <= 0.04 * escapeSquared;
+                } else {
+                    const double tidalStep = config_.galaxyEncounterBoost * dtSeconds;
+                    applyTide(a, b, softening, tidalStep);
+                    applyTide(b, a, softening, tidalStep);
+                }
+                markFlungStars(a, tick_, events_, stars[i], physical);
+                markFlungStars(b, tick_, events_, stars[j], physical);
+
+                if (coalesced) {
+                    // The physical path reaches this branch only after the
+                    // cores spiral together. Keep every Star's world velocity
+                    // and position while switching to the common barycentre.
+                    const double pairMass = massA + massB;
+                    const Vec2 mid = a.center + delta * (massB / pairMass);
+                    const Vec2 previousVelocityA = a.velocity;
+                    const Vec2 previousVelocityB = b.velocity;
+                    a.velocity = (a.velocity * massA + b.velocity * massB) / pairMass;
+                    a.central.mass += b.central.mass;
                     a.center = mid;
                     a.central.position = mid;
 
+                    if (!physical) {
+                        for (Star &star : a.stars)
+                            star.velocity += previousVelocityA - a.velocity;
+                    }
                     const double flingReach = std::max(a.radius, b.radius) * 2.0;
                     for (Star &star : b.stars) {
                         const Vec2 away = star.position - mid;
                         const double distance = std::max(away.length(), 1e-9);
                         const double falloff = std::clamp(1.0 - distance / std::max(flingReach, 1e-9), 0.0, 1.0);
-                        star.velocity += away.normalized() * (config_.galaxyMergeFlingImpulse * falloff);
+                        if (!physical) {
+                            star.velocity += previousVelocityB - a.velocity
+                                + away.normalized() * (config_.galaxyMergeFlingImpulse * falloff);
+                        }
                         a.stars.push_back(star);
                     }
+                    a.radius = std::hypot(a.radius, b.radius);
+                    stars[i] += stars[j];
                     b.stars.clear();
                     for (const SupernovaRemnant &remnant : b.remnants) {
                         a.remnants.push_back(remnant);
@@ -839,7 +1073,10 @@ void World::stepGalaxyDynamics(double dtSeconds)
                     removed[j] = 1;
                     ++galaxyMerges_;
                     events_.push_back(
-                        Event{EventKind::GalaxyMerged, tick_, a.id, mid.x, mid.y, totalMass, encounterRadius});
+                        Event{EventKind::GalaxyMerged, tick_, a.id, mid.x, mid.y, pairMass, encounterRadius});
+                } else {
+                    captureStars(a, b, tick_, events_, stars[i], stars[j], physical);
+                    captureStars(b, a, tick_, events_, stars[j], stars[i], physical);
                 }
             }
         }
@@ -848,7 +1085,7 @@ void World::stepGalaxyDynamics(double dtSeconds)
     // Move every surviving galaxy and keep its central mass at its centre.
     for (Galaxy &galaxy : galaxies_) {
         const double speed = galaxy.velocity.length();
-        if (speed > config_.galaxyMaxSpeed && speed > 0.0) {
+        if (!physical && speed > config_.galaxyMaxSpeed && speed > 0.0) {
             galaxy.velocity = galaxy.velocity * (config_.galaxyMaxSpeed / speed);
         }
         galaxy.center += galaxy.velocity * dtSeconds;
@@ -874,7 +1111,7 @@ void World::compactRemovedGalaxies(const std::vector<char> &removed)
     // Forget encounters that involved a galaxy that no longer exists.
     activeEncounters_.erase(
         std::remove_if(activeEncounters_.begin(), activeEncounters_.end(),
-                       [this](const std::pair<std::uint64_t, std::uint64_t> &pair) {
+                       [this](const Encounter &encounter) {
                            const auto exists = [this](std::uint64_t id) {
                                for (const Galaxy &galaxy : galaxies_) {
                                    if (galaxy.id == id) {
@@ -883,7 +1120,7 @@ void World::compactRemovedGalaxies(const std::vector<char> &removed)
                                }
                                return false;
                            };
-                           return !exists(pair.first) || !exists(pair.second);
+                           return !exists(encounter.galaxies.first) || !exists(encounter.galaxies.second);
                        }),
         activeEncounters_.end());
 
@@ -1110,6 +1347,21 @@ void World::stepBlackHoles(double dtSeconds)
 
 void World::stepSwarms(double dtSeconds)
 {
+    const bool physical = config_.visualPrototype;
+    std::vector<GalacticField> fields;
+    std::vector<double> holeScales;
+    if (physical) {
+        fields.reserve(galaxies_.size());
+        for (const Galaxy &galaxy : galaxies_) {
+            const double coreScale = std::max(1.0, galaxy.radius * 0.02);
+            const double stellarScale = std::max(1.0, galaxy.radius * 0.42);
+            fields.push_back({galaxy.central.position, galaxy.central.mass, stellarMass(galaxy),
+                coreScale * coreScale, stellarScale * stellarScale});
+        }
+        holeScales.reserve(blackHoles_.size());
+        for (const BlackHole &hole : blackHoles_)
+            holeScales.push_back(std::max(blackHoleCaptureRadius(hole, config_), 1.0));
+    }
     for (Galaxy &galaxy : galaxies_) {
         const Vec2 center = galaxy.central.position;
         const double gm = kGravitationalConstant * galaxy.central.mass;
@@ -1123,12 +1375,25 @@ void World::stepSwarms(double dtSeconds)
         std::vector<const BlackHole *> nearbyHoles;
         for (const BlackHole &hole : blackHoles_) {
             const double reach = galaxy.radius + 8.0 * blackHoleCaptureRadius(hole, config_);
-            if ((hole.position - galaxy.center).lengthSquared() <= reach * reach) {
+            if (!physical && (hole.position - galaxy.center).lengthSquared() <= reach * reach) {
                 nearbyHoles.push_back(&hole);
             }
         }
 
         for (Star &star : galaxy.stars) {
+            if (physical) {
+                Vec2 acceleration;
+                for (const GalacticField &field : fields)
+                    acceleration += field.pull(star.position);
+                for (std::size_t i = 0; i < blackHoles_.size(); ++i) {
+                    const BlackHole &hole = blackHoles_[i];
+                    acceleration += softenedPull(hole.position - star.position, hole.mass, holeScales[i]);
+                }
+                star.velocity += acceleration * dtSeconds;
+                star.position += star.velocity * dtSeconds;
+                star.age += dtSeconds;
+                continue;
+            }
             const Vec2 delta = star.position - center;
             const double r2 = delta.lengthSquared();
             if (r2 > 1e-18) {
@@ -1150,7 +1415,7 @@ void World::stepSwarms(double dtSeconds)
                     toHole * (-kGravitationalConstant * hole->mass / (denom * std::sqrt(denom)))
                     * dtSeconds;
             }
-            star.position += star.velocity * dtSeconds;
+            star.position += (star.velocity + galaxy.velocity) * dtSeconds;
             star.age += dtSeconds;
         }
 
@@ -1413,9 +1678,11 @@ void World::step(double dtSeconds)
         double probability = dtSeconds / interval;
         probability = std::min(probability, 1.0);
         if (rng_.nextDouble() < probability) {
-            tryFormStar(dtSeconds);
+            tryFormStar();
         }
     }
+
+    stepStarbursts();
 
     // One-hour cycle: phases, dust depletion, endgame and big-bang restart.
     if (cycle_.advance(dtSeconds, *this)) {
@@ -1543,6 +1810,7 @@ std::uint64_t World::stateDigest() const
         hash = fnvMixDouble(hash, galaxy.velocity.x);
         hash = fnvMixDouble(hash, galaxy.velocity.y);
         hash = fnvMixDouble(hash, galaxy.radius);
+        hash = fnvMixU64(hash, galaxy.lastEncounterTick);
         hash = fnvMixString(hash, galaxy.name);
         hash = fnvMixU64(hash, static_cast<std::uint64_t>(galaxy.morphology));
         hash = fnvMixU64(hash, static_cast<std::uint64_t>(galaxy.color));
@@ -1566,6 +1834,7 @@ std::uint64_t World::stateDigest() const
             hash = fnvMixU64(hash, star.supernovaEmitted ? 1u : 0u);
             hash = fnvMixDouble(hash, star.lifeExpectancy);
             hash = fnvMixU64(hash, star.flung ? 1u : 0u);
+            hash = fnvMixU64(hash, star.bornInStarburst ? 1u : 0u);
         }
 
         for (const SupernovaRemnant &remnant : galaxy.remnants) {
@@ -1587,6 +1856,8 @@ std::uint64_t World::stateDigest() const
         hash = fnvMixDouble(hash, nebula.initialDust);
         hash = fnvMixU64(hash, nebula.depletedReported ? 1u : 0u);
         hash = fnvMixU64(hash, nebula.galaxySeeded ? 1u : 0u);
+        hash = fnvMixDouble(hash, nebula.starburstEndsAt);
+        hash = fnvMixDouble(hash, nebula.nextStarburstBirthAt);
     }
 
     for (const BlackHole &hole : blackHoles_) {
@@ -1604,9 +1875,13 @@ std::uint64_t World::stateDigest() const
         hash = fnvMixU64(hash, hole.consumedGalaxies);
     }
 
-    for (const std::pair<std::uint64_t, std::uint64_t> &pair : activeEncounters_) {
-        hash = fnvMixU64(hash, pair.first);
-        hash = fnvMixU64(hash, pair.second);
+    for (const Encounter &encounter : activeEncounters_) {
+        hash = fnvMixU64(hash, encounter.galaxies.first);
+        hash = fnvMixU64(hash, encounter.galaxies.second);
+        hash = fnvMixU64(hash, encounter.triggeredNebulae.size());
+        for (const std::uint64_t id : encounter.triggeredNebulae) {
+            hash = fnvMixU64(hash, id);
+        }
     }
 
     return hash;

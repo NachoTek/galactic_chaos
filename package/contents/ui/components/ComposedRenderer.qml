@@ -40,22 +40,30 @@ Item {
     // -1 = let FrameMeter decide (autoQuality applies); 0..2 = pinned level.
     property int qualityPin: -1
     property bool autoQuality: true
+    property int maxAutoQuality: 2
+    property real objectPixelScale: 1
     property bool meterRunning: true
     // Test/measurement seam: skip star painting while still counting.
     property bool paintEnabled: true
     // Measurement seam: repaint the object layers on every rendered frame.
     property bool driveFrames: false
 
-    readonly property int activeQuality: qualityPin >= 0 ? qualityPin : meter.qualityLevel
+    readonly property int activeQuality: qualityPin >= 0 ? qualityPin : Math.min(maxAutoQuality, meter.qualityLevel)
     readonly property string qualityLabel: qualityPin >= 0
                                            ? "pinned" : meter.qualityLabel
 
     // Per-family counts from the layers' own clip recomputation.
+    readonly property int objectPaintCount: stars.paintCount
     readonly property int starCount: stars.drawnCount
     readonly property int cloudCount: nebula.drawnCount
     readonly property int massCount: masses.drawnCount
     readonly property int centralCount: masses.centralCount
     readonly property int blackHoleCount: masses.blackHoleCount
+
+    signal objectsPainted()
+    property double sceneTick: -1
+    signal scenePainted(double tick, int quality)
+    property int _objectRevision: 0
 
     // Repaint the object layers after a published frame. The background
     // is static per size/quality, so it is not repainted per tick.
@@ -65,9 +73,12 @@ Item {
     // frame cost more in surface churn (clear + 8 MB texture upload each) than
     // in drawing; one surface in the same draw order is one upload.
     function refresh() {
-        nebula.refresh()
-        masses.refresh()
-        stars.refresh()
+        ++_objectRevision
+        if (sceneTick < 0) {
+            nebula.refresh()
+            masses.refresh()
+            stars.refresh()
+        }
         objectSurface.requestPaint()
     }
 
@@ -84,10 +95,13 @@ Item {
         id: background
         anchors.fill: parent
         qualityLevel: comp.activeQuality
+        viewX: comp.viewX
+        viewY: comp.viewY
     }
 
     NebulaLayer {
         id: nebula
+        textureCanvas: objectSurface
         anchors.fill: parent
         objects: comp.objects
         viewX: comp.viewX
@@ -123,7 +137,14 @@ Item {
     // full-screen Canvas. One clear + one texture upload per repaint per view.
     Canvas {
         id: objectSurface
-        anchors.fill: parent
+        property int paintRevision: -1
+        property double paintedTick: -1
+        property int paintedQuality: 0
+        width: comp.width * comp.objectPixelScale
+        height: comp.height * comp.objectPixelScale
+        transformOrigin: Item.TopLeft
+        scale: 1 / comp.objectPixelScale
+        smooth: true
         renderStrategy: Canvas.Cooperative
         onWidthChanged: requestPaint()
         onHeightChanged: requestPaint()
@@ -131,9 +152,21 @@ Item {
         onPaint: {
             var c = getContext("2d")
             c.reset()
-            nebula.paintContent(c, width, height)
-            masses.paintContent(c, width, height)
-            stars.paintContent(c, width, height)
+            c.scale(comp.objectPixelScale, comp.objectPixelScale)
+            nebula.paintContent(c, comp.width, comp.height)
+            masses.paintContent(c, comp.width, comp.height)
+            stars.paintContent(c, comp.width, comp.height)
+            paintRevision = comp._objectRevision
+            paintedTick = comp.sceneTick
+            paintedQuality = comp.activeQuality
+        }
+
+        // A newer request may already be pending when the texture is ready.
+        onPainted: {
+            if (paintRevision === comp._objectRevision)
+                comp.objectsPainted()
+            if (paintedTick >= 0)
+                comp.scenePainted(paintedTick, paintedQuality)
         }
     }
 
@@ -141,6 +174,7 @@ Item {
         id: meter
         running: comp.meterRunning
         autoQuality: comp.autoQuality && comp.qualityPin < 0
+        maxQuality: comp.maxAutoQuality
     }
 
     // Measurement only: one full object-layer repaint per rendered frame so

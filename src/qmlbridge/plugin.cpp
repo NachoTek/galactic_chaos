@@ -1,6 +1,7 @@
 #include <QQmlEngine>
 #include <QQmlExtensionPlugin>
 
+#include "render/densestarfield.h"
 #include "topology.h"
 #include "worldserviceclient.h"
 
@@ -18,14 +19,10 @@ class GalacticChaosPlugin : public QQmlExtensionPlugin
 public:
     void registerTypes(const char *uri) override
     {
-        // Both import styles reach here: the classic URI import
-        // (import org.nachotek.galacticchaos 1.0) and the package-relative
-        // directory import used by the shipped package
-        // (import "imports/galacticchaos"). For a directory import Qt passes
-        // the qmldir's `module` value, so types register under the same URI in
-        // both cases. No assertion: a directory import must not abort a debug
-        // build.
+        // Register under the URI Qt resolves for this import. The standalone
+        // module declares a name, while the bundled directory lets Qt derive one.
         const char *module = (uri && *uri) ? uri : "org.nachotek.galacticchaos";
+        qmlRegisterType<DenseStarField>(module, 1, 0, "DenseStarField");
         qmlRegisterType<WorldServiceClient>(module, 1, 0, "WorldServiceClient");
 
         qmlRegisterUncreatableType<TopologySource>(

@@ -6,7 +6,8 @@ add_library(galacticchaos-qmlbridge STATIC
 set_target_properties(galacticchaos-qmlbridge PROPERTIES
     POSITION_INDEPENDENT_CODE ON
 )
-target_include_directories(galacticchaos-qmlbridge PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(galacticchaos-qmlbridge PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
+    PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(galacticchaos-qmlbridge PUBLIC Qt6::Core Qt6::DBus Qt6::Qml Qt6::Gui)
 
 # QML plugin: the module lives *inside the wallpaper KPackage* so the package
@@ -22,12 +23,15 @@ target_link_libraries(galacticchaos-qmlbridge PUBLIC Qt6::Core Qt6::DBus Qt6::Qm
 set(GC_QML_MODULE_DIR ${CMAKE_BINARY_DIR}/qml/org/nachotek/galacticchaos)
 file(MAKE_DIRECTORY ${GC_QML_MODULE_DIR})
 configure_file(qmldir ${GC_QML_MODULE_DIR}/qmldir COPYONLY)
+configure_file(qmldir.package
+    ${CMAKE_BINARY_DIR}/package/contents/ui/imports/galacticchaos/qmldir COPYONLY)
 
 set(GC_PACKAGE_IMPORTS_DIR
     ${KDE_INSTALL_DATADIR}/plasma/wallpapers/org.nachotek.galactic-chaos/contents/ui/imports/galacticchaos)
 
-add_library(galacticchaosplugin MODULE plugin.cpp)
-target_link_libraries(galacticchaosplugin PRIVATE galacticchaos-qmlbridge Qt6::Qml)
+add_library(galacticchaosplugin MODULE plugin.cpp ../render/densestarfield.h)
+target_include_directories(galacticchaosplugin PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(galacticchaosplugin PRIVATE galacticchaos-qmlbridge Qt6::Quick)
 set_target_properties(galacticchaosplugin PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY ${GC_QML_MODULE_DIR}
     OUTPUT_NAME galacticchaosplugin
@@ -43,9 +47,6 @@ add_custom_command(TARGET galacticchaosplugin POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory
             ${CMAKE_BINARY_DIR}/package/contents/ui/imports/galacticchaos
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            ${GC_QML_MODULE_DIR}/qmldir
-            ${CMAKE_BINARY_DIR}/package/contents/ui/imports/galacticchaos/qmldir
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
             $<TARGET_FILE:galacticchaosplugin>
             ${CMAKE_BINARY_DIR}/package/contents/ui/imports/galacticchaos/libgalacticchaosplugin.so
     COMMAND ${CMAKE_COMMAND} -E copy
@@ -58,7 +59,9 @@ add_custom_command(TARGET galacticchaosplugin POST_BUILD
 install(TARGETS galacticchaosplugin
     LIBRARY DESTINATION ${GC_PACKAGE_IMPORTS_DIR}
 )
-install(FILES qmldir DESTINATION ${GC_PACKAGE_IMPORTS_DIR})
+# Older Qt versions derive the URI for a directory import from its URL.
+# Leave the namespace undeclared here so that URI can differ from the named module.
+install(FILES qmldir.package DESTINATION ${GC_PACKAGE_IMPORTS_DIR} RENAME qmldir)
 
 # Classic URI module, kept for external consumers and the build-tree tests.
 install(TARGETS galacticchaosplugin

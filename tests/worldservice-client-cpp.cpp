@@ -1,7 +1,7 @@
 #include <QCoreApplication>
 #include <QDBusArgument>
 #include <QDBusConnection>
-#include <QDBusInterface>
+#include <QDBusMessage>
 #include <QDBusReply>
 #include <QDBusVariant>
 #include <QSet>
@@ -22,12 +22,12 @@
 static QVariantList decodeObjects(const QVariant &v)
 {
     QVariantList out;
-    QDBusArgument outer = v.value<QDBusArgument>();
+    const QDBusArgument outer = v.value<QDBusArgument>();
     outer.beginArray();
     while (!outer.atEnd()) {
         QDBusVariant wrap;
         outer >> wrap;
-        QDBusArgument inner = wrap.variant().value<QDBusArgument>();
+        const QDBusArgument inner = wrap.variant().value<QDBusArgument>();
         QVariantMap m;
         inner >> m;
         out.append(m);
@@ -38,13 +38,16 @@ static QVariantList decodeObjects(const QVariant &v)
 
 static QVariantMap call(const char *method, QVariant arg = {})
 {
-    QDBusInterface api("org.nachotek.GalacticChaos.WorldService",
-                       "/org/nachotek/GalacticChaos/World",
-                       "org.nachotek.GalacticChaos.World1", QDBusConnection::sessionBus());
-    QDBusReply<QVariantMap> reply = arg.isValid() ? api.call(method, arg) : api.call(method);
+    auto message = QDBusMessage::createMethodCall(
+        QStringLiteral("org.nachotek.GalacticChaos.WorldService"),
+        QStringLiteral("/org/nachotek/GalacticChaos/World"),
+        QStringLiteral("org.nachotek.GalacticChaos.World1"), QString::fromLatin1(method));
+    if (arg.isValid())
+        message << arg;
+    const QDBusReply<QVariantMap> reply = QDBusConnection::sessionBus().call(message);
     if (!reply.isValid()) {
-        std::cerr << reply.error().message().toStdString() << '\n';
-        std::abort();
+        std::cerr << method << ": " << reply.error().message().toStdString() << '\n';
+        std::exit(1);
     }
     return reply.value();
 }
@@ -107,11 +110,14 @@ int main(int argc, char **argv)
         }
         // Catch-up from the current cursor: fromTick must not exceed it and the
         // reply must reach at least the cursor tick.
-        auto d = call("QueryDelta", QVariant::fromValue<qulonglong>(tick));
-        const qulonglong from = d[QStringLiteral("fromTick")].toULongLong();
-        const qulonglong to = d[QStringLiteral("toTick")].toULongLong();
-        if (from > tick || to < tick) {
-            std::cerr << "QueryDelta did not cover the cursor\n";
+        const auto d = call("QueryDelta", QVariant::fromValue(tick - 1));
+        const auto from = d.value(QStringLiteral("fromTick")).toULongLong();
+        const auto to = d.value(QStringLiteral("toTick")).toULongLong();
+        const auto deltas = decodeObjects(d.value(QStringLiteral("deltas")));
+        if (from > tick - 1 || to < tick || deltas.isEmpty()
+            || deltas.first().toMap().value(QStringLiteral("tick")).toULongLong() != tick
+            || deltas.last().toMap().value(QStringLiteral("tick")).toULongLong() != to) {
+            std::cerr << "QueryDelta did not replay from the cursor to the advertised tick\n";
             return 1;
         }
         // A future cursor is an epoch mismatch: toTick must fall behind it so a

@@ -1,20 +1,35 @@
 #include "worldserviceclient.h"
 #include "dbusdecode.h"
+#include "render/starpoints.h"
 #include "topology.h"
 
+#include <QDataStream>
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
 #include <QDBusError>
 #include <QDBusMessage>
 #include <QDBusReply>
 #include <QDBusVariant>
+#include <QFile>
 #include <QGuiApplication>
+#include <QJsonDocument>
 #include <QMetaObject>
+
+#include <algorithm>
+#include <utility>
 
 namespace {
 constexpr auto kService = "org.nachotek.GalacticChaos.WorldService";
 constexpr auto kPath = "/org/nachotek/GalacticChaos/World";
 constexpr auto kInterface = "org.nachotek.GalacticChaos.World1";
+
+bool readPackedObjects(const QByteArray &bytes, QVariantList &objects)
+{
+    QDataStream stream(bytes);
+    stream.setVersion(QDataStream::Qt_6_0);
+    stream >> objects;
+    return stream.status() == QDataStream::Ok && stream.atEnd();
+}
 } // namespace
 
 WorldServiceClient::WorldServiceClient(QObject *parent)
@@ -26,6 +41,10 @@ WorldServiceClient::WorldServiceClient(QObject *parent)
 {
     connect(m_watcher, &QDBusServiceWatcher::serviceOwnerChanged, this,
             &WorldServiceClient::onServiceOwnerChanged);
+    m_renderTimer.setSingleShot(true);
+    m_renderTimer.setInterval(0);
+    m_renderTimer.setTimerType(Qt::PreciseTimer);
+    connect(&m_renderTimer, &QTimer::timeout, this, &WorldServiceClient::flushRenderFrame);
 }
 
 WorldServiceClient::~WorldServiceClient() = default;
@@ -37,19 +56,25 @@ QString WorldServiceClient::serviceName() const
 
 QVariantMap WorldServiceClient::objectById(const QString &id) const
 {
-    for (const QVariant &entry : m_objects) {
-        const QVariantMap map = entry.toMap();
-        if (map.value(QStringLiteral("id")).toString() == id) {
-            return map;
-        }
-    }
-    return {};
+    const auto index = m_objectIndices.constFind(id);
+    return index == m_objectIndices.cend() ? QVariantMap{} : m_objects.at(*index).toMap();
+}
+
+QString WorldServiceClient::canvasObjectsJson() const
+{
+    return m_canvasObjectsJson.isNull()
+        ? QString::fromUtf8(QJsonDocument::fromVariant(m_sceneObjects).toJson(QJsonDocument::Compact))
+        : m_canvasObjectsJson;
 }
 
 void WorldServiceClient::setStatus(Status status)
 {
     if (m_status == status) {
         return;
+    }
+    if (status != Ready) {
+        m_renderTimer.stop();
+        m_pendingRenderFrame = {};
     }
     m_status = status;
     Q_EMIT statusChanged();
@@ -75,10 +100,13 @@ void WorldServiceClient::setCursor(qulonglong cursor)
 
 void WorldServiceClient::clearObjects()
 {
-    if (m_objects.isEmpty()) {
+    if (m_objects.isEmpty() && !m_nativeStars) {
         return;
     }
     m_objects.clear();
+    m_objectIndices.clear();
+    m_nativeStars = false;
+    updateRenderFrame();
     Q_EMIT objectsChanged();
 }
 
@@ -98,9 +126,18 @@ void WorldServiceClient::start()
 
     // Subscriptions are idempotent; reconnecting after an owner change uses
     // the same signal match rule, so register it once here.
-    bus.connect(QString::fromLatin1(kService), QString::fromLatin1(kPath),
-                QString::fromLatin1(kInterface), QStringLiteral("Delta"), this,
-                SLOT(onDelta(qulonglong, qulonglong, QVariantList)));
+    if (m_renderOnly) {
+        bus.connect(QString::fromLatin1(kService), QString::fromLatin1(kPath),
+                    QString::fromLatin1(kInterface), QStringLiteral("RenderFrame"), this,
+                    SLOT(onRenderFrame(qulonglong, qulonglong, QByteArray, QVariantList)));
+        bus.connect(QString::fromLatin1(kService), QString::fromLatin1(kPath),
+                    QString::fromLatin1(kInterface), QStringLiteral("RenderFrameFd"), this,
+                    SLOT(onRenderFrameFd(qulonglong, qulonglong, QDBusUnixFileDescriptor, QByteArray)));
+    } else {
+        bus.connect(QString::fromLatin1(kService), QString::fromLatin1(kPath),
+                    QString::fromLatin1(kInterface), QStringLiteral("DenseFrame"), this,
+                    SLOT(onDenseFrame(qulonglong, qulonglong, QByteArray)));
+    }
 
     m_watcher->addWatchedService(QString::fromLatin1(kService));
 
@@ -122,9 +159,16 @@ void WorldServiceClient::stop()
     }
     QDBusConnection bus = QDBusConnection::sessionBus();
     if (bus.isConnected()) {
+        setDeltaSubscription(false);
         bus.disconnect(QString::fromLatin1(kService), QString::fromLatin1(kPath),
-                       QString::fromLatin1(kInterface), QStringLiteral("Delta"), this,
-                       SLOT(onDelta(qulonglong, qulonglong, QVariantList)));
+                       QString::fromLatin1(kInterface), QStringLiteral("DenseFrame"), this,
+                       SLOT(onDenseFrame(qulonglong, qulonglong, QByteArray)));
+        bus.disconnect(QString::fromLatin1(kService), QString::fromLatin1(kPath),
+                       QString::fromLatin1(kInterface), QStringLiteral("RenderFrame"), this,
+                       SLOT(onRenderFrame(qulonglong, qulonglong, QByteArray, QVariantList)));
+        bus.disconnect(QString::fromLatin1(kService), QString::fromLatin1(kPath),
+                       QString::fromLatin1(kInterface), QStringLiteral("RenderFrameFd"), this,
+                       SLOT(onRenderFrameFd(qulonglong, qulonglong, QDBusUnixFileDescriptor, QByteArray)));
     }
     m_watcher->removeWatchedService(QString::fromLatin1(kService));
     m_started = false;
@@ -139,6 +183,24 @@ void WorldServiceClient::stop()
     Q_EMIT revisionChanged();
 }
 
+void WorldServiceClient::setDeltaSubscription(bool subscribe)
+{
+    auto bus = QDBusConnection::sessionBus();
+    const auto service = QString::fromLatin1(kService);
+    const auto path = QString::fromLatin1(kPath);
+    const auto interface = QString::fromLatin1(kInterface);
+    const auto signal = QStringLiteral("Delta");
+    const auto slot = SLOT(onDelta(qulonglong, qulonglong, QVariantList));
+    if (subscribe == m_deltaSubscribed)
+        return;
+    if (subscribe)
+        m_deltaSubscribed = bus.connect(service, path, interface, signal, this, slot);
+    else {
+        bus.disconnect(service, path, interface, signal, this, slot);
+        m_deltaSubscribed = false;
+    }
+}
+
 void WorldServiceClient::refresh()
 {
     if (!m_started) {
@@ -151,9 +213,14 @@ void WorldServiceClient::refresh()
         setStatus(Connecting);
     }
 
+    requestSnapshot(m_renderOnly ? QStringLiteral("SnapshotRender") : QStringLiteral("SnapshotPacked"));
+}
+
+void WorldServiceClient::requestSnapshot(const QString &method)
+{
     QDBusMessage message = QDBusMessage::createMethodCall(
         QString::fromLatin1(kService), QString::fromLatin1(kPath),
-        QString::fromLatin1(kInterface), QStringLiteral("Snapshot"));
+        QString::fromLatin1(kInterface), method);
     if (!QDBusConnection::sessionBus().callWithCallback(message, this,
                                                         SLOT(onSnapshotReply(QDBusMessage)),
                                                         SLOT(onSnapshotError(QDBusError,QDBusMessage)))) {
@@ -165,6 +232,10 @@ void WorldServiceClient::refresh()
 void WorldServiceClient::catchUp()
 {
     if (!m_started) {
+        return;
+    }
+    if (m_renderOnly && m_nativeStars) {
+        refresh();
         return;
     }
     QDBusMessage message = QDBusMessage::createMethodCall(
@@ -286,6 +357,7 @@ void WorldServiceClient::onServiceOwnerChanged(const QString &service, const QSt
 
 void WorldServiceClient::beginEpoch()
 {
+    setDeltaSubscription(!m_renderOnly);
     setCursor(0);
     setStatus(Connecting);
     setTopologyPublished(false);
@@ -433,10 +505,31 @@ void WorldServiceClient::onRestoreSpeedError(const QDBusError &error, const QDBu
 
 void WorldServiceClient::applySnapshot(const QVariantMap &snapshot)
 {
+    QVariantList objects;
+    m_canvasObjectsJson.clear();
+    if (snapshot.contains(QStringLiteral("packedObjects"))) {
+        if (!readPackedObjects(snapshot.value(QStringLiteral("packedObjects")).toByteArray(), objects)) {
+            requestSnapshot(QStringLiteral("Snapshot"));
+            return;
+        }
+    } else {
+        objects = gc::decodeObjectArray(snapshot.value(QStringLiteral("objects")));
+    }
     m_tick = snapshot.value(QStringLiteral("tick")).toULongLong();
     m_elapsedUsec = snapshot.value(QStringLiteral("elapsedUsec")).toULongLong();
     m_revision = snapshot.value(QStringLiteral("revision")).toUInt();
-    m_objects = gc::decodeObjectArray(snapshot.value(QStringLiteral("objects")));
+    m_objects = std::move(objects);
+    indexObjects();
+    m_nativeStars = snapshot.value(QStringLiteral("nativeStars")).toBool();
+    // Avoid receiving the full legacy payload on the dense frame path.
+    if (m_nativeStars || m_renderOnly)
+        setDeltaSubscription(!m_nativeStars);
+    if (snapshot.contains(QStringLiteral("starPoints"))) {
+        m_starPoints = snapshot.value(QStringLiteral("starPoints")).toByteArray();
+        m_sceneObjects = m_objects;
+    } else {
+        updateRenderFrame();
+    }
 
     setCursor(m_tick);
     setError(QString());
@@ -464,47 +557,60 @@ void WorldServiceClient::applyDelta(qulonglong tick, qulonglong elapsedUsec,
     }
 
     bool modified = false;
+    bool removed = false;
     for (const QVariant &entry : changes) {
         const QVariantMap change = entry.toMap();
         const QString id = change.value(QStringLiteral("id")).toString();
-        if (id.isEmpty()) {
+        if (id.isEmpty())
             continue;
-        }
-        // Lifecycle tombstone (#24): drop the object. The v1 decoder tolerates
-        // unknown keys, so a client that did not understand `removed` would
-        // simply keep its stale object; we honour it.
+        const auto index = m_objectIndices.constFind(id);
         if (change.value(QStringLiteral("removed")).toBool()) {
-            for (int i = 0; i < m_objects.size(); ++i) {
-                if (m_objects.at(i).toMap().value(QStringLiteral("id")).toString() == id) {
-                    m_objects.removeAt(i);
-                    modified = true;
-                    break;
-                }
+            if (index != m_objectIndices.cend()) {
+                m_objects[*index] = QVariant();
+                m_objectIndices.remove(id);
+                removed = modified = true;
             }
-            continue;
-        }
-        bool replaced = false;
-        for (int i = 0; i < m_objects.size(); ++i) {
-            QVariantMap existing = m_objects.at(i).toMap();
-            if (existing.value(QStringLiteral("id")).toString() == id) {
-                // Merge so a delta may carry a partial object update.
-                for (auto it = change.cbegin(); it != change.cend(); ++it) {
-                    existing.insert(it.key(), it.value());
-                }
-                m_objects[i] = existing;
-                replaced = true;
-                modified = true;
-                break;
-            }
-        }
-        if (!replaced) {
+        } else if (index == m_objectIndices.cend()) {
+            m_objectIndices.insert(id, m_objects.size());
             m_objects.append(change);
+            modified = true;
+        } else {
+            // Merge so a delta may carry a partial object update.
+            QVariantMap existing = m_objects.at(*index).toMap();
+            for (auto it = change.cbegin(); it != change.cend(); ++it)
+                existing.insert(it.key(), it.value());
+            m_objects[*index] = existing;
             modified = true;
         }
     }
+    if (removed) {
+        m_objects.erase(std::remove_if(m_objects.begin(), m_objects.end(),
+            [](const QVariant &object) { return !object.isValid(); }), m_objects.end());
+        indexObjects();
+    }
     if (modified) {
+        updateRenderFrame();
         Q_EMIT objectsChanged();
     }
+}
+
+void WorldServiceClient::indexObjects()
+{
+    m_objectIndices.clear();
+    m_objectIndices.reserve(m_objects.size());
+    for (qsizetype i = 0; i < m_objects.size(); ++i)
+        m_objectIndices.insert(m_objects.at(i).toMap().value(QStringLiteral("id")).toString(), i);
+}
+
+void WorldServiceClient::updateRenderFrame()
+{
+    m_starPoints.clear();
+    m_sceneObjects.clear();
+    m_canvasObjectsJson.clear();
+    if (!m_nativeStars)
+        return;
+
+    gc::splitStarFrame(m_objects, m_starPoints, m_sceneObjects);
 }
 
 void WorldServiceClient::onSnapshotReply(const QDBusMessage &message)
@@ -514,12 +620,32 @@ void WorldServiceClient::onSnapshotReply(const QDBusMessage &message)
         setStatus(Disconnected);
         return;
     }
-    applySnapshot(gc::decodeObjectMap(message.arguments().first()));
+    const auto snapshot = gc::decodeObjectMap(message.arguments().first());
+    if (m_renderOnly && !m_deltaSubscribed
+        && !snapshot.value(QStringLiteral("nativeStars")).toBool()) {
+        // Probe without subscribing dense Views to the large legacy Delta.
+        // For a non-dense authority install the match before asking for the
+        // baseline so every subsequent Delta arrives in sender order.
+        setDeltaSubscription(true);
+        if (m_deltaSubscribed) {
+            requestSnapshot(QStringLiteral("Snapshot"));
+        } else {
+            setError(QStringLiteral("Delta subscription failed"));
+            setStatus(Disconnected);
+        }
+        return;
+    }
+    applySnapshot(snapshot);
 }
 
 void WorldServiceClient::onSnapshotError(const QDBusError &error, const QDBusMessage &message)
 {
-    Q_UNUSED(message)
+    if (error.type() == QDBusError::UnknownMethod && message.member() != QStringLiteral("Snapshot")) {
+        if (m_renderOnly)
+            setDeltaSubscription(true);
+        requestSnapshot(QStringLiteral("Snapshot"));
+        return;
+    }
     setError(error.message().isEmpty() ? QStringLiteral("Snapshot failed") : error.message());
     // Keep watcher-driven recovery: a transient error does not unregister the
     // service, so try again on the next owner/refresh event.
@@ -546,11 +672,14 @@ void WorldServiceClient::onDeltaReply(const QDBusMessage &message)
     const QVariantList deltas = gc::decodeObjectArray(reply.value(QStringLiteral("deltas")));
     for (const QVariant &entry : deltas) {
         const QVariantMap delta = entry.toMap();
-        applyDelta(delta.value(QStringLiteral("tick")).toULongLong(),
+        const qulonglong tick = delta.value(QStringLiteral("tick")).toULongLong();
+        if (tick <= m_tick)
+            continue;
+        applyDelta(tick,
                    delta.value(QStringLiteral("elapsedUsec")).toULongLong(),
                    gc::decodeObjectArray(delta.value(QStringLiteral("objects"))));
     }
-    if (deltas.isEmpty()) {
+    if (deltas.isEmpty() && toTick > m_cursor) {
         setCursor(toTick);
     }
 }
@@ -563,12 +692,100 @@ void WorldServiceClient::onDeltaError(const QDBusError &error, const QDBusMessag
 
 void WorldServiceClient::onDelta(qulonglong tick, qulonglong elapsedUsec, QVariantList changes)
 {
-    if (m_status != Ready) {
+    if (m_status != Ready || m_nativeStars) {
         // A Snapshot is in flight; its full state supersedes this delta.
+        // Dense clients use the complete RenderFrame or DenseFrame instead.
         return;
     }
     if (tick <= m_tick) {
         return;
     }
     applyDelta(tick, elapsedUsec, gc::decodeObjectArray(QVariant::fromValue(changes)));
+}
+
+void WorldServiceClient::onDenseFrame(qulonglong tick, qulonglong elapsedUsec,
+                                     const QByteArray &encodedObjects)
+{
+    if (m_status != Ready || !m_nativeStars || tick <= m_tick)
+        return;
+
+    QVariantList objects;
+    if (!readPackedObjects(encodedObjects, objects)) {
+        refresh();
+        return;
+    }
+    m_objects = std::move(objects);
+    indexObjects();
+    updateRenderFrame();
+    finishLiveFrame(tick, elapsedUsec);
+}
+
+void WorldServiceClient::onRenderFrame(qulonglong tick, qulonglong elapsedUsec,
+                                       const QByteArray &points, QVariantList scene)
+{
+    if (m_status != Ready || !m_nativeStars || tick <= m_tick || tick <= m_pendingRenderFrame.tick)
+        return;
+    m_pendingRenderFrame = {tick, elapsedUsec, points, {}, std::move(scene), {}};
+    if (!m_renderTimer.isActive())
+        m_renderTimer.start();
+}
+
+void WorldServiceClient::onRenderFrameFd(qulonglong tick, qulonglong elapsedUsec,
+                                        const QDBusUnixFileDescriptor &points, const QByteArray &sceneJson)
+{
+    if (m_status != Ready || !m_nativeStars || tick <= m_tick || tick <= m_pendingRenderFrame.tick
+        || !points.isValid())
+        return;
+    m_pendingRenderFrame = {tick, elapsedUsec, {}, points, {}, sceneJson};
+    if (!m_renderTimer.isActive())
+        m_renderTimer.start();
+}
+
+void WorldServiceClient::flushRenderFrame()
+{
+    // Each RenderFrame is complete. When the GUI wakes to several queued
+    // signals, only the newest still has a chance to be painted.
+    auto frame = std::exchange(m_pendingRenderFrame, {});
+    if (frame.tick <= m_tick)
+        return;
+    if (frame.file.isValid()) {
+        QFile file;
+        if (!file.open(frame.file.fileDescriptor(), QIODevice::ReadOnly))
+            return;
+        const qint64 size = file.size();
+        if (size < 0 || size % sizeof(gc::StarPoint) != 0 || size > 64 * 1024 * 1024)
+            return;
+        if (size > 0) {
+            // Recipients share the file offset. Mapping makes reads independent.
+            auto *data = file.map(0, size);
+            if (!data)
+                return;
+            frame.points = QByteArray(reinterpret_cast<const char *>(data), size);
+            file.unmap(data);
+        }
+    }
+    if (frame.file.isValid()) {
+        const auto document = QJsonDocument::fromJson(frame.sceneJson);
+        if (!document.isArray())
+            return;
+        m_sceneObjects = document.toVariant().toList();
+        m_canvasObjectsJson = QString::fromUtf8(frame.sceneJson);
+    } else {
+        m_sceneObjects = gc::decodeObjectArray(QVariant::fromValue(frame.scene));
+        m_canvasObjectsJson.clear();
+    }
+    m_starPoints = std::move(frame.points);
+    m_objects = m_sceneObjects;
+    indexObjects();
+    finishLiveFrame(frame.tick, frame.elapsedUsec);
+}
+
+void WorldServiceClient::finishLiveFrame(qulonglong tick, qulonglong elapsedUsec)
+{
+    m_tick = tick;
+    m_elapsedUsec = elapsedUsec;
+    setCursor(tick);
+    Q_EMIT tickChanged();
+    Q_EMIT elapsedUsecChanged();
+    Q_EMIT objectsChanged();
 }

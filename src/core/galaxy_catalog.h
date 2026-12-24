@@ -23,5 +23,6 @@ struct GalaxyArchetype {
 
 // The anchor set. Ordered; generation consumes them in this order.
 const std::vector<GalaxyArchetype> &galaxyAnchors();
+const std::vector<GalaxyArchetype> &galaxySurveyAnchors();
 
 } // namespace galactic

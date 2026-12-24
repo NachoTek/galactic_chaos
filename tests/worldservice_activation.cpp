@@ -10,6 +10,8 @@
 // Invoked by CTest as:
 //   dbus-run-session -- bash tests/run-worldservice-activation.sh
 // with WORLDSERVICE and ACTIVATION_CLIENT set.
+#include "core/visualscene.h"
+#include "worldservice/simhost.h"
 #include "dbusdecode.h"
 #include "topology.h"
 #include "worldserviceclient.h"
@@ -24,6 +26,7 @@
 #include <QVariantList>
 #include <QVariantMap>
 
+#include <algorithm>
 #include <csignal>
 #include <cstdio>
 #include <functional>
@@ -69,6 +72,65 @@ QVariantMap serviceSnapshot()
     }
     return gc::decodeObjectMap(reply.value());
 }
+
+// A v1 subscriber takes a Snapshot and then listens only to Delta. Topology
+// and activation are handled by the separate wallpaper client.
+class V1Subscriber : public QObject
+{
+    Q_OBJECT
+public:
+    ~V1Subscriber() override
+    {
+        // Closing this connection drops its match and pending traffic
+        // without affecting the wallpaper client's connection.
+        QDBusConnection::disconnectFromBus(QStringLiteral("legacy-activation-client"));
+    }
+
+    bool subscribe(const QVariantMap &snapshot)
+    {
+        tick = snapshot.value(QStringLiteral("tick")).toULongLong();
+        for (const QVariant &entry : gc::decodeObjectArray(snapshot.value(QStringLiteral("objects")))) {
+            const auto object = entry.toMap();
+            objects.insert(object.value(QStringLiteral("id")).toString(), object);
+        }
+        return bus.connect(
+            QString::fromLatin1(kService), QString::fromLatin1(kPath),
+            QString::fromLatin1(kInterface), QStringLiteral("Delta"), this,
+            SLOT(onDelta(qulonglong,qulonglong,QVariantList)));
+    }
+
+    bool moved = false;
+
+private Q_SLOTS:
+    void onDelta(qulonglong nextTick, qulonglong, QVariantList changes)
+    {
+        if (moved || nextTick <= tick)
+            return;
+        tick = nextTick;
+        for (const QVariant &entry : gc::decodeObjectArray(changes)) {
+            const auto change = entry.toMap();
+            const auto id = change.value(QStringLiteral("id")).toString();
+            if (change.value(QStringLiteral("removed")).toBool()) {
+                objects.remove(id);
+                continue;
+            }
+            const auto previous = objects.value(id);
+            if (previous.value(QStringLiteral("kind")) == QStringLiteral("star")
+                && (previous.value(QStringLiteral("x")) != change.value(QStringLiteral("x"))
+                    || previous.value(QStringLiteral("y")) != change.value(QStringLiteral("y")))) {
+                moved = true;
+                return;
+            }
+            objects.insert(id, change);
+        }
+    }
+
+private:
+    QDBusConnection bus = QDBusConnection::connectToBus(
+        QDBusConnection::SessionBus, QStringLiteral("legacy-activation-client"));
+    qulonglong tick = 0;
+    QHash<QString, QVariantMap> objects;
+};
 
 double serviceSpeed()
 {
@@ -122,26 +184,26 @@ QVariantList clientUnion()
     // A layout the built-in 2x1920x1080 default can never produce.
     QVariantMap a;
     a.insert(QStringLiteral("id"), QStringLiteral("DP-3"));
-    a.insert(QStringLiteral("x"), -2560.0);
+    a.insert(QStringLiteral("x"), -640.0);
     a.insert(QStringLiteral("y"), -400.0);
-    a.insert(QStringLiteral("width"), 2560.0);
-    a.insert(QStringLiteral("height"), 1440.0);
+    a.insert(QStringLiteral("width"), 640.0);
+    a.insert(QStringLiteral("height"), 480.0);
     a.insert(QStringLiteral("dpr"), 1.5);
 
     QVariantMap b;
     b.insert(QStringLiteral("id"), QStringLiteral("HDMI-A-1"));
     b.insert(QStringLiteral("x"), 0.0);
     b.insert(QStringLiteral("y"), 0.0);
-    b.insert(QStringLiteral("width"), 1280.0);
-    b.insert(QStringLiteral("height"), 720.0);
+    b.insert(QStringLiteral("width"), 480.0);
+    b.insert(QStringLiteral("height"), 320.0);
     b.insert(QStringLiteral("dpr"), 1.0);
 
     QVariantMap c;
     c.insert(QStringLiteral("id"), QStringLiteral("DP-4"));
-    c.insert(QStringLiteral("x"), 1280.0);
+    c.insert(QStringLiteral("x"), 600.0);
     c.insert(QStringLiteral("y"), 0.0);
-    c.insert(QStringLiteral("width"), 1920.0);
-    c.insert(QStringLiteral("height"), 1080.0);
+    c.insert(QStringLiteral("width"), 640.0);
+    c.insert(QStringLiteral("height"), 400.0);
     c.insert(QStringLiteral("dpr"), 2.0);
 
     return {a, b, c};
@@ -169,6 +231,41 @@ bool viewsMatchClient(const QVariantList &views)
         }
     }
     return true;
+}
+
+bool snapshotMatchesViewerSurvey(const QVariantMap &snapshot, const QVariantList &input)
+{
+    std::vector<galactic::DisplayRect> displays;
+    for (const QVariant &entry : input) {
+        const QVariantMap v = entry.toMap();
+        displays.push_back({v.value(QStringLiteral("id")).toString().toStdString(),
+                            v.value(QStringLiteral("x")).toDouble(),
+                            v.value(QStringLiteral("y")).toDouble(),
+                            v.value(QStringLiteral("width")).toDouble(),
+                            v.value(QStringLiteral("height")).toDouble(),
+                            v.value(QStringLiteral("dpr")).toDouble()});
+    }
+    auto world = galactic::makeVisualWorld(galactic::Topology(displays), 24301, 1200,
+                                           galactic::VisualScene::Survey);
+    const auto tick = snapshot.value(QStringLiteral("tick")).toULongLong();
+    while (world.tick() < tick)
+        world.step();
+
+    const auto frame = galactic::buildViewModel(world);
+    const auto objects = gc::decodeObjectArray(snapshot.value(QStringLiteral("objects")));
+    if (objects.size() != qsizetype(frame.objects.size() + frame.clouds.size()))
+        return false;
+
+    QHash<QString, QVariantMap> byId;
+    for (const QVariant &entry : objects) {
+        const auto object = entry.toMap();
+        byId.insert(object.value(QStringLiteral("id")).toString(), object);
+    }
+    const auto matches = [&byId](const galactic::RenderObject &object) {
+        return byId.value(QString::number(object.id)) == gc::objectToMap(object);
+    };
+    return std::all_of(frame.objects.begin(), frame.objects.end(), matches)
+        && std::all_of(frame.clouds.begin(), frame.clouds.end(), matches);
 }
 
 } // namespace
@@ -208,6 +305,32 @@ int main(int argc, char **argv)
     check(viewsMatchClient(views),
           "activated service World was sized from the client's union (no hardcoded default)");
 
+    check(client.nativeStars() && !client.starPoints().isEmpty()
+              && client.sceneObjects().size() < client.objects().size(),
+          "the default activated World supplies a native Star batch and diffuse objects");
+    check(snapshotMatchesViewerSurvey(snap, topologyInput),
+          "activated Snapshot matches the Viewer survey at the same seed, topology and tick");
+
+    {
+        V1Subscriber legacy;
+        check(legacy.subscribe(snap), "v1 subscriber registered for Delta after Snapshot");
+        check(waitUntil([&]() { return legacy.moved; }, 10000),
+              "v1 Delta carries Star motion under default dense activation");
+    }
+
+    WorldServiceClient renderer;
+    renderer.setProperty("renderOnly", true);
+    renderer.setTopologySource(&topologySource);
+    renderer.start();
+    check(waitUntil([&]() { return renderer.status() == WorldServiceClient::Ready; }, 10000),
+          "a wallpaper client joins the same dense World through its render Snapshot");
+    const auto renderTick = renderer.tick();
+    check(waitUntil([&]() { return renderer.tick() > renderTick; }, 10000)
+              && renderer.nativeStars() && !renderer.starPoints().isEmpty()
+              && renderer.sceneObjects().size() < client.objects().size(),
+          "the wallpaper receives live native points and the smaller Canvas scene");
+    renderer.stop();
+
     const qint64 firstPid = servicePid();
     check(firstPid > 0, "the activated owner has a process id");
 
@@ -219,7 +342,7 @@ int main(int argc, char **argv)
 
     // Kill the owner (disposable session): a fresh, argument-less activation
     // must size its World again and restore the pace.
-    check(::kill(pid_t(firstPid), SIGKILL) == 0, "killed the first owner");
+    check(firstPid > 0 && ::kill(pid_t(firstPid), SIGKILL) == 0, "killed the first owner");
     check(waitUntil([&]() { return client.status() != WorldServiceClient::Ready; }, 5000),
           "client observed owner loss");
 
@@ -257,3 +380,5 @@ int main(int argc, char **argv)
     client.stop();
     return g_failures == 0 ? 0 : 1;
 }
+
+#include "worldservice_activation.moc"

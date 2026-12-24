@@ -12,6 +12,7 @@ This script speaks the same frozen v1 protocol (`Snapshot`, `QueryDelta`,
 path / interface, but publishes a fixed object set. It is a test fixture, not
 the production service; the harness only uses it for the image-coverage check.
 """
+import struct
 import sys
 
 import dbus
@@ -140,17 +141,58 @@ class ProbeWorld(dbus.service.Object):
         pass
 
 
+class DenseSeamWorld(ProbeWorld):
+    """A held native Star and diffuse halo in a signed, mixed-DPR layout."""
+
+    # x=800 is the seam and x=1404 is in the gap before Virtual-2.
+    positions = {"before": (748, 160), "during": (802, 160), "after": (852, 160),
+                 "gap": (1404, 160), "negative": (-4, 160)}
+
+    def __init__(self, bus):
+        super().__init__(bus)
+        self.objects = []
+        self.points = dbus.ByteArray(b"")
+
+    @dbus.service.method(IFACE, in_signature="", out_signature="a{sv}")
+    def SnapshotRender(self):
+        snapshot = self._snapshot()
+        snapshot["nativeStars"] = dbus.Boolean(True)
+        snapshot["starPoints"] = self.points
+        return snapshot
+
+    @dbus.service.method(IFACE, in_signature="s", out_signature="t")
+    def HoldFrame(self, stage):
+        x, y = self.positions[stage]
+        # Only the point batch draws the Star. The Canvas object supplies its
+        # diffuse halo without drawing a second Star at the tracked position.
+        star = object_dict(("tracked-star", "halo", x, y, 1, 1, 1, 0, 1))
+        star.update(diffuseRadius=dbus.Double(36), diffuseR=dbus.Double(0),
+                    diffuseG=dbus.Double(1), diffuseB=dbus.Double(0))
+        self.objects = [star]
+        # Match the 24-byte gc::StarPoint payload from src/render/starpoints.h.
+        self.points = dbus.ByteArray(struct.pack("=ddBBBBI", x, y, 173, 0, 173, 173, 0))
+        self.tick += 1
+        print(f"{stage} tick={self.tick} id=tracked-star x={x} y={y} halo=36", flush=True)
+        self.RenderFrame(self.tick, 1000000 * self.tick, self.points, self.objects)
+        return self.tick
+
+    @dbus.service.signal(IFACE, signature="ttayav")
+    def RenderFrame(self, tick, elapsed_usec, points, objects):
+        pass
+
+
 def main():
     dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
     bus = dbus.SessionBus()
     # Keep the BusName alive: a dropped reference releases the well-known name.
     global _NAME
     _NAME = dbus.service.BusName(BUS, bus)
-    ProbeWorld(bus)
-    sys.stderr.write(
-        "probe-worldservice: publish %d fixed probe objects, seam x=1280\n"
-        % len(PROBES)
-    )
+    if sys.argv[1:] == ["--dense-seam"]:
+        world = DenseSeamWorld(bus)
+        print("probe-worldservice: ready for held dense seam frames", flush=True)
+    else:
+        world = ProbeWorld(bus)
+        print(f"probe-worldservice: publish {len(world.objects)} fixed probe objects, seam x=1280")
     sys.stderr.flush()
     GLib.MainLoop().run()
 

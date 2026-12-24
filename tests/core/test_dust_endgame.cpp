@@ -234,6 +234,35 @@ int main()
         CHECK(world.dustRemaining() < world.initialDust());
     }
 
+    // --- Visual prototype starter Stars share the newborn Galaxy's motion --
+    {
+        WorldConfig config;
+        config.visualPrototype = true;
+        config.enableGalaxyDynamics = false;
+        config.enableBlackHoles = false;
+        config.enableStarMergers = false;
+        config.dust.maxNebulae = 1;
+        config.dust.galaxyFormationMinInitialDust = 0.0;
+        config.dust.galaxyFormationDustFraction = 1.0;
+        config.dust.starFormationMeanIntervalSeconds = 1e-6;
+
+        World world = World::generate(topology, 5, config);
+        const Vec2 bulkVelocity{1000.0, -600.0};
+        for (Galaxy &galaxy : world.galaxies()) {
+            galaxy.velocity = bulkVelocity;
+        }
+        world.step();
+
+        CHECK(world.galaxiesFormedDuringRun() == 1);
+        const Galaxy &formed = world.galaxies().back();
+        CHECK_NEAR((formed.velocity - bulkVelocity).length(), 0.0, 1e-9);
+        CHECK(!formed.stars.empty());
+        const double escapeSpeed = std::sqrt(2.0 * kGravitationalConstant * formed.central.mass / formed.radius);
+        for (const Star &star : formed.stars) {
+            CHECK((star.velocity - formed.velocity).length() < escapeSpeed);
+        }
+    }
+
     // --- Same seed => same new-mechanic state (determinism) ----------------
     {
         WorldConfig config;

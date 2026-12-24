@@ -64,6 +64,12 @@ struct Star {
     // A galaxy encounter flung this star out of its orbit. Set once so the
     // encounter can report it exactly once (#10).
     bool flung = false;
+    bool bornInStarburst = false;
+    // The sampled diffuse light travels with the Star through a change of host.
+    float diffuseHostRadius = 0.0f;
+    float diffuseRadialFraction = 0.0f;
+    GalaxyMorphology diffuseMorphology = GalaxyMorphology::Dwarf;
+    GalaxyColor diffusePopulation = GalaxyColor::White;
 };
 
 struct CentralMass {
@@ -111,6 +117,8 @@ struct Galaxy {
     bool anchor = false;
     // A black-hole central mass already collapsed into a roaming hole (#9).
     bool centralCollapsed = false;
+    // Most recent tick at which this swarm was inside an encounter zone.
+    std::uint64_t lastEncounterTick = 0;
     // Supernova dust clouds currently fading inside this galaxy.
     std::vector<SupernovaRemnant> remnants;
 };

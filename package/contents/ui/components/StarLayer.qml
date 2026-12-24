@@ -149,8 +149,22 @@ Item {
             var r = o.radius !== undefined ? o.radius : 0.8
             var core = Math.max(r * scale, 0.7)
             var brightness = o.brightness !== undefined ? o.brightness : 1
-            brightness = Math.max(0.12, Math.min(1, brightness))
+            brightness = Math.max(o.textured ? 0 : 0.12, Math.min(1, brightness))
             var col = layer.baseColor(o)
+
+            if (o.textured) {
+                if (passes > 0 && brightness > 0.65) {
+                    c.fillStyle = layer.tint(col.r, col.g, col.b, 0.15 * brightness)
+                    c.beginPath()
+                    c.arc(lx, ly, core * 2.5, 0, Math.PI * 2)
+                    c.fill()
+                }
+                // At this density the fainter stars are subpixel points.
+                // One rectangle per point avoids an arc path for each star.
+                c.fillStyle = layer.tint(col.r, col.g, col.b, brightness)
+                c.fillRect(lx - core * 0.65, ly - core * 0.65, core * 1.3, core * 1.3)
+                continue
+            }
 
             // Outer glow: concentric additive discs, largest/faintest first.
             for (var p = passes; p >= 1; --p) {

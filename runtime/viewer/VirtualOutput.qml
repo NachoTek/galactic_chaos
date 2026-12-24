@@ -38,6 +38,7 @@ Item {
     // on-screen size — at fit-all zoom of a 2x4K layout a plain 1 px border
     // would shrink to a sub-pixel line and the window would look empty.
     property real viewZoom: 1
+    property int qualityPin: -1
 
     // Gestures: left = select + move this output (anchored to the grab
     // point, so the tile tracks the cursor exactly); middle = pan the
@@ -50,6 +51,10 @@ Item {
     signal dragRequested(real absWorldX, real absWorldY)
     signal dropRequested()
     signal panRequested(real dxWorld, real dyWorld)
+    signal objectsPainted()
+
+    readonly property Component denseStars: ready && world.nativeStars === true
+        ? Qt.createComponent("DenseStars.qml", Component.PreferSynchronous, out) : null
 
     readonly property bool ready: world !== null && world.ready === true
 
@@ -66,14 +71,17 @@ Item {
         objectName: "worldView"
         anchors.fill: parent
         frameSource: out.world
+        nativeStarComponent: out.denseStars
         ready: out.ready
         // An output is a View: it always has a rectangle in the World.
         hasView: true
+        qualityPin: out.qualityPin
         viewX: out.viewX
         viewY: out.viewY
         // Mid-drag, every 4K repaint is pure judder: the view skips repaints
         // while an output is dragged and repaints the final state on release.
         deferRepaint: out.dragging
+        onObjectsPainted: out.objectsPainted()
     }
 
     // Diagnostic badge (toggleable, on by default): id, resolution, DPR and

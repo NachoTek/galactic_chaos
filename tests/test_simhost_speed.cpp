@@ -99,5 +99,22 @@ int main()
         CHECK(host.speed() == 8.0);
     }
 
+    // Slow containment grabs cannot accumulate simulation time between held Frames.
+    {
+        gc::SimulationHost host(topology, seed);
+        host.advanceTo(0.1, 0.25, 3);
+        CHECK(host.world().tick() == 3);
+        host.advanceTo(5.0, 0.25, 3);
+        CHECK(host.world().tick() == 3);
+        host.advanceTo(5.004, 0.25, 4);
+        CHECK(host.world().tick() == 3);
+        host.advanceTo(5.012, 0.25, 4);
+        CHECK(host.world().tick() == 4);
+        host.advanceTo(11.0, 0.25, 4);
+        CHECK(host.world().tick() == 4);
+        host.advanceTo(11.020, 0.25, 5);
+        CHECK(host.world().tick() == 5);
+    }
+
     return gctest::report("worldservice-speed");
 }

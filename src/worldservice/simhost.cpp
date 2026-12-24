@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 namespace gc {
 
@@ -13,7 +15,9 @@ bool sameState(const galactic::RenderObject &a, const galactic::RenderObject &b)
 {
     return a.kind == b.kind && a.x == b.x && a.y == b.y && a.radius == b.radius
         && a.brightness == b.brightness && a.red == b.red && a.green == b.green
-        && a.blue == b.blue;
+        && a.blue == b.blue && a.diffuseRadius == b.diffuseRadius
+        && a.diffuseColor == b.diffuseColor && a.textured == b.textured
+        && a.galaxyLight == b.galaxyLight;
 }
 
 } // namespace
@@ -47,6 +51,24 @@ QVariantMap objectToMap(const galactic::RenderObject &object)
     map.insert(QStringLiteral("r"), object.red);
     map.insert(QStringLiteral("g"), object.green);
     map.insert(QStringLiteral("b"), object.blue);
+    if (object.diffuseRadius > 0.0) {
+        map.insert(QStringLiteral("diffuseRadius"), object.diffuseRadius);
+        map.insert(QStringLiteral("diffuseR"), object.diffuseColor[0]);
+        map.insert(QStringLiteral("diffuseG"), object.diffuseColor[1]);
+        map.insert(QStringLiteral("diffuseB"), object.diffuseColor[2]);
+    }
+    if (object.textured) {
+        map.insert(QStringLiteral("textured"), true);
+    }
+    if (object.galaxyLight) {
+        const galactic::GalaxyLight &light = *object.galaxyLight;
+        map.insert(QStringLiteral("lightProfile"), int(light.morphology));
+        map.insert(QStringLiteral("lightRadius"), light.radius);
+        map.insert(QStringLiteral("lightOpacity"), light.opacity);
+        map.insert(QStringLiteral("lightOrientation"), light.orientation);
+        map.insert(QStringLiteral("lightAxisRatio"), light.axisRatio);
+        map.insert(QStringLiteral("lightSpin"), light.spin);
+    }
     return map;
 }
 
@@ -61,17 +83,23 @@ QVariantMap tombstonesToMap(std::uint64_t id, galactic::RenderKind kind)
 
 SimulationHost::SimulationHost(const galactic::Topology &topology, std::uint64_t seed,
                                const galactic::WorldConfig &config)
-    : world_(galactic::World::generate(topology, seed, config))
+    : SimulationHost(galactic::World::generate(topology, seed, config))
 {
 }
 
-void SimulationHost::advanceTo(double elapsedSeconds, double maxBacklogSeconds)
+SimulationHost::SimulationHost(galactic::World world)
+    : world_(std::move(world))
+{
+}
+
+void SimulationHost::advanceTo(double elapsedSeconds, double maxBacklogSeconds,
+                               std::uint64_t stopTick)
 {
     // Real time is scaled by the debug multiplier into simulated time; the
     // fixed logical timestep itself is never scaled (#11).
     double realDelta = elapsedSeconds - realClockSeconds_;
     realClockSeconds_ = elapsedSeconds;
-    if (!(realDelta > 0.0) || !std::isfinite(realDelta)) {
+    if (world_.tick() >= stopTick || !(realDelta > 0.0) || !std::isfinite(realDelta)) {
         return;
     }
     simulatedClockSeconds_ += realDelta * speedControl_.speed();
@@ -88,10 +116,12 @@ void SimulationHost::advanceTo(double elapsedSeconds, double maxBacklogSeconds)
     // Guard against pathological loops if a caller passes non-finite time.
     int guard = 0;
     const int guardLimit = static_cast<int>(maxBacklogSeconds / step) + 8;
-    while (steppedTo_ + step <= target && guard++ < guardLimit) {
+    while (world_.tick() < stopTick && steppedTo_ + step <= target && guard++ < guardLimit) {
         world_.step();
         steppedTo_ += step;
     }
+    if (world_.tick() == stopTick)
+        simulatedClockSeconds_ = steppedTo_;
 }
 
 bool SimulationHost::publishDue(double nowSeconds, double intervalSeconds) const
@@ -104,64 +134,48 @@ bool SimulationHost::publishDue(double nowSeconds, double intervalSeconds) const
 
 void SimulationHost::collect(std::vector<galactic::RenderObject> &out) const
 {
+    auto frame = galactic::buildViewModel(world_);
     out.clear();
-    const galactic::RenderFrame frame = galactic::buildViewModel(world_);
+    out.reserve(frame.objects.size() + frame.clouds.size());
 
-    // Index the rendered objects by id so the published order matches the
-    // documented seam order: each galaxy's central mass, stars and alive
-    // supernova remnants, then World-level black holes, then nebulae.
-    std::unordered_map<std::uint64_t, galactic::RenderObject> byId;
-    byId.reserve(frame.objects.size() + frame.clouds.size());
-    for (const galactic::RenderObject &object : frame.objects) {
-        byId[object.id] = object;
-    }
-    for (const galactic::RenderObject &cloud : frame.clouds) {
-        byId[cloud.id] = cloud;
-    }
-
-    for (const galactic::Galaxy &galaxy : world_.galaxies()) {
-        const auto central = byId.find(galaxy.central.id);
-        if (central != byId.end()) {
-            out.push_back(central->second);
-        }
-        for (const galactic::Star &star : galaxy.stars) {
-            const auto it = byId.find(star.id);
-            if (it != byId.end()) {
-                out.push_back(it->second);
-            }
-        }
-        for (const galactic::SupernovaRemnant &remnant : galaxy.remnants) {
-            if (!remnant.alive()) {
-                continue;
-            }
-            const auto it = byId.find(remnant.id);
-            if (it != byId.end()) {
-                out.push_back(it->second);
-            }
+    // The shared projection groups each Galaxy's central mass and Stars in
+    // objects, and its live remnants in clouds. Interleave the groups for
+    // World1's documented order, then append the roaming holes and Nebulae.
+    auto object = frame.objects.begin();
+    auto cloud = frame.clouds.begin();
+    for (const auto &galaxy : world_.galaxies()) {
+        const auto end = object + 1 + galaxy.stars.size();
+        out.insert(out.end(), std::make_move_iterator(object), std::make_move_iterator(end));
+        object = end;
+        for (const auto &remnant : galaxy.remnants) {
+            if (remnant.alive())
+                out.push_back(std::move(*cloud++));
         }
     }
-    for (const galactic::BlackHole &hole : world_.blackHoles()) {
-        const auto it = byId.find(hole.id);
-        if (it != byId.end()) {
-            out.push_back(it->second);
-        }
-    }
-    for (const galactic::Nebula &nebula : world_.nebulae()) {
-        const auto it = byId.find(nebula.id);
-        if (it != byId.end()) {
-            out.push_back(it->second);
-        }
-    }
+    out.insert(out.end(), std::make_move_iterator(object), std::make_move_iterator(frame.objects.end()));
+    out.insert(out.end(), std::make_move_iterator(cloud), std::make_move_iterator(frame.clouds.end()));
 }
 
 PublishFrame SimulationHost::publish(double nowSeconds)
 {
-    std::vector<galactic::RenderObject> current;
-    collect(current);
+    auto frame = encode(capture());
+    commit(frame, nowSeconds);
+    return frame;
+}
 
+PublishInput SimulationHost::capture() const
+{
+    PublishInput input{world_.tick(), static_cast<qulonglong>(world_.elapsedSeconds() * 1.0e6), {}};
+    collect(input.objects);
+    return input;
+}
+
+PublishFrame SimulationHost::encode(PublishInput input)
+{
+    const auto &current = input.objects;
     PublishFrame frame;
-    frame.tick = world_.tick();
-    frame.elapsedUsec = static_cast<qulonglong>(world_.elapsedSeconds() * 1.0e6);
+    frame.tick = input.tick;
+    frame.elapsedUsec = input.elapsedUsec;
     frame.all.reserve(static_cast<int>(current.size()));
     frame.changed.reserve(static_cast<int>(current.size()));
 
@@ -189,19 +203,23 @@ PublishFrame SimulationHost::publish(double nowSeconds)
 
     for (const galactic::RenderObject &object : current) {
         const auto it = lastPublished_.find(object.id);
-        if (it == lastPublished_.end() || !sameState(it->second, object)) {
-            frame.changed.push_back(objectToMap(object));
-        }
+        QVariantMap map = objectToMap(object);
+        if (it == lastPublished_.end() || !sameState(it->second, object))
+            frame.changed.push_back(map);
         lastPublished_[object.id] = object;
-        frame.all.push_back(objectToMap(object));
+        frame.all.push_back(std::move(map));
     }
 
+    return frame;
+}
+
+void SimulationHost::commit(const PublishFrame &frame, double nowSeconds)
+{
     publishedObjects_ = frame.all;
     publishedTick_ = frame.tick;
     publishedElapsedUsec_ = frame.elapsedUsec;
     ++revision_;
     lastPublishSeconds_ = nowSeconds;
-    return frame;
 }
 
 } // namespace gc

@@ -28,6 +28,7 @@
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
 #include <QDBusMessage>
+#include <QDBusMetaType>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -49,7 +50,6 @@
 namespace {
 
 constexpr auto kServiceName = "org.nachotek.GalacticChaos.WorldService";
-constexpr auto kObjectPath = "/org/nachotek/GalacticChaos/World";
 
 // How long a bus-activated service waits for a client to supply topology
 // before giving up loudly (no World is ever guessed).
@@ -294,10 +294,14 @@ int main(int argc, char **argv)
     QString topologySource = QStringLiteral("deferred to first client (SetTopology)");
     QString error;
     std::uint64_t seed = 0x5EEDULL;
-    double publishInterval = 1.0 / 30.0;
-    std::size_t logLimit = 600;
+    double publishInterval = 0.0;
+    std::size_t logLimit = 0;
     double speed = 1.0;
     galactic::WorldConfig worldConfig;
+    bool customWorldConfig = false;
+    bool explicitDensity = false;
+    galactic::VisualSceneSettings visual;
+    QString sceneName = QStringLiteral("survey");
     int benchmarkSteps = 0;
 
     for (int i = 1; i < argc; ++i) {
@@ -353,7 +357,16 @@ int main(int argc, char **argv)
             }
         } else if (arg == QLatin1String("--benchmark") && next(&value)) {
             benchmarkSteps = value.toInt();
+        } else if (arg == QLatin1String("--scene") && next(&value)) {
+            sceneName = value;
+        } else if (arg == QLatin1String("--density") && next(&value)) {
+            explicitDensity = true;
+            bool valid = false;
+            visual.density = value.toInt(&valid);
+            if (!valid)
+                visual.density = -1;
         } else if (arg == QLatin1String("--world-config") && next(&value)) {
+            customWorldConfig = true;
             if (!applyWorldConfig(value, &worldConfig, &error)) {
                 std::fprintf(stderr, "worldservice: %s\n", error.toLocal8Bit().constData());
                 return 6;
@@ -393,12 +406,25 @@ int main(int argc, char **argv)
         }
     }
     if (qEnvironmentVariableIsSet("GALACTIC_CHAOS_WORLD_CONFIG")) {
+        customWorldConfig = true;
         if (!applyWorldConfig(qEnvironmentVariable("GALACTIC_CHAOS_WORLD_CONFIG"), &worldConfig,
                               &error)) {
             std::fprintf(stderr, "worldservice: %s\n", error.toLocal8Bit().constData());
             return 6;
         }
     }
+
+    if (!galactic::parseVisualScene(sceneName.toStdString(), visual.scene)
+        || visual.density < 0 || visual.density > galactic::kMaxVisualDensity
+        || ((visual.density == 0 || customWorldConfig) && visual.scene != galactic::VisualScene::Survey)) {
+        std::fprintf(stderr, "worldservice: choose a valid visual scene and density\n");
+        return 6;
+    }
+    // An explicit survey density opts into the visual path with lifecycle tuning.
+    const bool useVisual = visual.density > 0 && (!customWorldConfig || explicitDensity);
+    visual.config = worldConfig;
+    const WorldService::WorldSettings settings = useVisual
+        ? WorldService::WorldSettings(visual) : WorldService::WorldSettings(worldConfig);
 
     if (benchmarkSteps > 0 && !topologyConfigured) {
         std::fprintf(stderr,
@@ -407,19 +433,35 @@ int main(int argc, char **argv)
         return 6;
     }
 
+    const bool dense = useVisual && visual.density >= galactic::kNativeStarDensity;
+    const bool defaultCadence = publishInterval <= 0.0;
+    if (defaultCadence)
+        publishInterval = dense && benchmarkSteps == 0 ? 1.0 / 5.0 : 1.0 / 30.0;
+    // A little publication headroom lets the View coalesce arrivals that miss
+    // a compositor cycle while still painting about 30 distinct updates.
+    const double renderInterval = dense && defaultCadence ? 1.0 / 36.0 : publishInterval;
+
+    // Dense deltas carry tens of thousands of dictionaries. Keep the default
+    // replay window short and let older cursors recover via Snapshot.
+    if (logLimit == 0)
+        logLimit = dense && benchmarkSteps == 0 ? 4 : 600;
+
     std::fprintf(stderr,
-                 "worldservice: topology=%s outputs=[%s] seed=%llu publish_hz=%.2f log_ticks=%zu "
-                 "speed=%.2fx\n",
+                 "worldservice: topology=%s outputs=[%s] seed=%llu publish_hz=%.2f render_hz=%.2f log_ticks=%zu "
+                 "speed=%.2fx scene=%s density=%d\n",
                  topologySource.toLocal8Bit().constData(),
                  topologyConfigured
                      ? topologyStrings(topology).join(QLatin1String(",")).toLocal8Bit().constData()
                      : "",
-                 static_cast<unsigned long long>(seed), 1.0 / publishInterval, logLimit, speed);
+                 static_cast<unsigned long long>(seed), 1.0 / publishInterval, 1.0 / renderInterval,
+                 logLimit, speed, qPrintable(sceneName),
+                 useVisual && benchmarkSteps == 0 ? visual.density : 0);
 
     if (benchmarkSteps > 0) {
         return runBenchmark(topology, seed, benchmarkSteps, publishInterval, logLimit);
     }
 
+    qDBusRegisterMetaType<QDBusUnixFileDescriptor>();
     QDBusConnection bus = QDBusConnection::sessionBus();
     if (!bus.isConnected()) {
         std::fprintf(stderr, "worldservice: no session bus connection\n");
@@ -434,11 +476,11 @@ int main(int argc, char **argv)
 
     WorldService *service = nullptr;
     if (topologyConfigured) {
-        service = new WorldService(topology, seed, publishInterval, logLimit, speed, worldConfig,
+        service = new WorldService(topology, seed, publishInterval, logLimit, speed, settings,
                                    &app);
     } else {
         // Activated path: no World until a client supplies the real topology.
-        service = new WorldService(seed, publishInterval, logLimit, speed, worldConfig, &app);
+        service = new WorldService(seed, publishInterval, logLimit, speed, settings, &app);
         std::fprintf(stderr,
                      "worldservice: topology deferred; waiting up to %ds for the first client "
                      "SetTopology()\n",
@@ -453,7 +495,8 @@ int main(int argc, char **argv)
             }
         });
     }
-    if (!bus.registerObject(QString::fromLatin1(kObjectPath), service,
+    service->setRenderInterval(renderInterval);
+    if (!bus.registerObject(QString::fromLatin1(WorldService::kObjectPath), service,
                             QDBusConnection::ExportAllSlots | QDBusConnection::ExportAllSignals
                                 | QDBusConnection::ExportAllProperties)) {
         std::fprintf(stderr, "worldservice: failed to register object\n");
