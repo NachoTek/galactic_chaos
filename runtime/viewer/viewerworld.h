@@ -1,9 +1,9 @@
 // runtime/viewer/viewerworld.h — the in-process engine behind
 // galactic-chaos-viewer (see runtime/viewer/README.md).
 //
-// One ViewerWorld owns, in order:
+// ViewerWorld owns:
 //
-// 1. The authoritative virtual Arrangement (runtime/viewer/arrangement.h): up
+// 1. In Arrangement mode, the authoritative Arrangement (runtime/viewer/arrangement.h): up
 //    to six Virtual outputs (id, position, size, DPR) with committed and
 //    provisional state. QML captures gestures, but every placement goes
 //    through the Arrangement rules: edges snap flush live, overlaps are
@@ -17,6 +17,7 @@
 //    topology (fresh-session semantics). The running service's
 //    first-writer-wins hotplug quirk is deliberately NOT modelled: that is
 //    the nested-Plasma harness's job.
+//    Single-window mode generates once from a fixed reference area.
 // 3. The shipped ~30 Hz publish cadence: each publish advances the World and
 //    rebuilds the object list from the core view model — the same shape the
 //    service publishes and the wallpaper client consumes.
@@ -59,8 +60,9 @@ class ViewerWorld : public QObject
     Q_PROPERTY(QByteArray starPoints READ starPoints NOTIFY objectsChanged)
     Q_PROPERTY(bool nativeStars READ nativeStars NOTIFY statusChanged)
     Q_PROPERTY(int objectCount READ objectCount NOTIFY objectsChanged)
-    // True while a World exists for the current Arrangement.
+    // True while a World exists.
     Q_PROPERTY(bool ready READ ready NOTIFY statusChanged)
+    Q_PROPERTY(QPointF singleWindowHome READ singleWindowHome CONSTANT)
     // Pace multiplier, clamped to the wallpaper config range (0.25x..60x).
     // Applied to future progression only — the service's forward-only
     // SetSpeed semantics.
@@ -72,6 +74,10 @@ class ViewerWorld : public QObject
     Q_PROPERTY(QStringList layouts READ layouts NOTIFY layoutsChanged)
 
 public:
+    enum class Mode { Arrangement, SingleWindow };
+
+    // Configure the seed and optional layout before the first setVisualScene.
+    explicit ViewerWorld(Mode mode, QObject *parent = nullptr);
     explicit ViewerWorld(QObject *parent = nullptr);
     // Out of line: holds unique_ptrs to forward-declared types.
     ~ViewerWorld() override;
@@ -83,6 +89,7 @@ public:
     QVariantList outputs() const;
     QVariantList objects() const;
     bool ready() const;
+    QPointF singleWindowHome() const;
     double speed() const;
     quint64 seed() const;
     quint64 tick() const;
@@ -143,6 +150,7 @@ private:
     void publish();
 
     std::unique_ptr<galactic::Arrangement> arrangement_;
+    bool started_ = false;
     QVariantList objects_;
     QByteArray starPoints_;
     int objectCount_ = 0;

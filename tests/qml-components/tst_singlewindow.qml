@@ -103,17 +103,19 @@ Item {
                    "no Virtual output UI in single-window mode")
             verify(findChild(view, "arrangementCanvas") === null,
                    "no Arrangement UI in single-window mode")
-            // Default World is the existing 1920x1080 one.
-            compare(viewerWorld.outputs.length, 1)
-            compare(viewerWorld.outputs[0].width, 1920)
-            compare(viewerWorld.outputs[0].height, 1080)
+            compare(viewerWorld.outputs.length, 0)
+            compare(viewerWorld.layoutDir, "")
         }
 
         function test_03_resize_preserves_center_zoom_and_world() {
             view.zoom = 2.25
             view.centerX = 1000
             view.centerY = 500
-            var tickBefore = viewerWorld.tick
+            var captureTick = viewerWorld.tick + 12
+            verify(viewerWorld.runToTick(captureTick))
+            tryCompare(viewerWorld, "tick", captureTick)
+            var objectsBefore = viewerWorld.objects
+            verify(objectsBefore.length > 0)
             view.width = 800
             view.height = 600
 
@@ -129,12 +131,16 @@ Item {
             // A larger window reveals more World at the same scale.
             verify(800 / view.zoom > 640 / 2.25)
 
-            wait(120)
-            verify(viewerWorld.tick > tickBefore,
-                   "the running World continues through a window resize")
-            compare(viewerWorld.outputs.length, 1)
-            compare(viewerWorld.outputs[0].width, 1920)
-            compare(viewerWorld.outputs[0].height, 1080)
+            view.panBy(23, -12)
+            view.zoomAt(400, 300, 1.2)
+            view.resetView(false)
+            // Wait beyond Arrangement's regeneration debounce.
+            wait(350)
+            compare(viewerWorld.tick, captureTick)
+            compare(viewerWorld.objects, objectsBefore)
+            verify(viewerWorld.runToTick(captureTick + 12))
+            tryCompare(viewerWorld, "tick", captureTick + 12)
+            verify(viewerWorld.runToTick(Number.MAX_SAFE_INTEGER))
         }
 
         function test_04_hotkeys_change_speed_and_clamp() {

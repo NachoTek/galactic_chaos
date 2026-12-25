@@ -8,7 +8,7 @@ import "SingleWindowView.js" as ViewMath
 // The shipped view module (package/contents/ui/components/WorldView.qml) is
 // hosted once; this host only supplies the View's World rectangle and the
 // window gestures. The World is generated once by ViewerWorld from the
-// default 1920×1080 Arrangement and is never regenerated here: pan, zoom,
+// fixed 1920×1080 reference area and is never regenerated here: pan, zoom,
 // window resize, maximize/restore and moving the window change only the View.
 //
 // The View starts centred on the World at 1× zoom. WorldView.viewZoom scales
@@ -32,7 +32,7 @@ Item {
     property real zoom: 1.0
     property real centerX: 960.0
     property real centerY: 540.0
-    // The default 1920×1080 World's centre, from its default output bounds.
+    // The centre of the reference area used to generate the World.
     property real homeCenterX: 960.0
     property real homeCenterY: 540.0
 
@@ -44,18 +44,8 @@ Item {
     readonly property Component denseStars: ready && world.nativeStars === true
         ? Qt.createComponent("DenseStars.qml", Component.PreferSynchronous, view) : null
 
-    function defaultHomeCenter() {
-        if (world && world.outputs && world.outputs.length > 0) {
-            var output = world.outputs[0]
-            if (output.width > 0 && output.height > 0)
-                return { x: output.x + output.width / 2.0,
-                         y: output.y + output.height / 2.0 }
-        }
-        return { x: 960.0, y: 540.0 }
-    }
-
     Component.onCompleted: {
-        var home = defaultHomeCenter()
+        var home = world ? world.singleWindowHome : Qt.point(960, 540)
         homeCenterX = home.x
         homeCenterY = home.y
         centerX = home.x

@@ -1,3 +1,4 @@
+#include "core/visualscene.h"
 #include "viewerworld.h"
 
 #include <QQmlContext>
@@ -11,7 +12,8 @@ class ViewerSetup : public QObject
 public Q_SLOTS:
     void qmlEngineAvailable(QQmlEngine *engine)
     {
-        auto *world = new ViewerWorld(engine);
+        auto *world = new ViewerWorld(ViewerWorld::Mode::SingleWindow, engine);
+        world->setVisualScene(galactic::VisualScene::Survey, 0);
         engine->rootContext()->setContextProperty(QStringLiteral("viewerWorld"), world);
     }
 };

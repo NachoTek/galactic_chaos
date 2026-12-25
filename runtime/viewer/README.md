@@ -38,11 +38,10 @@ once and has no Arrangement panel or Virtual output UI. `--layout` is rejected
 with `--single-window` (exit 2); `--seed`, `--scene`, `--density`, `--quality`
 and `--qml` still apply.
 
-The World is generated once at launch from the existing 1920×1080 default
-Arrangement (seed, scene, density and quality as requested) and keeps running
-unchanged while the View changes (ADR-0007): panning, zooming, resizing,
-maximizing/restoring or moving the window between screens never regenerates,
-resets or alters the World's speed or simulation timeline. The View starts
+The World is generated once at launch from a fixed 1920×1080 reference area
+using the requested seed, scene, and density. Panning, zooming, resizing,
+maximizing, restoring, and moving the window between screens change the View
+while the same World keeps running (ADR-0007). The View starts
 centred on the World at 1× zoom; resizing preserves the centre and zoom. At
 the current scale a larger window reveals more World; outside the 1920×1080
 generation area the real deep-field starfield/background and any bodies that

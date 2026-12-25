@@ -106,7 +106,8 @@ int main(int argc, char *argv[])
         : (singleWindow ? QStringLiteral(GC_VIEWER_SINGLEWINDOW_QML)
                         : QStringLiteral(GC_VIEWER_QML));
 
-    ViewerWorld world;
+    ViewerWorld world(singleWindow ? ViewerWorld::Mode::SingleWindow
+                                  : ViewerWorld::Mode::Arrangement);
     if (parser.isSet(layoutOption)) {
         const QString layoutArg = parser.value(layoutOption);
         const QString error = world.loadLayout(resolveLayoutArg(layoutArg, world, qmlPath));

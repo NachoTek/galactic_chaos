@@ -1,8 +1,8 @@
 // runtime/viewer/viewerworld.cpp — ViewerWorld implementation.
 //
-// The in-process engine: virtual Arrangement -> galactic::Topology ->
-// World::generate (fresh-session sizing included) -> 30 Hz publishes of the
-// core view model. The publish/step machinery mirrors the --animate mode of
+// The in-process engine uses either settled Arrangement geometry or the
+// Single-window reference area to generate a World, then publishes the
+// core view model at 30 Hz. The publish/step machinery mirrors the --animate mode of
 // runtime/frameprobe.cpp, including the object-dictionary shape, so the
 // composition receives exactly what the wallpaper client receives from the
 // service.
@@ -42,6 +42,11 @@ constexpr double kPublishHz = 30.0;       // the shipped publish cadence
 constexpr double kMinSpeed = 0.25;        // mirrors package/contents/config/main.xml
 constexpr double kMaxSpeed = 60.0;
 constexpr int kRegenDebounceMs = 250;     // settle time after the last edit
+
+galactic::WorldGeometry singleWindowGeometry()
+{
+    return galactic::WorldGeometry::rectangle(1920, 1080);
+}
 
 // Fixed 1/120 s steps only (the core's own timestep invariant); the epsilon
 // absorbs floating-point representation, never a whole step.
@@ -98,46 +103,54 @@ bool sameOutputs(const std::vector<galactic::DisplayRect> &a,
 } // namespace
 
 ViewerWorld::ViewerWorld(QObject *parent)
-    : QObject(parent)
-    , arrangement_(std::make_unique<galactic::Arrangement>())
+    : ViewerWorld(Mode::Arrangement, parent)
 {
-    // QStandardPaths::AppStateLocation exists only from Qt 6.6; derive the
-    // XDG state dir by hand so the viewer builds on any Qt 6.
-    const QString stateHome = qEnvironmentVariable("XDG_STATE_HOME");
-    const QString base = !stateHome.isEmpty()
-        ? stateHome
-        : QDir::homePath() + QStringLiteral("/.local/state");
-    layoutDir_ = base + QStringLiteral("/galactic-chaos-viewer/layouts");
-    QDir().mkpath(layoutDir_);
-    refreshLayouts();
+    setVisualScene(galactic::VisualScene::Survey, 0);
+}
 
+ViewerWorld::ViewerWorld(Mode mode, QObject *parent)
+    : QObject(parent)
+{
     publishTimer_.setTimerType(Qt::PreciseTimer);
     publishTimer_.setInterval(int(std::round(1000.0 / kPublishHz)));
     connect(&publishTimer_, &QTimer::timeout, this, &ViewerWorld::publish);
-    publishTimer_.start();
 
-    regenTimer_.setSingleShot(true);
-    regenTimer_.setInterval(kRegenDebounceMs);
-    connect(&regenTimer_, &QTimer::timeout, this, &ViewerWorld::regenerate);
+    if (mode == Mode::Arrangement) {
+        arrangement_ = std::make_unique<galactic::Arrangement>();
+        // QStandardPaths::AppStateLocation is available starting in Qt 6.6.
+        const QString stateHome = qEnvironmentVariable("XDG_STATE_HOME");
+        const QString base = !stateHome.isEmpty()
+            ? stateHome
+            : QDir::homePath() + QStringLiteral("/.local/state");
+        layoutDir_ = base + QStringLiteral("/galactic-chaos-viewer/layouts");
+        QDir().mkpath(layoutDir_);
+        refreshLayouts();
 
-    // The default single full-HD Virtual output at the origin is owned by
-    // Arrangement. Generate immediately so the first frames show the World,
-    // not the placeholder.
-    regenerate();
+        regenTimer_.setSingleShot(true);
+        regenTimer_.setInterval(kRegenDebounceMs);
+        connect(&regenTimer_, &QTimer::timeout, this, &ViewerWorld::regenerate);
+    }
 }
 
 ViewerWorld::~ViewerWorld() = default;
 
 void ViewerWorld::setVisualScene(galactic::VisualScene scene, int density)
 {
+    if (started_ && !arrangement_)
+        return;
     visualScene_ = scene;
     densityMultiplier_ = density;
     regenTimer_.stop();
+    const bool firstFrame = !std::exchange(started_, true);
     regenerate();
+    if (firstFrame)
+        publishTimer_.start();
 }
 
 QVariantList ViewerWorld::outputs() const
 {
+    if (!arrangement_)
+        return {};
     const std::vector<galactic::DisplayRect> &outs = arrangement_->provisional();
     QVariantList list;
     list.reserve(int(outs.size()));
@@ -151,6 +164,12 @@ bool ViewerWorld::nativeStars() const { return densityMultiplier_ >= galactic::k
 QVariantList ViewerWorld::objects() const { return objects_; }
 
 bool ViewerWorld::ready() const { return world_ != nullptr; }
+
+QPointF ViewerWorld::singleWindowHome() const
+{
+    const auto bounds = singleWindowGeometry().bounds;
+    return {bounds.minX + bounds.width() / 2.0, bounds.minY + bounds.height() / 2.0};
+}
 
 double ViewerWorld::speed() const { return speed_; }
 
@@ -167,13 +186,16 @@ void ViewerWorld::scheduleRegen()
     // Committed edits are debounced so rapid resize/preset/layout changes
     // rebuild the World once the edit settles. Provisional drag geometry never
     // schedules regeneration.
-    regenTimer_.start();
+    if (arrangement_ && started_)
+        regenTimer_.start();
 }
 
 void ViewerWorld::regenerate()
 {
-    const std::vector<galactic::DisplayRect> &committed = arrangement_->committed();
-    if (committed.empty()) {
+    const auto geometry = arrangement_
+        ? galactic::Topology(arrangement_->committed()).worldGeometry()
+        : singleWindowGeometry();
+    if (!geometry.isValid()) {
         world_.reset();
         objects_.clear();
         starPoints_.clear();
@@ -183,9 +205,7 @@ void ViewerWorld::regenerate()
         return;
     }
 
-    // Fresh-session semantics: a brand-new World sized from this topology
-    // (computeWorldSizing runs inside generate), elapsed reset to zero.
-    const auto geometry = galactic::Topology(committed).worldGeometry();
+    // Generate a fresh World from the selected geometry and reset its clock.
     world_ = std::make_unique<galactic::World>(densityMultiplier_ > 0
         ? galactic::makeVisualWorld(geometry, seed_, densityMultiplier_, visualScene_)
         : galactic::World::generate(geometry, seed_));
@@ -238,6 +258,8 @@ bool ViewerWorld::runToTick(quint64 tick)
 template<typename Edit>
 auto ViewerWorld::editArrangement(Edit edit)
 {
+    if (!arrangement_)
+        return decltype(edit()){};
     const auto displayed = arrangement_->provisional();
     const auto settled = arrangement_->committed();
     auto result = edit();
@@ -327,6 +349,8 @@ bool ViewerWorld::setOutputs(const QVariantList &outputs)
 
 QString ViewerWorld::saveLayout(const QString &name)
 {
+    if (!arrangement_)
+        return {};
     const QString safe = sanitizeLayoutName(name);
     const auto &committed = arrangement_->committed();
     if (safe.isEmpty() || committed.empty())
@@ -363,6 +387,8 @@ QString ViewerWorld::saveLayout(const QString &name)
 
 QString ViewerWorld::loadLayout(const QString &path)
 {
+    if (!arrangement_)
+        return QStringLiteral("layouts require Arrangement mode");
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
         return QStringLiteral("cannot open %1").arg(path);
@@ -425,7 +451,7 @@ void ViewerWorld::setSpeed(double speed)
 
 void ViewerWorld::setSeed(quint64 seed)
 {
-    if (seed == seed_)
+    if (seed == seed_ || (started_ && !arrangement_))
         return;
     seed_ = seed;
     emit seedChanged();
