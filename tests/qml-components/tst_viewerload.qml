@@ -137,5 +137,49 @@ Item {
 
             item.destroy()
         }
+
+        function test_gesture_cancel_suppresses_drop_data() {
+            return [{tag: "right"}, {tag: "escape"}, {tag: "lost grab"}]
+        }
+
+        function test_gesture_cancel_suppresses_drop(data) {
+            var component = Qt.createComponent("../../runtime/viewer/VirtualOutput.qml")
+            compare(component.status, Component.Ready)
+
+            var item = component.createObject(root, {
+                x: 0, y: 0, width: 400, height: 300,
+                outputId: "V1",
+                viewX: 0, viewY: 0,
+                world: null
+            })
+            verify(item !== null)
+            var dragCount = 0, dropCount = 0, cancelCount = 0
+            item.onDragRequested.connect(function() { ++dragCount })
+            item.onDropRequested.connect(function() { ++dropCount })
+            item.onCanceled.connect(function() { ++cancelCount })
+
+            mousePress(item, 100, 50, Qt.LeftButton)
+            verify(item.dragging === true)
+            mouseMove(item, 140, 80)
+            compare(dragCount, 1)
+            compare(cancelCount, 0)
+
+            if (data.tag === "right") {
+                mousePress(item, 140, 80, Qt.RightButton)
+                mouseRelease(item, 140, 80, Qt.RightButton)
+            } else if (data.tag === "escape") {
+                keyClick(Qt.Key_Escape)
+            } else {
+                findGesture(item).canceled()
+            }
+            compare(cancelCount, 1)
+            verify(item.dragging === false)
+            mouseMove(item, 160, 80)
+            mouseRelease(item, 140, 80, Qt.LeftButton)
+            compare(dropCount, 0)
+            compare(dragCount, 1)
+
+            item.destroy()
+        }
     }
 }

@@ -50,6 +50,7 @@ Item {
     signal selectRequested(string id)
     signal dragRequested(real absWorldX, real absWorldY)
     signal dropRequested()
+    signal canceled()
     signal panRequested(real dxWorld, real dyWorld)
     signal objectsPainted()
 
@@ -124,8 +125,15 @@ Item {
         id: gesture
         objectName: "gesture"
         anchors.fill: parent
-        acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+        acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
         cursorShape: Qt.OpenHandCursor
+        focus: out.dragging
+        Keys.enabled: out.dragging
+        Keys.onEscapePressed: function(event) {
+            event.accepted = true
+            gesture.cancelDrag()
+        }
+        onCanceled: gesture.cancelDrag()
         // Grab anchor: the cursor's position inside the tile at press, plus
         // the tile's World origin at press. Every move recomputes the
         // desired origin from THESE constants, so snapping/sliding can never
@@ -138,6 +146,13 @@ Item {
         property real lastX: 0
         property real lastY: 0
 
+        function cancelDrag() {
+            if (!out.dragging)
+                return
+            out.dragging = false
+            out.canceled()
+        }
+
         onPressed: function(mouse) {
             grabX = mouse.x
             grabY = mouse.y
@@ -147,8 +162,13 @@ Item {
             // previous gesture — otherwise the first move event jumps.
             lastX = mouse.x
             lastY = mouse.y
+            if (mouse.button === Qt.RightButton && out.dragging) {
+                cancelDrag()
+                return
+            }
             if (mouse.button === Qt.LeftButton) {
                 out.dragging = true
+                gesture.forceActiveFocus()
                 out.selectRequested(out.outputId)
             }
         }
@@ -161,13 +181,13 @@ Item {
             lastY = mouse.y
             if ((gesture.pressedButtons & Qt.MiddleButton) !== 0) {
                 out.panRequested(dx, dy)
-            } else {
+            } else if (out.dragging) {
                 out.dragRequested(pressViewX + (mouse.x - grabX),
                                   pressViewY + (mouse.y - grabY))
             }
         }
         onReleased: function(mouse) {
-            if (mouse.button === Qt.LeftButton) {
+            if (mouse.button === Qt.LeftButton && out.dragging) {
                 out.dragging = false
                 out.dropRequested()
             }

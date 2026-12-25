@@ -449,7 +449,7 @@ Window {
                     PanelButton {
                         width: parent.width
                         label: "Orientation: " + (win.selected && win.selected.width > win.selected.height ? "Landscape" : "Portrait") + " (toggle)"
-                        onClicked: if (win.selected) win.world.resizeOutput(win.selected.id, win.selected.height, win.selected.width, win.selected.dpr)
+                        onClicked: if (win.selected) win.world.toggleOrientation(win.selected.id)
                     }
 
                     Row {
@@ -632,6 +632,10 @@ Window {
                     onDropRequested: function() {
                         if (win.world)
                             win.world.dropOutput(model.id)
+                    }
+                    onCanceled: function() {
+                        if (win.world)
+                            win.world.cancelDrag(model.id)
                     }
                     onPanRequested: function(dxWorld, dyWorld) {
                         // Middle-drag over an output pans the viewport; the

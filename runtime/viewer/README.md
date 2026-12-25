@@ -24,10 +24,12 @@ the desktop wallpaper is never touched.
   (`package/contents/ui/components/`), via a relative directory import from
   the source package — the renderer shown is the shipped renderer, not a
   copy.
-- **An in-process engine.** `ViewerWorld` (`viewerworld.h/.cpp`) owns the
-  Arrangement, generates `galactic::World` from its display-rect union, and
-  publishes the core view model on the shipped ~30 Hz cadence. The
-  publish/step machinery mirrors `frameprobe.cpp --animate`.
+- **An in-process engine.** `ViewerWorld` (`viewerworld.h/.cpp`) is the Qt
+  adapter over the Qt-free `Arrangement` (`arrangement.h/.cpp`), which owns
+  committed and provisional geometry. It generates `galactic::World` from the
+  committed display-rect union after the 250 ms settle debounce, and publishes
+  the core view model on the shipped ~30 Hz cadence. The publish/step
+  machinery mirrors `frameprobe.cpp --animate`.
 - **Fresh-session semantics.** Every settled Arrangement change regenerates
   the World from the new union at constant density (`computeWorldSizing`
   runs inside `World::generate`) — always "a fresh service started with this
@@ -164,7 +166,7 @@ presentation intervals.
 | Where | What |
 | --- | --- |
 | `Add output` / presets | Add a virtual output (max 6); `2 across`, `3 across`, `2×2` quick arrangements |
-| Drag an output | Move it anchored to your grab point; edges snap flush within 16 px, gaps preserved, tiles **pass through each other mid-drag** and are slid apart on drop (never rest overlapping) — the viewport stays put while you drag |
+| Drag an output | Move it anchored to your grab point; edges snap flush within 16 px, gaps preserved, tiles **pass through each other mid-drag** and settle to the nearest valid placement on drop (never rest overlapping). Right-click or Esc while dragging cancels and restores the committed placement — the viewport stays put while you drag |
 | **Middle-drag anywhere** (canvas *or* over an output) | Pan the viewport — works even when outputs cover every pixel of free canvas |
 | Click an output | Select it (yellow frame) → properties in the panel |
 | Resolution presets / Custom | Per-output size (1280×720 … 3840×2160 + free W×H) |
@@ -225,7 +227,8 @@ and overlaps are resolved on load, so no hand-edited file can wedge the UI.
 | File | Role |
 | --- | --- |
 | `main.cpp` | QGuiApplication + engine, `--layout/--seed/--qml`, context property wiring |
-| `viewerworld.h/.cpp` | The engine: Arrangement rules (snap/slide), World regeneration, 30 Hz publishes, layout persistence |
+| `arrangement.h/.cpp` | Qt-free Arrangement: committed/provisional geometry, snap/drop/cancel, ids/cap, nearest-valid bulk repair |
+| `viewerworld.h/.cpp` | The Qt adapter: World regeneration on committed changes (250 ms debounce), 30 Hz publishes, layout persistence |
 | `viewer.qml` | Window root: tool panel, arrangement canvas, pan/zoom/fit |
 | `VirtualOutput.qml` | One virtual output: hosts the shipped `WorldView` (see `package/contents/ui/components/`); badge, selection frame, gestures |
 | `PanelButton.qml` | Flat tool button (plain QtQuick — no Controls dependency) |

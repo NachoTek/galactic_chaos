@@ -14,6 +14,8 @@
 #include "core/visualscene.h"
 #include "render/denseframe.h"
 
+#include "arrangement.h"
+
 #include "worldservice/simhost.h"
 
 #include "viewerworld.h"
@@ -32,19 +34,14 @@
 #include <cstdio>
 #include <iterator>
 #include <limits>
+#include <utility>
 
 namespace {
 
-constexpr int kMaxOutputs = 6;
-constexpr double kMinSize = 200.0;
-constexpr double kMaxSize = 7680.0;
-constexpr double kSnapDistance = 16.0;    // logical px; KScreen-like flush snapping
 constexpr double kPublishHz = 30.0;       // the shipped publish cadence
 constexpr double kMinSpeed = 0.25;        // mirrors package/contents/config/main.xml
 constexpr double kMaxSpeed = 60.0;
 constexpr int kRegenDebounceMs = 250;     // settle time after the last edit
-
-
 
 // Fixed 1/120 s steps only (the core's own timestep invariant); the epsilon
 // absorbs floating-point representation, never a whole step.
@@ -52,11 +49,6 @@ void advanceTo(galactic::World &world, double targetSeconds, quint64 stopTick)
 {
     while (world.tick() < stopTick && world.elapsedSeconds() + 1.0e-9 < targetSeconds)
         world.step();
-}
-
-double clampSize(double size)
-{
-    return std::min(kMaxSize, std::max(kMinSize, size));
 }
 
 QString sanitizeLayoutName(const QString &name)
@@ -73,10 +65,41 @@ QString sanitizeLayoutName(const QString &name)
     return safe;
 }
 
+QVariantMap outputToMap(const galactic::DisplayRect &o)
+{
+    QVariantMap map;
+    map.insert(QStringLiteral("id"), QString::fromStdString(o.id));
+    map.insert(QStringLiteral("x"), o.x);
+    map.insert(QStringLiteral("y"), o.y);
+    map.insert(QStringLiteral("width"), o.width);
+    map.insert(QStringLiteral("height"), o.height);
+    map.insert(QStringLiteral("dpr"), o.devicePixelRatio);
+    return map;
+}
+
+bool sameRect(const galactic::DisplayRect &a, const galactic::DisplayRect &b)
+{
+    return a.id == b.id && a.x == b.x && a.y == b.y && a.width == b.width
+        && a.height == b.height && a.devicePixelRatio == b.devicePixelRatio;
+}
+
+bool sameOutputs(const std::vector<galactic::DisplayRect> &a,
+                 const std::vector<galactic::DisplayRect> &b)
+{
+    if (a.size() != b.size())
+        return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (!sameRect(a[i], b[i]))
+            return false;
+    }
+    return true;
+}
+
 } // namespace
 
 ViewerWorld::ViewerWorld(QObject *parent)
     : QObject(parent)
+    , arrangement_(std::make_unique<galactic::Arrangement>())
 {
     // QStandardPaths::AppStateLocation exists only from Qt 6.6; derive the
     // XDG state dir by hand so the viewer builds on any Qt 6.
@@ -97,10 +120,9 @@ ViewerWorld::ViewerWorld(QObject *parent)
     regenTimer_.setInterval(kRegenDebounceMs);
     connect(&regenTimer_, &QTimer::timeout, this, &ViewerWorld::regenerate);
 
-    // Default Arrangement: one full-HD Virtual output at the origin — a plain
-    // desktop. Generate immediately so the first frames show the World, not
-    // the placeholder.
-    outputs_.push_back(VirtualOutputData{QStringLiteral("V1"), 0.0, 0.0, 1920.0, 1080.0, 1.0});
+    // The default single full-HD Virtual output at the origin is owned by
+    // Arrangement. Generate immediately so the first frames show the World,
+    // not the placeholder.
     regenerate();
 }
 
@@ -116,10 +138,11 @@ void ViewerWorld::setVisualScene(galactic::VisualScene scene, int density)
 
 QVariantList ViewerWorld::outputs() const
 {
+    const std::vector<galactic::DisplayRect> &outs = arrangement_->provisional();
     QVariantList list;
-    list.reserve(outputs_.size());
-    for (const VirtualOutputData &o : outputs_)
-        list.push_back(o.toMap());
+    list.reserve(int(outs.size()));
+    for (const galactic::DisplayRect &o : outs)
+        list.push_back(outputToMap(o));
     return list;
 }
 
@@ -139,37 +162,18 @@ QString ViewerWorld::layoutDir() const { return layoutDir_; }
 
 QStringList ViewerWorld::layouts() const { return layouts_; }
 
-QVariantMap ViewerWorld::VirtualOutputData::toMap() const
-{
-    QVariantMap map;
-    map.insert(QStringLiteral("id"), id);
-    map.insert(QStringLiteral("x"), x);
-    map.insert(QStringLiteral("y"), y);
-    map.insert(QStringLiteral("width"), width);
-    map.insert(QStringLiteral("height"), height);
-    map.insert(QStringLiteral("dpr"), dpr);
-    return map;
-}
-
-int ViewerWorld::indexOf(const QString &id) const
-{
-    for (int i = 0; i < outputs_.size(); ++i)
-        if (outputs_[i].id == id)
-            return i;
-    return -1;
-}
-
 void ViewerWorld::scheduleRegen()
 {
-    // Dragging mutates the Arrangement at mouse rate; the World is only
-    // rebuilt once the edit settles. Between edits the views keep rendering
-    // the old World shifted through the new per-view offsets.
+    // Committed edits are debounced so rapid resize/preset/layout changes
+    // rebuild the World once the edit settles. Provisional drag geometry never
+    // schedules regeneration.
     regenTimer_.start();
 }
 
 void ViewerWorld::regenerate()
 {
-    if (outputs_.isEmpty()) {
+    const std::vector<galactic::DisplayRect> &committed = arrangement_->committed();
+    if (committed.empty()) {
         world_.reset();
         objects_.clear();
         starPoints_.clear();
@@ -179,21 +183,9 @@ void ViewerWorld::regenerate()
         return;
     }
 
-    std::vector<galactic::DisplayRect> displays;
-    displays.reserve(std::size_t(outputs_.size()));
-    for (const VirtualOutputData &o : outputs_) {
-        galactic::DisplayRect display;
-        display.id = o.id.toStdString();
-        display.x = o.x;
-        display.y = o.y;
-        display.width = o.width;
-        display.height = o.height;
-        display.devicePixelRatio = o.dpr;
-        displays.push_back(display);
-    }
     // Fresh-session semantics: a brand-new World sized from this topology
     // (computeWorldSizing runs inside generate), elapsed reset to zero.
-    const auto geometry = galactic::Topology(std::move(displays)).worldGeometry();
+    const auto geometry = galactic::Topology(committed).worldGeometry();
     world_ = std::make_unique<galactic::World>(densityMultiplier_ > 0
         ? galactic::makeVisualWorld(geometry, seed_, densityMultiplier_, visualScene_)
         : galactic::World::generate(geometry, seed_));
@@ -241,252 +233,103 @@ bool ViewerWorld::runToTick(quint64 tick)
     return true;
 }
 
-bool ViewerWorld::overlaps(const VirtualOutputData &a, const VirtualOutputData &b)
+// A clean drop changes only committed geometry. Cancellation changes only
+// the displayed geometry. Handle both independently for every edit.
+template<typename Edit>
+auto ViewerWorld::editArrangement(Edit edit)
 {
-    // Strict: flush (seam-sharing) edges are not an overlap.
-    return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height
-        && b.y < a.y + a.height;
-}
-
-void ViewerWorld::snapToEdges(const QVector<VirtualOutputData> &outputs,
-                              VirtualOutputData &moved)
-{
-    // Collect every flush-edge candidate within the snap distance and keep
-    // the nearest, per axis. Deterministic regardless of iteration order.
-    double bestX = moved.x;
-    double bestDx = std::numeric_limits<double>::max();
-    double bestY = moved.y;
-    double bestDy = std::numeric_limits<double>::max();
-    for (const VirtualOutputData &other : outputs) {
-        if (other.id == moved.id)
-            continue;
-        const double xCandidates[] = {
-            other.x,                            // left edges flush
-            other.x - moved.width,              // my right edge to its left edge
-            other.x + other.width,              // my left edge to its right edge
-            other.x + other.width - moved.width // right edges flush
-        };
-        for (const double candidate : xCandidates) {
-            const double d = std::abs(moved.x - candidate);
-            if (d <= kSnapDistance && d < bestDx) {
-                bestDx = d;
-                bestX = candidate;
-            }
-        }
-        const double yCandidates[] = {
-            other.y,
-            other.y - moved.height,
-            other.y + other.height,
-            other.y + other.height - moved.height
-        };
-        for (const double candidate : yCandidates) {
-            const double d = std::abs(moved.y - candidate);
-            if (d <= kSnapDistance && d < bestDy) {
-                bestDy = d;
-                bestY = candidate;
-            }
-        }
-    }
-    moved.x = bestX;
-    moved.y = bestY;
-}
-
-ViewerWorld::VirtualOutputData ViewerWorld::resolveOverlaps(
-    const QVector<VirtualOutputData> &outputs, const QString &selfId, VirtualOutputData moved)
-{
-    const VirtualOutputData original = moved;
-    for (int pass = 0; pass < 16; ++pass) {
-        bool collided = false;
-        for (const VirtualOutputData &other : outputs) {
-            if (other.id == selfId || !overlaps(moved, other))
-                continue;
-            collided = true;
-            // Slide out along the axis with the smaller correction; the
-            // rect keeps its size (KScreen-like push-out, no squash).
-            struct Option
-            {
-                double dx;
-                double dy;
-                double cost;
-            } options[] = {
-                {other.x - moved.width - moved.x, 0.0,
-                 std::abs(other.x - moved.width - moved.x)},          // move left of it
-                {other.x + other.width - moved.x, 0.0,
-                 std::abs(other.x + other.width - moved.x)},          // move right of it
-                {0.0, other.y - moved.height - moved.y,
-                 std::abs(other.y - moved.height - moved.y)},         // move above it
-                {0.0, other.y + other.height - moved.y,
-                 std::abs(other.y + other.height - moved.y)},         // move below it
-            };
-            const Option &choice =
-                *std::min_element(std::begin(options), std::end(options),
-                                  [](const Option &a, const Option &b) { return a.cost < b.cost; });
-            moved.x += choice.dx;
-            moved.y += choice.dy;
-        }
-        if (!collided)
-            return moved;
-    }
-    return original; // degenerate (e.g. a larger rect fully covering the slot)
+    const auto displayed = arrangement_->provisional();
+    const auto settled = arrangement_->committed();
+    auto result = edit();
+    if (!sameOutputs(settled, arrangement_->committed()))
+        scheduleRegen();
+    if (!sameOutputs(displayed, arrangement_->provisional()))
+        emit outputsChanged();
+    return result;
 }
 
 QVariantMap ViewerWorld::addOutput()
 {
-    if (outputs_.size() >= kMaxOutputs)
-        return {};
-    QSet<QString> used;
-    double maxX = 0.0;
-    for (const VirtualOutputData &o : outputs_) {
-        used.insert(o.id);
-        maxX = std::max(maxX, o.x + o.width);
-    }
-    QString id;
-    for (int i = 1; i <= kMaxOutputs && id.isEmpty(); ++i) {
-        const QString candidate = QStringLiteral("V%1").arg(i);
-        if (!used.contains(candidate))
-            id = candidate;
-    }
-    if (id.isEmpty())
-        return {};
-
-    // Cascade right of the current union so the new output is born visible.
-    VirtualOutputData created{id, maxX + 120.0, 0.0, 1920.0, 1080.0, 1.0};
-    created = resolveOverlaps(outputs_, created.id, created);
-    outputs_.push_back(created);
-    emit outputsChanged();
-    scheduleRegen();
-    return created.toMap();
+    const auto created = editArrangement([&] { return arrangement_->addOutput(); });
+    return created ? outputToMap(*created) : QVariantMap{};
 }
 
 bool ViewerWorld::removeOutput(const QString &id)
 {
-    const int idx = indexOf(id);
-    if (idx < 0)
-        return false;
-    outputs_.remove(idx);
-    emit outputsChanged();
-    scheduleRegen();
-    return true;
+    return editArrangement([&] { return arrangement_->removeOutput(id.toStdString()); });
 }
 
 QVariantMap ViewerWorld::dragOutput(const QString &id, double x, double y)
 {
-    const int idx = indexOf(id);
-    if (idx < 0)
+    const auto key = id.toStdString();
+    if (!editArrangement([&] { return arrangement_->dragOutput(key, x, y); }))
         return {};
-    VirtualOutputData moved = outputs_[idx];
-    // Whole logical pixels only: keeps drag commits stable and the publish
-    // projection free of sub-pixel churn.
-    moved.x = std::round(x);
-    moved.y = std::round(y);
-    snapToEdges(outputs_, moved);
-    if (moved.x != outputs_[idx].x || moved.y != outputs_[idx].y) {
-        outputs_[idx].x = moved.x;
-        outputs_[idx].y = moved.y;
-        emit outputsChanged();
-        scheduleRegen();
-    }
-    return outputs_[idx].toMap();
+    const auto *output = arrangement_->findProvisional(key);
+    return output ? outputToMap(*output) : QVariantMap{};
 }
 
 QVariantMap ViewerWorld::dropOutput(const QString &id)
 {
-    const int idx = indexOf(id);
-    if (idx < 0)
+    const auto key = id.toStdString();
+    if (!editArrangement([&] { return arrangement_->dropOutput(key); }))
         return {};
-    // Mid-drag the tile may overlap others (pass-through); on drop it must
-    // never REST on one: slide it out. resolveOverlaps returns its input
-    // unchanged when it is already overlap-free.
-    const VirtualOutputData resolved = resolveOverlaps(outputs_, id, outputs_[idx]);
-    if (resolved.x != outputs_[idx].x || resolved.y != outputs_[idx].y) {
-        outputs_[idx].x = resolved.x;
-        outputs_[idx].y = resolved.y;
-        emit outputsChanged();
-        scheduleRegen();
-    }
-    return outputs_[idx].toMap();
+    const auto *output = arrangement_->findProvisional(key);
+    return output ? outputToMap(*output) : QVariantMap{};
+}
+
+QVariantMap ViewerWorld::cancelDrag(const QString &id)
+{
+    const auto key = id.toStdString();
+    if (!editArrangement([&] { return arrangement_->cancelDrag(key); }))
+        return {};
+    const auto *output = arrangement_->findProvisional(key);
+    return output ? outputToMap(*output) : QVariantMap{};
 }
 
 QVariantMap ViewerWorld::resizeOutput(const QString &id, double width, double height, double dpr)
 {
-    const int idx = indexOf(id);
-    if (idx < 0)
+    const auto key = id.toStdString();
+    if (!editArrangement([&] { return arrangement_->resizeOutput(key, width, height, dpr); }))
         return {};
-    VirtualOutputData moved = outputs_[idx];
-    moved.width = clampSize(width);
-    moved.height = clampSize(height);
-    moved.dpr = dpr >= 1.5 ? 2.0 : 1.0;
-    // A resize that cannot land without overlap is refused: resolveOverlaps
-    // returns its input unchanged when stuck, so detect a residual overlap
-    // against any OTHER output and keep the previous footprint instead.
-    const VirtualOutputData resolved = resolveOverlaps(outputs_, moved.id, moved);
-    bool stuck = false;
-    for (const VirtualOutputData &other : outputs_) {
-        if (other.id != moved.id && overlaps(resolved, other)) {
-            stuck = true;
-            break;
-        }
-    }
-    if (!stuck) {
-        outputs_[idx] = resolved;
-        emit outputsChanged();
-        scheduleRegen();
-    }
-    return outputs_[idx].toMap();
+    const auto *output = arrangement_->findProvisional(key);
+    return output ? outputToMap(*output) : QVariantMap{};
+}
+
+QVariantMap ViewerWorld::toggleOrientation(const QString &id)
+{
+    const auto key = id.toStdString();
+    if (!editArrangement([&] { return arrangement_->toggleOrientation(key); }))
+        return {};
+    const auto *output = arrangement_->findProvisional(key);
+    return output ? outputToMap(*output) : QVariantMap{};
 }
 
 bool ViewerWorld::setOutputs(const QVariantList &outputs)
 {
-    QVector<VirtualOutputData> next;
+    std::vector<galactic::DisplayRect> next;
+    next.reserve(std::min<int>(int(outputs.size()), galactic::Arrangement::kMaxOutputs));
     for (const QVariant &value : outputs) {
-        if (next.size() >= kMaxOutputs)
-            break;
         const QVariantMap map = value.toMap();
         if (map.isEmpty())
             continue;
-        VirtualOutputData o;
-        o.id = map.value(QStringLiteral("id")).toString();
+        galactic::DisplayRect o;
+        o.id = map.value(QStringLiteral("id")).toString().toStdString();
         o.x = map.value(QStringLiteral("x")).toDouble();
         o.y = map.value(QStringLiteral("y")).toDouble();
-        o.width = clampSize(map.value(QStringLiteral("width")).toDouble());
-        o.height = clampSize(map.value(QStringLiteral("height")).toDouble());
-        o.dpr = map.value(QStringLiteral("dpr")).toDouble() >= 1.5 ? 2.0 : 1.0;
-        if (!std::isfinite(o.x) || !std::isfinite(o.y))
-            continue;
-        // Unique, non-empty ids in V<n> form.
-        QSet<QString> used;
-        for (const VirtualOutputData &r : next)
-            used.insert(r.id);
-        if (o.id.isEmpty() || used.contains(o.id)) {
-            for (int i = 1; i <= kMaxOutputs; ++i) {
-                const QString candidate = QStringLiteral("V%1").arg(i);
-                if (!used.contains(candidate)) {
-                    o.id = candidate;
-                    break;
-                }
-            }
-        }
+        o.width = map.value(QStringLiteral("width")).toDouble();
+        o.height = map.value(QStringLiteral("height")).toDouble();
+        o.devicePixelRatio = map.value(QStringLiteral("dpr")).toDouble();
         next.push_back(o);
     }
-    if (next.isEmpty())
-        return false;
 
-    // Presets and layouts are authored clean, but resolve defensively in
-    // authoring order so no persisted file can wedge the UI into overlap.
-    QVector<VirtualOutputData> resolved;
-    for (const VirtualOutputData &o : next)
-        resolved.push_back(resolveOverlaps(resolved, o.id, o));
-
-    outputs_ = resolved;
-    emit outputsChanged();
-    scheduleRegen();
-    return true;
+    return editArrangement([&] { return arrangement_->setOutputs(next); });
 }
 
 QString ViewerWorld::saveLayout(const QString &name)
 {
     const QString safe = sanitizeLayoutName(name);
-    if (safe.isEmpty() || outputs_.isEmpty())
+    const auto &committed = arrangement_->committed();
+    if (safe.isEmpty() || committed.empty())
         return QString();
 
     QJsonObject root;
@@ -494,14 +337,14 @@ QString ViewerWorld::saveLayout(const QString &name)
     root.insert(QStringLiteral("seed"), double(seed_));
     root.insert(QStringLiteral("speed"), speed_);
     QJsonArray outs;
-    for (const VirtualOutputData &o : outputs_) {
+    for (const galactic::DisplayRect &o : committed) {
         QJsonObject entry;
-        entry.insert(QStringLiteral("id"), o.id);
+        entry.insert(QStringLiteral("id"), QString::fromStdString(o.id));
         entry.insert(QStringLiteral("x"), o.x);
         entry.insert(QStringLiteral("y"), o.y);
         entry.insert(QStringLiteral("width"), o.width);
         entry.insert(QStringLiteral("height"), o.height);
-        entry.insert(QStringLiteral("dpr"), o.dpr);
+        entry.insert(QStringLiteral("dpr"), o.devicePixelRatio);
         outs.append(entry);
     }
     root.insert(QStringLiteral("outputs"), outs);
@@ -547,12 +390,14 @@ QString ViewerWorld::loadLayout(const QString &path)
         list.push_back(map);
     }
 
+    // Apply outputs first: if the layout has no usable output, fail before
+    // touching seed or speed so a failed load preserves all three.
+    if (!setOutputs(list))
+        return QStringLiteral("layout %1 has no usable outputs").arg(path);
     if (root.contains(QStringLiteral("speed")))
         setSpeed(root.value(QStringLiteral("speed")).toDouble());
     if (root.contains(QStringLiteral("seed")))
         setSeed(quint64(root.value(QStringLiteral("seed")).toDouble()));
-    if (!setOutputs(list))
-        return QStringLiteral("layout %1 has no usable outputs").arg(path);
     return QString();
 }
 

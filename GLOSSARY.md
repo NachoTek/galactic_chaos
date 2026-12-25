@@ -78,7 +78,7 @@ A simulated monitor inside the **Viewer** that hosts exactly one **View** of the
 _Avoid_: Fake screen, mock display, dummy monitor
 
 **Arrangement**:
-The relative placement of **Virtual outputs** — positions and sizes — whose combined area defines the extent of the **World** on display.
+The settled positions and sizes of the **Viewer**’s **Virtual outputs**, which together define the extent of the **World** on display. **Virtual outputs** may touch or have gaps between them and may overlap only while being dragged.
 _Avoid_: Layout, screen setup, grid
 
 **Orientation**:

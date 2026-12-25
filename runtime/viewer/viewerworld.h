@@ -3,17 +3,20 @@
 //
 // One ViewerWorld owns, in order:
 //
-// 1. The authoritative virtual Arrangement: up to six Virtual outputs (id,
-//    position, size, DPR). QML captures gestures, but every placement goes
-//    through placeOutput()/resizeOutput()/setOutputs() here, where the
-//    KScreen-like rules live: edges snap flush, overlaps are resolved by
-//    sliding the moved rect out, and gaps are preserved as real World space.
-// 2. The in-process galactic::World, regenerated from the Arrangement's
-//    display-rect union on every settled change. World::generate applies
-//    computeWorldSizing itself, so this is exactly what a freshly started
-//    WorldService would build for that topology (fresh-session semantics).
-//    The running service's first-writer-wins hotplug quirk is deliberately
-//    NOT modelled: that is the nested-Plasma harness's job.
+// 1. The authoritative virtual Arrangement (runtime/viewer/arrangement.h): up
+//    to six Virtual outputs (id, position, size, DPR) with committed and
+//    provisional state. QML captures gestures, but every placement goes
+//    through the Arrangement rules: edges snap flush live, overlaps are
+//    allowed mid-drag, drop resolves to the nearest valid placement, cancel
+//    restores the committed geometry, and gaps are preserved as real World
+//    space.
+// 2. The in-process galactic::World, regenerated from the committed
+//    Arrangement's display-rect union only after a committed change settles
+//    (250 ms debounce). World::generate applies computeWorldSizing itself, so
+//    this is exactly what a freshly started WorldService would build for that
+//    topology (fresh-session semantics). The running service's
+//    first-writer-wins hotplug quirk is deliberately NOT modelled: that is
+//    the nested-Plasma harness's job.
 // 3. The shipped ~30 Hz publish cadence: each publish advances the World and
 //    rebuilds the object list from the core view model — the same shape the
 //    service publishes and the wallpaper client consumes.
@@ -35,6 +38,7 @@
 #include <memory>
 
 namespace galactic {
+class Arrangement;
 class World;
 enum class VisualScene;
 }
@@ -43,8 +47,10 @@ class ViewerWorld : public QObject
 {
     Q_OBJECT
 
-    // The Virtual outputs, in authoring order. Maps shaped
-    // {id, x, y, width, height, dpr} (signed logical desktop pixels).
+    // The Virtual outputs as currently displayed, in authoring order. Maps
+    // shaped {id, x, y, width, height, dpr} (signed logical desktop pixels).
+    // During a drag this is the provisional geometry; save and regeneration
+    // always use the committed geometry.
     Q_PROPERTY(QVariantList outputs READ outputs NOTIFY outputsChanged)
     // The published render objects (RenderObject dictionaries), identical for
     // every view — the layers clip to their own rectangle, exactly as with the
@@ -67,7 +73,7 @@ class ViewerWorld : public QObject
 
 public:
     explicit ViewerWorld(QObject *parent = nullptr);
-    // Out of line: holds a unique_ptr to a forward-declared core type.
+    // Out of line: holds unique_ptrs to forward-declared types.
     ~ViewerWorld() override;
     void setVisualScene(galactic::VisualScene scene, int density);
 
@@ -90,27 +96,34 @@ public:
     // another milestone is requested.
     Q_INVOKABLE bool runToTick(quint64 tick);
 
-    // Arrangement editing. All geometry goes through here so the snapping
-    // and overlap rules cannot be bypassed by the UI.
+    // Arrangement editing. All geometry goes through the Arrangement so the
+    // snapping and overlap rules cannot be bypassed by the UI.
     Q_INVOKABLE QVariantMap addOutput();
     Q_INVOKABLE bool removeOutput(const QString &id);
     // Interactive move: snap to flush edges; overlaps are allowed MID-DRAG
     // (tiles may pass through each other, so the tile never fights the
-    // cursor). Returns the committed placement map.
+    // cursor). Returns the provisional placement map; commits nothing.
     Q_INVOKABLE QVariantMap dragOutput(const QString &id, double x, double y);
-    // Drop: resolve any overlap so tiles never REST on each other, commit,
-    // and return the final placement map.
+    // Drop: resolve any overlap to the nearest valid placement, commit, and
+    // return the final placement map.
     Q_INVOKABLE QVariantMap dropOutput(const QString &id);
-    // Resize + DPR change (dpr snaps to 1 or 2). A resize that cannot be
-    // placed without overlap is refused (the previous footprint is kept).
+    // Cancel an active drag and restore the committed placement.
+    Q_INVOKABLE QVariantMap cancelDrag(const QString &id);
+    // Resize + DPR change (dpr snaps to 1 or 2). The resized footprint is
+    // placed at the nearest valid position relative to the other outputs.
     Q_INVOKABLE QVariantMap resizeOutput(const QString &id, double width, double height,
                                          double dpr);
+    // Orientation: swap width and height (never rotate rendered content).
+    Q_INVOKABLE QVariantMap toggleOrientation(const QString &id);
     // Replace the whole Arrangement (presets, layout loading). Ids are made
-    // unique; the list is capped at the maximum output count.
+    // unique in authoring order and the list is capped at the maximum output
+    // count; returns false (leaving state unchanged) when nothing is usable.
     Q_INVOKABLE bool setOutputs(const QVariantList &outputs);
 
-    // Layout persistence. saveLayout returns the written path, or an empty
-    // string on failure; loadLayout returns an error string ("" on success).
+    // Layout persistence. saveLayout writes committed geometry only and
+    // returns the written path, or an empty string on failure; loadLayout
+    // returns an error string ("" on success) and leaves outputs, seed and
+    // speed untouched on failure.
     Q_INVOKABLE QString saveLayout(const QString &name);
     Q_INVOKABLE QString loadLayout(const QString &path);
 
@@ -123,34 +136,13 @@ signals:
     void layoutsChanged();
 
 private:
-    struct VirtualOutputData
-    {
-        QString id;
-        double x = 0.0;
-        double y = 0.0;
-        double width = 1920.0;
-        double height = 1080.0;
-        double dpr = 1.0;
-
-        QVariantMap toMap() const;
-    };
-
-    int indexOf(const QString &id) const;
     void refreshLayouts();
+    template<typename Edit> auto editArrangement(Edit edit);
     void scheduleRegen();
     void regenerate();
     void publish();
 
-    static bool overlaps(const VirtualOutputData &a, const VirtualOutputData &b);
-    // Snap `moved` to flush edges of the other outputs (nearest edge wins).
-    static void snapToEdges(const QVector<VirtualOutputData> &outputs, VirtualOutputData &moved);
-    // Slide `moved` out of any overlap, axis by axis, smallest correction
-    // first. Returns the original position when it cannot be resolved.
-    static VirtualOutputData
-    resolveOverlaps(const QVector<VirtualOutputData> &outputs, const QString &selfId,
-                    VirtualOutputData moved);
-
-    QVector<VirtualOutputData> outputs_;
+    std::unique_ptr<galactic::Arrangement> arrangement_;
     QVariantList objects_;
     QByteArray starPoints_;
     int objectCount_ = 0;
