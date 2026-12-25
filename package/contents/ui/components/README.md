@@ -60,6 +60,7 @@ integration test can assert counts without rendering.
 | `objects` | var | RenderObject dictionaries; unknown/revoked kinds are ignored |
 | `qualityLevel` | int | 0 full, 1 balanced, 2 reduced |
 | `viewX`, `viewY` | real | World → view offset |
+| `viewZoom` | real | Pixels per World unit (default 1; the Viewer's Single-window View zooms with it) |
 | `drawnCount` | int (ro) | objects the clip rule draws (per layer family) |
 
 ## Per-layer extras

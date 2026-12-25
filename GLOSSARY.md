@@ -58,7 +58,7 @@ _Avoid_: Desktop, wallpaper canvas
 ### Viewing
 
 **View**:
-What one display shows of the **World**: the rectangle of the **World** that the display covers, and every body whose drawn extent intersects that rectangle, so a body straddling the seam between two Views belongs to both.
+The rectangle of the **World** shown by a display or by the **Viewer** in **Single-window mode**, including every body whose drawn extent intersects it. A body straddling the seam between two **Views** belongs to both.
 _Avoid_: Viewport, slice, region, screen
 
 **Frame**:
@@ -72,6 +72,9 @@ _Avoid_: Feed, provider, stream
 **Viewer**:
 The development tool that shows the **World** exactly as the wallpaper would render it, in a standard window without a Plasma session.
 _Avoid_: Preview, probe, harness
+
+**Single-window mode**:
+A **Viewer** mode in which the window shows one **View** of the running **World** directly. Resizing the window changes how much of the **World** is visible at the current zoom.
 
 **Virtual output**:
 A simulated monitor inside the **Viewer** that hosts exactly one **View** of the **World**.

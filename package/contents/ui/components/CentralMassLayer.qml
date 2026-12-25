@@ -23,6 +23,8 @@ Item {
     property int qualityLevel: 0
     property real viewX: 0
     property real viewY: 0
+    // Pixels per World unit; 1 is the wallpaper's original projection.
+    property real viewZoom: 1
     // Background colour used to punch the event horizon; must match the
     // BackgroundLayer's base so the hole reads as absence of light.
     property color voidColor: "#05070d"
@@ -72,7 +74,8 @@ Item {
     }
 
     function recompute() {
-        var n = 0, central = 0, holes = 0, w = width, h = height
+        var n = 0, central = 0, holes = 0
+        var w = width / viewZoom, h = height / viewZoom
         for (var i = 0; i < objects.length; ++i) {
             var o = objects[i]
             if (!isCentral(o.kind) && !isHole(o.kind))
@@ -92,6 +95,7 @@ Item {
     onQualityLevelChanged: recompute()
     onViewXChanged: recompute()
     onViewYChanged: recompute()
+    onViewZoomChanged: { recompute(); if (selfPainting) canvas.requestPaint() }
     onWidthChanged: { recompute(); if (selfPainting) canvas.requestPaint() }
     onHeightChanged: { recompute(); if (selfPainting) canvas.requestPaint() }
     Component.onCompleted: recompute()
@@ -176,6 +180,12 @@ Item {
     // owns the surface: this layer's own, or the composition's merged object
     // surface (#29). Draw order and the per-object composite stay the layer's.
     function paintContent(c, w, h) {
+        var zoom = (layer.viewZoom !== 1 && typeof c.scale === "function") ? layer.viewZoom : 1
+        if (zoom !== 1) {
+            c.save()
+            c.scale(zoom, zoom)
+        }
+        var viewW = w / zoom, viewH = h / zoom
         c.globalCompositeOperation = "lighter"
 
         var level = layer.qualityLevel
@@ -186,7 +196,7 @@ Item {
             if (!hole && !layer.isCentral(o.kind))
                 continue
             var lx = o.x - layer.viewX, ly = o.y - layer.viewY
-            if (!layer.drawsIn(o, lx, ly, w, h))
+            if (!layer.drawsIn(o, lx, ly, viewW, viewH))
                 continue
 
             var radius = (o.radius !== undefined ? o.radius : 2) * layer.spriteScale
@@ -212,6 +222,8 @@ Item {
         }
 
         c.globalCompositeOperation = "source-over"
+        if (zoom !== 1)
+            c.restore()
         ++layer.paintCount
         layer.painted()
     }

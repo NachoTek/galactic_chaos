@@ -108,7 +108,8 @@ target_link_libraries(galactic-chaos-viewer PRIVATE
 # Default viewer QML location, resolved at build time so the binary runs from
 # any working directory (--qml overrides).
 target_compile_definitions(galactic-chaos-viewer PRIVATE
-    GC_VIEWER_QML="${CMAKE_CURRENT_SOURCE_DIR}/runtime/viewer/viewer.qml")
+    GC_VIEWER_QML="${CMAKE_CURRENT_SOURCE_DIR}/runtime/viewer/viewer.qml"
+    GC_VIEWER_SINGLEWINDOW_QML="${CMAKE_CURRENT_SOURCE_DIR}/runtime/viewer/singlewindow.qml")
 add_executable(viewer-qmltest tests/viewer_qmltest.cpp
     runtime/viewer/arrangement.cpp runtime/viewer/arrangement.h
     runtime/viewer/viewerworld.cpp runtime/viewer/viewerworld.h)
@@ -116,6 +117,11 @@ target_include_directories(viewer-qmltest PRIVATE runtime/viewer)
 target_link_libraries(viewer-qmltest PRIVATE galacticchaos-simhost Qt6::Gui Qt6::Qml Qt6::QuickTest)
 add_test(NAME render-backgroundlayer COMMAND viewer-qmltest
     -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml-components/tst_backgroundlayer.qml
+    -platform offscreen)
+# Single-window mode (ADR-0007): projection, controls and World continuity
+# over the real ViewerWorld engine.
+add_test(NAME viewer-single-window COMMAND viewer-qmltest
+    -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml-components/tst_singlewindow.qml
     -platform offscreen)
 
 # Qt-free Arrangement behavior tests and ViewerWorld integration tests:

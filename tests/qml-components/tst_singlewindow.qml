@@ -1,0 +1,285 @@
+import QtQuick
+import QtTest
+import "../../runtime/viewer"
+import "../../runtime/viewer/SingleWindowView.js" as ViewMath
+
+// Single-window mode (runtime/viewer/README.md, ADR-0007).
+//
+// The projection and gesture maths are checked directly, then the host is
+// driven over the real ViewerWorld engine: it must start centred at 1x on the
+// default 1920x1080 World, keep that World running unchanged through resize,
+// pan, zoom and right-click reset, and change only the View.
+Item {
+    id: testRoot
+    width: 800
+    height: 600
+
+    SingleWindowView {
+        id: view
+        objectName: "singleWindowViewUnderTest"
+        x: 0
+        y: 0
+        width: 640
+        height: 480
+        world: viewerWorld
+    }
+
+    TestCase {
+        id: testCase
+        name: "SingleWindow"
+        when: windowShown
+
+        function init() {
+            viewerWorld.speed = 1.0
+            view.width = 640
+            view.height = 480
+            view.zoom = 1.0
+            view.centerX = 960
+            view.centerY = 540
+            view.resetView(false)
+        }
+
+        function test_01_projection_and_zoom_math() {
+            fuzzyCompare(ViewMath.speedFactor(120), 1.25, 1e-12)
+            fuzzyCompare(ViewMath.speedFactor(-120), 0.8, 1e-12)
+            fuzzyCompare(ViewMath.speedFactor(60), Math.sqrt(1.25), 1e-12)
+            fuzzyCompare(ViewMath.zoomFactor(120, false, true), 1.01, 1e-12)
+            fuzzyCompare(ViewMath.zoomFactor(120, true, false),
+                         Math.pow(1.01, 10), 1e-12)
+            // Ctrl wins when both modifiers are held.
+            fuzzyCompare(ViewMath.zoomFactor(120, true, true),
+                         Math.pow(1.01, 10), 1e-12)
+            fuzzyCompare(ViewMath.zoomFactor(120, false, false), 1.0, 1e-12)
+            fuzzyCompare(ViewMath.zoomFactor(120, false, true),
+                         1.01, 1e-12)
+
+            // World point under the window pixel (100, 200) at 2x.
+            var p = ViewMath.worldPoint(960, 540, 2, 640, 480, 100, 200)
+            fuzzyCompare(p.x, 850, 1e-9)
+            fuzzyCompare(p.y, 520, 1e-9)
+
+            // Zooming about that pixel preserves it.
+            var z = ViewMath.zoomed(960, 540, 2, 640, 480, 100, 200, 1.5)
+            fuzzyCompare(z.zoom, 3, 1e-9)
+            var anchored = ViewMath.worldPoint(z.centerX, z.centerY, z.zoom,
+                                               640, 480, 100, 200)
+            fuzzyCompare(anchored.x, p.x, 1e-9)
+            fuzzyCompare(anchored.y, p.y, 1e-9)
+
+            // Zoom clamps to the Viewer's range without moving the view.
+            var clamped = ViewMath.zoomed(960, 540, 4, 640, 480, 100, 200, 4)
+            compare(clamped.zoom, 4)
+            compare(clamped.centerX, 960)
+            compare(clamped.centerY, 540)
+
+            // Middle-drag pan scales screen pixels by zoom.
+            var panned = ViewMath.panned(960, 540, 2, 40, -20)
+            fuzzyCompare(panned.centerX, 940, 1e-9)
+            fuzzyCompare(panned.centerY, 550, 1e-9)
+
+            // World origin of the View.
+            var origin = ViewMath.viewOrigin(960, 540, 2, 640, 480)
+            fuzzyCompare(origin.x, 800, 1e-9)
+            fuzzyCompare(origin.y, 420, 1e-9)
+        }
+
+        function test_02_starts_centered_1x_with_one_shared_worldview() {
+            compare(view.zoom, 1)
+            compare(view.centerX, 960)
+            compare(view.centerY, 540)
+            fuzzyCompare(view.viewX, 640, 1e-9)
+            fuzzyCompare(view.viewY, 300, 1e-9)
+
+            var worldView = findChild(view, "worldView")
+            verify(worldView !== null, "hosts one shared WorldView")
+            verify(worldView.ready, "World is ready")
+            verify(worldView.hasView, "the single-window View has a rectangle")
+            compare(worldView.width, 640)
+            compare(worldView.height, 480)
+            compare(worldView.viewZoom, 1)
+            fuzzyCompare(worldView.viewX, view.viewX, 1e-9)
+            fuzzyCompare(worldView.viewY, view.viewY, 1e-9)
+            verify(findChild(view, "outputTile") === null,
+                   "no Virtual output UI in single-window mode")
+            verify(findChild(view, "arrangementCanvas") === null,
+                   "no Arrangement UI in single-window mode")
+            // Default World is the existing 1920x1080 one.
+            compare(viewerWorld.outputs.length, 1)
+            compare(viewerWorld.outputs[0].width, 1920)
+            compare(viewerWorld.outputs[0].height, 1080)
+        }
+
+        function test_03_resize_preserves_center_zoom_and_world() {
+            view.zoom = 2.25
+            view.centerX = 1000
+            view.centerY = 500
+            var tickBefore = viewerWorld.tick
+            view.width = 800
+            view.height = 600
+
+            compare(view.zoom, 2.25)
+            compare(view.centerX, 1000)
+            compare(view.centerY, 500)
+            fuzzyCompare(view.viewX, 1000 - 800 / (2 * 2.25), 1e-9)
+            fuzzyCompare(view.viewY, 500 - 600 / (2 * 2.25), 1e-9)
+            var worldView = findChild(view, "worldView")
+            compare(worldView.width, 800)
+            compare(worldView.height, 600)
+            compare(worldView.viewZoom, 2.25)
+            // A larger window reveals more World at the same scale.
+            verify(800 / view.zoom > 640 / 2.25)
+
+            wait(120)
+            verify(viewerWorld.tick > tickBefore,
+                   "the running World continues through a window resize")
+            compare(viewerWorld.outputs.length, 1)
+            compare(viewerWorld.outputs[0].width, 1920)
+            compare(viewerWorld.outputs[0].height, 1080)
+        }
+
+        function test_04_hotkeys_change_speed_and_clamp() {
+            view.forceActiveFocus()
+            tryVerify(function() { return view.activeFocus }, 500)
+            keyClick(Qt.Key_Plus)
+            fuzzyCompare(viewerWorld.speed, 1.25, 1e-9)
+            keyClick(Qt.Key_Equal)
+            fuzzyCompare(viewerWorld.speed, 1.5625, 1e-9)
+            keyClick(Qt.Key_Minus)
+            fuzzyCompare(viewerWorld.speed, 1.25, 1e-9)
+            keyClick(Qt.Key_Underscore)
+            fuzzyCompare(viewerWorld.speed, 1.0, 1e-9)
+
+            viewerWorld.speed = 60
+            keyClick(Qt.Key_Plus)
+            fuzzyCompare(viewerWorld.speed, 60, 1e-9)
+            viewerWorld.speed = 0.25
+            keyClick(Qt.Key_Minus)
+            fuzzyCompare(viewerWorld.speed, 0.25, 1e-9)
+        }
+
+        function test_05_wheel_changes_speed_proportionally() {
+            mouseWheel(view, 320, 240, 0, 120, Qt.NoButton, Qt.NoModifier)
+            fuzzyCompare(viewerWorld.speed, 1.25, 1e-9)
+            // High-resolution delta: half a notch is sqrt(1.25).
+            mouseWheel(view, 320, 240, 0, 60, Qt.NoButton, Qt.NoModifier)
+            fuzzyCompare(viewerWorld.speed, 1.25 * Math.sqrt(1.25), 1e-9)
+            mouseWheel(view, 320, 240, 0, -120, Qt.NoButton, Qt.NoModifier)
+            fuzzyCompare(viewerWorld.speed, Math.sqrt(1.25), 1e-9)
+
+            // No horizontal input behaviour.
+            var zoomBefore = view.zoom
+            var cxBefore = view.centerX
+            var speedBefore = viewerWorld.speed
+            mouseWheel(view, 320, 240, 120, 0, Qt.NoButton, Qt.NoModifier)
+            compare(viewerWorld.speed, speedBefore)
+            compare(view.zoom, zoomBefore)
+            compare(view.centerX, cxBefore)
+        }
+
+        function test_06_shift_ctrl_wheel_zoom_anchor_and_ctrl_wins() {
+            var anchorBefore = ViewMath.worldPoint(view.centerX, view.centerY,
+                                                   view.zoom, view.width,
+                                                   view.height, 100, 150)
+            mouseWheel(view, 100, 150, 0, 120, Qt.NoButton, Qt.ShiftModifier)
+            fuzzyCompare(view.zoom, 1.01, 1e-9)
+            var anchorAfter = ViewMath.worldPoint(view.centerX, view.centerY,
+                                                  view.zoom, view.width,
+                                                  view.height, 100, 150)
+            fuzzyCompare(anchorAfter.x, anchorBefore.x, 1e-6)
+            fuzzyCompare(anchorAfter.y, anchorBefore.y, 1e-6)
+            fuzzyCompare(viewerWorld.speed, 1.0, 1e-9)
+
+            // High-resolution shift zoom is continuous (quarter notch).
+            init()
+            mouseWheel(view, 100, 150, 0, 30, Qt.NoButton, Qt.ShiftModifier)
+            fuzzyCompare(view.zoom, Math.pow(1.01, 0.25), 1e-9)
+
+            // Ctrl is ten times the Shift rate in log zoom.
+            init()
+            mouseWheel(view, 100, 150, 0, 120, Qt.NoButton, Qt.ControlModifier)
+            fuzzyCompare(view.zoom, Math.pow(1.01, 10), 1e-9)
+
+            // Ctrl wins when both modifiers are held.
+            init()
+            mouseWheel(view, 100, 150, 0, 120, Qt.NoButton,
+                       Qt.ControlModifier | Qt.ShiftModifier)
+            fuzzyCompare(view.zoom, Math.pow(1.01, 10), 1e-9)
+
+            // Horizontal input with either zoom modifier does nothing.
+            init()
+            mouseWheel(view, 100, 150, 120, 0, Qt.NoButton, Qt.ShiftModifier)
+            compare(view.zoom, 1)
+            mouseWheel(view, 100, 150, 120, 0, Qt.NoButton, Qt.ControlModifier)
+            compare(view.zoom, 1)
+        }
+
+        function test_07_middle_drag_pans_by_world_units() {
+            view.zoom = 2.0
+            view.centerX = 960
+            view.centerY = 540
+            mousePress(view, 100, 100, Qt.MiddleButton)
+            mouseMove(view, 140, 120)
+            mouseRelease(view, 140, 120, Qt.MiddleButton)
+            fuzzyCompare(view.centerX, 940, 1e-6)
+            fuzzyCompare(view.centerY, 530, 1e-6)
+            compare(view.zoom, 2)
+        }
+
+        function test_08_right_click_animates_to_centered_1x() {
+            view.zoom = 2.5
+            view.centerX = 1100
+            view.centerY = 450
+            viewerWorld.speed = 3.0
+            var windowWidth = view.width
+            var windowHeight = view.height
+            var tickBefore = viewerWorld.tick
+
+            mousePress(view, 200, 150, Qt.RightButton)
+            mouseRelease(view, 200, 150, Qt.RightButton)
+            tryVerify(function() {
+                return !view.animatingReset
+                    && Math.abs(view.zoom - 1.0) < 1e-6
+                    && Math.abs(view.centerX - 960) < 1e-6
+                    && Math.abs(view.centerY - 540) < 1e-6
+            }, 1500, "right click animates back to centred 1x")
+
+            fuzzyCompare(view.zoom, 1.0, 1e-6)
+            fuzzyCompare(view.centerX, 960, 1e-6)
+            fuzzyCompare(view.centerY, 540, 1e-6)
+            fuzzyCompare(viewerWorld.speed, 3.0, 1e-9)
+            compare(view.width, windowWidth)
+            compare(view.height, windowHeight)
+            verify(viewerWorld.tick > tickBefore,
+                   "right-click reset leaves the simulation timeline running")
+        }
+
+        function test_09_singlewindow_root_loads_without_arrangement_ui() {
+            var component = Qt.createComponent(
+                        "../../runtime/viewer/singlewindow.qml")
+            if (component.status === Component.Error)
+                console.log(component.errorString())
+            compare(component.status, Component.Ready)
+            var win = component.createObject(null)
+            verify(win !== null)
+            tryVerify(function() {
+                return findChild(win, "singleWindowView") !== null
+            }, 1000)
+            verify(findChild(win, "worldView") !== null,
+                   "singlewindow.qml hosts the shared WorldView")
+            verify(findChild(win, "outputTile") === null,
+                   "no Virtual output UI")
+            verify(findChild(win, "arrangementCanvas") === null,
+                   "no Arrangement UI")
+            verify(win.width > 0 && win.width <= 1280)
+            verify(win.height > 0 && win.height <= 800)
+            verify(win.width <= Screen.desktopAvailableWidth,
+                   "window fits the work area width")
+            verify(win.height <= Screen.desktopAvailableHeight,
+                   "window fits the work area height")
+            compare(win.title, "Galactic Chaos Viewer")
+            win.close()
+            win.destroy()
+            wait(50)
+        }
+    }
+}

@@ -100,7 +100,7 @@ jobs:
                    worldservice-owner-rejection runtime-harness-selftest \
                    worldservice-resume worldservice-viewer-parity \
                    worldservice-dense-frame-parity \
-                   viewer-arrangement-behavior viewer-arrangement-integration render-viewerload \
+                   viewer-arrangement-behavior viewer-arrangement-integration viewer-single-window render-viewerload \
                    render-starlayer render-nebulalayer render-centralmasslayer \
                    render-backgroundlayer render-framemeter render-composition \
                    render-composedrenderer render-worldview; do

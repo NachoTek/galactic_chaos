@@ -9,7 +9,8 @@ import QtQuick
 // about the display lives here (ADR-0005):
 //
 //  - the projection: the view's World origin (viewX/viewY) is subtracted
-//    from every object, so the layers work in this view's local pixels;
+//    from every object, so the layers work in this view's local pixels, and
+//    viewZoom scales the projection inside this item's fixed pixel size;
 //  - the clip: each layer draws a body when its drawn extent intersects
 //    this item's rectangle (ViewClip.js) — a body straddling a seam is
 //    drawn on both displays;
@@ -46,6 +47,10 @@ Item {
     // is subtracted from every object before the clip rule and the paint.
     property real viewX: 0
     property real viewY: 0
+    // Pixels per World unit (1 = one World unit per local pixel). The Viewer's
+    // Single-window View varies this while the item keeps its window size; the
+    // wallpaper and the Viewer's Arrangement stay at 1.
+    property real viewZoom: 1
     // Defer object repaints. While set, a published frame or an offset
     // change does not repaint; clearing it repaints the final state once.
     // The Viewer sets it while an output is dragged.
@@ -87,6 +92,7 @@ Item {
     onHeightChanged: repaintAll()
     onViewXChanged: refresh()
     onViewYChanged: refresh()
+    onViewZoomChanged: refresh()
     onHasViewChanged: repaintAll()
     onReadyChanged: {
         if (ready)
@@ -175,6 +181,7 @@ Item {
                  : view.frameSource ? view.frameSource.objects : []
         viewX: view.viewX
         viewY: view.viewY
+        viewZoom: view.viewZoom
         autoQuality: view.autoQuality
         // Dense scenes use diffuse starlight even at the automatic fallback.
         maxAutoQuality: starBatch.active ? 1 : 2
@@ -196,8 +203,11 @@ Item {
         onLoaded: sync()
 
         function sync() {
-            if (item && view.frameSource.starPoints !== undefined)
+            if (item && view.frameSource.starPoints !== undefined) {
+                if (item.viewZoom !== undefined)
+                    item.viewZoom = view.viewZoom
                 item.setFrame(view.frameSource.starPoints, view.viewX, view.viewY)
+            }
         }
     }
 }

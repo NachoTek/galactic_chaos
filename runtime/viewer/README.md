@@ -16,6 +16,50 @@ the desktop wallpaper is never touched.
 └────────┴──────────────────────────────────────────────┘
 ```
 
+## Two modes
+
+The Viewer has two modes over the same in-process World engine:
+
+- the default **Arrangement** mode (below) shows the shipped composition on
+  simulated Virtual outputs of a user-arranged multi-monitor desktop;
+- **Single-window mode** (`--single-window`) shows one View of the running
+  default 1920×1080 World in one native, decorated, resizable window.
+
+### Single-window mode
+
+```bash
+./build/galactic-chaos-viewer --single-window
+./build/galactic-chaos-viewer --single-window --seed 24301 --scene passage --density 1200 --quality 0
+```
+
+`--single-window` starts a restored 1280×800 window (or the screen's work
+area if smaller; native maximize/restore), hosts the shipped `WorldView.qml`
+once and has no Arrangement panel or Virtual output UI. `--layout` is rejected
+with `--single-window` (exit 2); `--seed`, `--scene`, `--density`, `--quality`
+and `--qml` still apply.
+
+The World is generated once at launch from the existing 1920×1080 default
+Arrangement (seed, scene, density and quality as requested) and keeps running
+unchanged while the View changes (ADR-0007): panning, zooming, resizing,
+maximizing/restoring or moving the window between screens never regenerates,
+resets or alters the World's speed or simulation timeline. The View starts
+centred on the World at 1× zoom; resizing preserves the centre and zoom. At
+the current scale a larger window reveals more World; outside the 1920×1080
+generation area the real deep-field starfield/background and any bodies that
+travel there are drawn.
+
+| Input (single-window mode) | Action |
+| --- | --- |
+| `+` (also `=`; Shift+`+` where the layout needs it) / `-` (also Shift+`-`) | Speed ×1.25 / ÷1.25 per press; starts at 1× and clamps to the wallpaper's 0.25×–60× range (forward-only, same as `SetSpeed`) |
+| Vertical wheel up / down | Same 1.25× / reciprocal factor per standard notch, continuous and proportional for high-resolution deltas; horizontal wheel input is ignored |
+| Shift+wheel | Smooth continuous zoom about 1% per standard notch in log zoom (`1.01^(dy/120)`), around the World point under the pointer |
+| Ctrl+wheel | 10× Shift's log-zoom rate (`1.01^(10*dy/120)`), same pointer anchor; Ctrl wins when both modifiers are held |
+| Middle-drag | Pan the View by the grabbed World point |
+| Right-click | Animate back to the default World centre at 1× zoom; does not change speed, window size or the simulation timeline |
+
+Zoom clamps to the Viewer's existing 0.03–4× range, and every wheel zoom keeps
+the World point under the pointer fixed.
+
 ## What it is
 
 - **One window, one virtual desktop.** Each Virtual output hosts the shipped
@@ -50,6 +94,13 @@ in the output badge. Without a World the placeholder shows — never the origin.
 `VirtualOutput.qml` adds only what an output knows beyond the view: where its
 rectangle sits in the World, and that a drag defers repaints.
 
+Single-window mode hosts the same `WorldView` once. Its host (`SingleWindowView.qml`)
+supplies a View rectangle and zoom through `WorldView.viewZoom`; the default
+(used by the wallpaper and Arrangement mode) is 1. Zooming scales the projection
+inside the window-sized view, so it neither resizes the window nor regenerates
+the World, and any bodies outside the generation area are drawn by the same
+view/clip rule over the deep-field background.
+
 ## Build & run
 
 ```bash
@@ -58,6 +109,7 @@ cmake --build build --target galactic-chaos-viewer
 ./build/galactic-chaos-viewer --layout dual-4k-seam
 ./build/galactic-chaos-viewer --layout runtime/viewer/layouts/dual-4k-seam.json
 ./build/galactic-chaos-viewer --seed 4711
+./build/galactic-chaos-viewer --single-window
 ```
 
 `--layout` takes a JSON file path (relative or absolute) or a bare layout
@@ -65,7 +117,9 @@ name; a bare name resolves against your saved layouts
 (`~/.local/state/galactic-chaos-viewer/layouts/`) first, then the committed
 examples in `runtime/viewer/layouts/`. The binary is **not installed** and is
 not a ctest (it needs a display). A pure-QML smoke test (`render-viewerload`)
-runs offscreen in the normal test lane.
+runs offscreen in the normal test lane; `viewer-single-window` covers the
+Single-window projection, controls and World continuity over the in-process
+engine.
 
 ## Visual prototype
 
@@ -161,7 +215,9 @@ presentation intervals.
   --warmup 1 --duration 8
 ```
 
-## Controls
+## Controls (Arrangement mode)
+
+Single-window controls are listed under [Single-window mode](#single-window-mode).
 
 | Where | What |
 | --- | --- |
@@ -226,11 +282,14 @@ and overlaps are resolved on load, so no hand-edited file can wedge the UI.
 
 | File | Role |
 | --- | --- |
-| `main.cpp` | QGuiApplication + engine, `--layout/--seed/--qml`, context property wiring |
+| `main.cpp` | QGuiApplication + engine, `--layout/--seed/--qml/--single-window`, context property wiring |
 | `arrangement.h/.cpp` | Qt-free Arrangement: committed/provisional geometry, snap/drop/cancel, ids/cap, nearest-valid bulk repair |
 | `viewerworld.h/.cpp` | The Qt adapter: World regeneration on committed changes (250 ms debounce), 30 Hz publishes, layout persistence |
-| `viewer.qml` | Window root: tool panel, arrangement canvas, pan/zoom/fit |
+| `viewer.qml` | Arrangement-mode window root: tool panel, arrangement canvas, pan/zoom/fit |
 | `VirtualOutput.qml` | One virtual output: hosts the shipped `WorldView` (see `package/contents/ui/components/`); badge, selection frame, gestures |
+| `singlewindow.qml` | Single-window-mode Window root: native decorated resizable window, restored 1280×800 fit to work area, one `SingleWindowView` |
+| `SingleWindowView.qml` | Single-window host: one shared `WorldView`, View centre/zoom, pan/zoom/reset and speed controls |
+| `SingleWindowView.js` | Single-window projection, pan, zoom-anchor, clamp and speed-factor maths |
 | `PanelButton.qml` | Flat tool button (plain QtQuick — no Controls dependency) |
 | `layouts/*.json` | Committed example arrangements |
 

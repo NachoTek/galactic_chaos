@@ -23,6 +23,8 @@ Item {
     property int qualityLevel: 0
     property real viewX: 0
     property real viewY: 0
+    // Pixels per World unit; 1 is the wallpaper's original projection.
+    property real viewZoom: 1
 
     readonly property int drawnCount: _drawnCount
     property int _drawnCount: 0
@@ -101,7 +103,7 @@ Item {
     }
 
     function recompute() {
-        var n = 0, w = width, h = height
+        var n = 0, w = width / viewZoom, h = height / viewZoom
         for (var i = 0; i < objects.length; ++i) {
             var o = objects[i]
             if (!isCloud(o.kind))
@@ -118,6 +120,7 @@ Item {
     onQualityLevelChanged: recompute()
     onViewXChanged: recompute()
     onViewYChanged: recompute()
+    onViewZoomChanged: { recompute(); if (selfPainting) canvas.requestPaint() }
     onWidthChanged: { recompute(); if (selfPainting) canvas.requestPaint() }
     onHeightChanged: { recompute(); if (selfPainting) canvas.requestPaint() }
 
@@ -194,6 +197,12 @@ Item {
     // owns the surface: this layer's own, or the composition's merged object
     // surface (#29). Draw order and the additive composite stay the layer's.
     function paintContent(c, w, h) {
+        var zoom = (layer.viewZoom !== 1 && typeof c.scale === "function") ? layer.viewZoom : 1
+        if (zoom !== 1) {
+            c.save()
+            c.scale(zoom, zoom)
+        }
+        var viewW = w / zoom, viewH = h / zoom
         c.globalCompositeOperation = "lighter"
 
         var level = layer.qualityLevel
@@ -203,17 +212,17 @@ Item {
         for (var i = 0; i < layer.objects.length; ++i) {
             var o = layer.objects[i]
             var lx = o.x - layer.viewX, ly = o.y - layer.viewY
-            if (o.lightOpacity > 0 && ViewClip.draws(lx, ly, o.lightRadius, w, h)
+            if (o.lightOpacity > 0 && ViewClip.draws(lx, ly, o.lightRadius, viewW, viewH)
                     && paintGalaxyLight(c, o, lx, ly))
                 ++textures
             if (o.diffuseRadius > 0 && level <= 1
-                    && ViewClip.draws(lx, ly, o.diffuseRadius, w, h)) {
+                    && ViewClip.draws(lx, ly, o.diffuseRadius, viewW, viewH)) {
                 var tint = o.diffuseR === undefined ? layer.colorOf(o)
                     : {r: o.diffuseR, g: o.diffuseG, b: o.diffuseB}
                 paintGlow(c, lx, ly, o.diffuseRadius, tint, o.brightness * 0.34)
                 ++gradients
             }
-            if (!layer.isCloud(o.kind) || !layer.drawsIn(o, lx, ly, w, h))
+            if (!layer.isCloud(o.kind) || !layer.drawsIn(o, lx, ly, viewW, viewH))
                 continue
 
             var radius = (o.radius !== undefined ? o.radius : 20) * layer.spread
@@ -255,6 +264,8 @@ Item {
         }
 
         c.globalCompositeOperation = "source-over"
+        if (zoom !== 1)
+            c.restore()
         layer._gradientCount = gradients
         layer._texturedDrawCount = textures
         ++layer.paintCount

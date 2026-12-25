@@ -7,6 +7,7 @@
 // property. No D-Bus, no Plasma session: see runtime/viewer/README.md.
 //
 // usage: galactic-chaos-viewer [--layout FILE] [--seed N] [--qml FILE]
+//        galactic-chaos-viewer --single-window [--seed N] [--qml FILE]
 #include "core/visualscene.h"
 #include "render/densestarfield.h"
 #include "viewerworld.h"
@@ -17,12 +18,16 @@
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QScreen>
 #include <QUrl>
 
 #include <cstdio>
 
 #ifndef GC_VIEWER_QML
 #define GC_VIEWER_QML "viewer.qml"
+#endif
+#ifndef GC_VIEWER_SINGLEWINDOW_QML
+#define GC_VIEWER_SINGLEWINDOW_QML "singlewindow.qml"
 #endif
 
 // --layout accepts a real path (relative or absolute) or a bare layout name.
@@ -56,14 +61,21 @@ int main(int argc, char *argv[])
     parser.setApplicationDescription(
         QStringLiteral("Galactic Chaos virtual-desktop viewer: the shipped "
                        "wallpaper composition, N simulated monitors, no "
-                       "Plasma session."));
+                       "Plasma session; --single-window hosts one View of the "
+                       "running default World in one window."));
     parser.addHelpOption();
     const QCommandLineOption layoutOption(
         QStringLiteral("layout"),
         QStringLiteral("Load a layout on start: a JSON file path, or a bare "
                        "name resolved against your saved layouts and the "
-                       "committed examples in runtime/viewer/layouts/."),
+                       "committed examples in runtime/viewer/layouts/. "
+                       "Rejected together with --single-window."),
         QStringLiteral("name-or-file"));
+    const QCommandLineOption singleWindowOption(
+        QStringLiteral("single-window"),
+        QStringLiteral("Open one native resizable window showing one View of "
+                       "the running default 1920x1080 World (no Arrangement "
+                       "UI; cannot be combined with --layout)."));
     const QCommandLineOption seedOption(QStringLiteral("seed"),
                                         QStringLiteral("World seed (default 24301)."),
                                         QStringLiteral("n"));
@@ -79,11 +91,20 @@ int main(int argc, char *argv[])
     const QCommandLineOption qualityOption(QStringLiteral("quality"),
         QStringLiteral("Prototype quality (0 full, 1 balanced, 2 low, -1 adaptive)."),
         QStringLiteral("level"), QStringLiteral("0"));
-    parser.addOptions({layoutOption, seedOption, qmlOption, densityOption, sceneOption, qualityOption});
+    parser.addOptions({layoutOption, singleWindowOption, seedOption, qmlOption,
+                       densityOption, sceneOption, qualityOption});
     parser.process(app);
 
-    const QString qmlPath = parser.isSet(qmlOption) ? parser.value(qmlOption)
-                                                    : QStringLiteral(GC_VIEWER_QML);
+    const bool singleWindow = parser.isSet(singleWindowOption);
+    if (singleWindow && parser.isSet(layoutOption)) {
+        std::fprintf(stderr, "viewer: --layout cannot be combined with --single-window\n");
+        return 2;
+    }
+
+    const QString qmlPath = parser.isSet(qmlOption)
+        ? parser.value(qmlOption)
+        : (singleWindow ? QStringLiteral(GC_VIEWER_SINGLEWINDOW_QML)
+                        : QStringLiteral(GC_VIEWER_QML));
 
     ViewerWorld world;
     if (parser.isSet(layoutOption)) {
@@ -128,6 +149,10 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty(QStringLiteral("viewerWorld"), &world);
     engine.rootContext()->setContextProperty(QStringLiteral("viewerQuality"),
         density > 0 || parser.isSet(qualityOption) ? quality : -1);
+    if (singleWindow && app.primaryScreen()) {
+        engine.rootContext()->setContextProperty(QStringLiteral("viewerWorkArea"),
+            app.primaryScreen()->availableGeometry().size());
+    }
     engine.load(QUrl::fromLocalFile(qmlPath));
     if (engine.rootObjects().isEmpty()) {
         std::fprintf(stderr, "viewer: failed to load %s\n", qPrintable(qmlPath));

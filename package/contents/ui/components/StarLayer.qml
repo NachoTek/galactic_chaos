@@ -31,6 +31,8 @@ Item {
     // item's size it is the view the clip rule tests against.
     property real viewX: 0
     property real viewY: 0
+    // Pixels per World unit; 1 is the wallpaper's original projection.
+    property real viewZoom: 1
     // Additional global sprite scaling for wallpaper readability. Simulation
     // radii are logical world units and can be sub-pixel; a boost keeps the
     // swarm legible without changing the model.
@@ -100,7 +102,9 @@ Item {
 
     function recompute() {
         var n = 0
-        var w = width, h = height
+        // The visible World rectangle is size / zoom when the projection is
+        // scaled into a fixed-size window.
+        var w = width / viewZoom, h = height / viewZoom
         for (var i = 0; i < objects.length; ++i) {
             var o = objects[i]
             if (!isStarLike(o.kind))
@@ -117,6 +121,7 @@ Item {
     onQualityLevelChanged: recompute()
     onViewXChanged: recompute()
     onViewYChanged: recompute()
+    onViewZoomChanged: { recompute(); if (selfPainting) canvas.requestPaint() }
     onWidthChanged: { recompute(); if (selfPainting) canvas.requestPaint() }
     onHeightChanged: { recompute(); if (selfPainting) canvas.requestPaint() }
     Component.onCompleted: recompute()
@@ -133,6 +138,15 @@ Item {
     function paintContent(c, w, h) {
         if (!paintEnabled)
             return
+        // With a zoom, draw World-unit coordinates through a scaled context;
+        // clip counts the visible World rectangle size / zoom. A recording
+        // context without a scale stays on the zoom-1 path.
+        var zoom = (layer.viewZoom !== 1 && typeof c.scale === "function") ? layer.viewZoom : 1
+        if (zoom !== 1) {
+            c.save()
+            c.scale(zoom, zoom)
+        }
+        var viewW = w / zoom, viewH = h / zoom
         c.globalCompositeOperation = "lighter"
 
         var scale = layer.effectiveScale
@@ -143,7 +157,7 @@ Item {
             if (!layer.isStarLike(o.kind))
                 continue
             var lx = o.x - layer.viewX, ly = o.y - layer.viewY
-            if (!layer.drawsIn(o, lx, ly, w, h))
+            if (!layer.drawsIn(o, lx, ly, viewW, viewH))
                 continue
 
             var r = o.radius !== undefined ? o.radius : 0.8
@@ -187,6 +201,8 @@ Item {
 
         c.globalAlpha = 1
         c.globalCompositeOperation = "source-over"
+        if (zoom !== 1)
+            c.restore()
         ++layer.paintCount
         layer.painted()
     }

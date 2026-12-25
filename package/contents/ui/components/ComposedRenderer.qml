@@ -36,6 +36,8 @@ Item {
     // World -> local view offset (subtracted from object coordinates).
     property real viewX: 0
     property real viewY: 0
+    // Pixels per World unit; 1 keeps the wallpaper's original projection.
+    property real viewZoom: 1
 
     // -1 = let FrameMeter decide (autoQuality applies); 0..2 = pinned level.
     property int qualityPin: -1
@@ -97,6 +99,7 @@ Item {
         qualityLevel: comp.activeQuality
         viewX: comp.viewX
         viewY: comp.viewY
+        viewZoom: comp.viewZoom
     }
 
     NebulaLayer {
@@ -106,6 +109,7 @@ Item {
         objects: comp.objects
         viewX: comp.viewX
         viewY: comp.viewY
+        viewZoom: comp.viewZoom
         qualityLevel: comp.activeQuality
         selfPainting: false
     }
@@ -116,6 +120,7 @@ Item {
         objects: comp.objects
         viewX: comp.viewX
         viewY: comp.viewY
+        viewZoom: comp.viewZoom
         qualityLevel: comp.activeQuality
         voidColor: background.bottomColor
         selfPainting: false
@@ -127,6 +132,7 @@ Item {
         objects: comp.objects
         viewX: comp.viewX
         viewY: comp.viewY
+        viewZoom: comp.viewZoom
         qualityLevel: comp.activeQuality
         paintEnabled: comp.paintEnabled
         selfPainting: false

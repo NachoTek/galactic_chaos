@@ -12,6 +12,8 @@ Item {
     property int qualityLevel: 0
     property real viewX: 0
     property real viewY: 0
+    // Pixels per World unit; the deep field follows the projection's scale.
+    property real viewZoom: 1
     property color topColor: "#0a1024"
     property color bottomColor: "#04060c"
     // The colour black holes punch their horizon to; keep in sync with
@@ -88,5 +90,6 @@ Item {
         anchors.fill: parent
         viewX: layer.viewX
         viewY: layer.viewY
+        viewZoom: layer.viewZoom
     }
 }

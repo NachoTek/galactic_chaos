@@ -10,11 +10,22 @@
 class DenseStarField : public QQuickItem
 {
     Q_OBJECT
+    Q_PROPERTY(qreal viewZoom READ viewZoom WRITE setViewZoom NOTIFY viewZoomChanged)
 public:
     explicit DenseStarField(QQuickItem *parent = nullptr) : QQuickItem(parent)
     {
         setFlag(ItemHasContents);
         setObjectName(QStringLiteral("denseStarField"));
+    }
+
+    qreal viewZoom() const { return viewZoom_; }
+    void setViewZoom(qreal zoom)
+    {
+        if (!(zoom > 0.0) || qFuzzyCompare(viewZoom_, zoom))
+            return;
+        viewZoom_ = zoom;
+        emit viewZoomChanged();
+        update();
     }
 
     Q_INVOKABLE void setFrame(const QByteArray &points, qreal viewX, qreal viewY)
@@ -52,7 +63,8 @@ protected:
         for (int i = 0; i < count; ++i) {
             gc::StarPoint point;
             std::memcpy(&point, points_.constData() + i * sizeof(point), sizeof(point));
-            vertex++->set(float(point.x - viewX_), float(point.y - viewY_),
+            vertex++->set(float((point.x - viewX_) * viewZoom_),
+                          float((point.y - viewY_) * viewZoom_),
                           point.red, point.green, point.blue, point.alpha);
         }
         geometry->markVertexDataDirty();
@@ -60,8 +72,12 @@ protected:
         return node;
     }
 
+signals:
+    void viewZoomChanged();
+
 private:
     QByteArray points_;
     qreal viewX_ = 0;
     qreal viewY_ = 0;
+    qreal viewZoom_ = 1;
 };
