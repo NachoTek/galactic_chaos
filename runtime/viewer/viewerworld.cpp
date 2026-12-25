@@ -12,7 +12,7 @@
 #include "core/topology.h"
 #include "core/viewmodel.h"
 #include "core/visualscene.h"
-#include "render/starpoints.h"
+#include "render/denseframe.h"
 
 #include "worldservice/simhost.h"
 
@@ -215,22 +215,19 @@ void ViewerWorld::publish()
         targetSeconds_ = world_->elapsedSeconds();
     }
     const galactic::RenderFrame frame = galactic::buildViewModel(*world_);
-    objects_.clear();
-    starPoints_.clear();
     objectCount_ = int(frame.objects.size() + frame.clouds.size());
-    if (nativeStars())
-        starPoints_.reserve(qsizetype(frame.objects.size() * sizeof(gc::StarPoint)));
-    for (const galactic::RenderObject &object : frame.objects) {
-        if (nativeStars() && object.kind == galactic::RenderKind::Star) {
-            gc::appendStarPoint(starPoints_, object.x, object.y, object.brightness,
-                                object.red, object.green, object.blue);
-            if (object.diffuseRadius <= 0.0)
-                continue;
-        }
-        objects_.push_back(gc::objectToMap(object));
+    if (nativeStars()) {
+        gc::DenseFrame prepared = gc::prepareDenseFrame(frame);
+        starPoints_ = std::move(prepared.starPoints);
+        objects_ = std::move(prepared.canvasObjects);
+    } else {
+        objects_.clear();
+        starPoints_.clear();
+        for (const galactic::RenderObject &object : frame.objects)
+            objects_.push_back(gc::objectToMap(object));
+        for (const galactic::RenderObject &cloud : frame.clouds)
+            objects_.push_back(gc::objectToMap(cloud));
     }
-    for (const galactic::RenderObject &cloud : frame.clouds)
-        objects_.push_back(gc::objectToMap(cloud));
     emit objectsChanged();
 }
 

@@ -16,7 +16,13 @@ include(KDEInstallDirs6)
 include(KDECMakeSettings)
 set(CMAKE_AUTOMOC ON)
 find_package(Qt6 REQUIRED COMPONENTS Core DBus Qml Quick QuickTest)
-add_executable(galactic-chaos-worldservice src/worldservice/main.cpp src/worldservice/service.cpp)
+# The WorldService QObject as a static library, linked by the service binary
+# and adapter-level tests that drive it directly.
+add_library(galacticchaos-service STATIC
+    src/worldservice/service.cpp
+    src/worldservice/service.h)
+target_link_libraries(galacticchaos-service PUBLIC galacticchaos-simhost Qt6::DBus)
+add_executable(galactic-chaos-worldservice src/worldservice/main.cpp)
 target_link_libraries(galactic-chaos-worldservice PRIVATE Qt6::Core Qt6::DBus)
 # Service-side simulation adapter (consumes the Qt-free core as-is), wired
 # below once the galactic-core target exists.
@@ -139,14 +145,16 @@ install(DIRECTORY package/ DESTINATION ${KDE_INSTALL_DATADIR}/plasma/wallpapers/
 # Service-side adapter as a static library: links the Qt-free core and Qt6::Core.
 # Consumed by the WorldService executable, its tests, the frame probe and the
 # viewer, so the render mapping lives in exactly one place.
-add_library(galacticchaos-simhost STATIC src/worldservice/simhost.cpp)
+add_library(galacticchaos-simhost STATIC
+    src/worldservice/simhost.cpp
+    src/render/denseframe.cpp)
 target_link_libraries(galacticchaos-simhost PUBLIC galactic-core Qt6::Core)
 target_include_directories(galacticchaos-simhost PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_features(galacticchaos-simhost PUBLIC cxx_std_17)
 
 # Ticket #20: the WorldService hosts the real core simulation. The
 # service-side adapter comes from the galacticchaos-simhost static library.
-target_link_libraries(galactic-chaos-worldservice PRIVATE galacticchaos-simhost)
+target_link_libraries(galactic-chaos-worldservice PRIVATE galacticchaos-service)
 
 # Performance / payload sanity: step 1200 fixed ticks (10 simulated seconds),
 # publish at ~30 Hz and print objects, ticks/s, CPU time and payload estimate.
@@ -191,14 +199,32 @@ target_link_libraries(worldservice-viewer-parity PRIVATE galacticchaos-simhost)
 target_compile_features(worldservice-viewer-parity PRIVATE cxx_std_17)
 add_test(NAME worldservice-viewer-parity COMMAND worldservice-viewer-parity)
 
+# Dense Frame preparation: the shared module pins the Star/Canvas split, and
+# the real ViewerWorld and WorldService publishers agree on Star point bytes
+# and the ordered Canvas object list at the same dense World and capture tick.
+add_executable(worldservice-dense-frame-parity
+    tests/test_dense_frame.cpp
+    runtime/viewer/viewerworld.cpp
+    runtime/viewer/viewerworld.h)
+target_include_directories(worldservice-dense-frame-parity PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/core
+    ${CMAKE_CURRENT_SOURCE_DIR}/runtime/viewer)
+target_link_libraries(worldservice-dense-frame-parity PRIVATE
+    galacticchaos-service Qt6::Gui)
+target_compile_features(worldservice-dense-frame-parity PRIVATE cxx_std_17)
+add_test(NAME worldservice-dense-frame-parity COMMAND worldservice-dense-frame-parity)
+# The test reads SnapshotRender in process. A disabled address prevents
+# session bus autolaunch and keeps the test off any inherited session bus.
+set_tests_properties(worldservice-dense-frame-parity PROPERTIES
+    TIMEOUT 120
+    ENVIRONMENT "DBUS_SESSION_BUS_ADDRESS=disabled:")
+
 # --- v1.1 topology activation ------------------------------------------------
 # Adapter level: a service with no configured topology defers and then generates
 # exactly from the first client's SetTopology() union (no session bus needed).
-add_executable(worldservice-topology-defer
-    tests/worldservice_topology_defer.cpp
-    src/worldservice/service.cpp)
+add_executable(worldservice-topology-defer tests/worldservice_topology_defer.cpp)
 target_include_directories(worldservice-topology-defer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/core)
-target_link_libraries(worldservice-topology-defer PRIVATE galacticchaos-simhost Qt6::DBus)
+target_link_libraries(worldservice-topology-defer PRIVATE galacticchaos-service)
 target_compile_features(worldservice-topology-defer PRIVATE cxx_std_17)
 add_test(NAME worldservice-topology-defer COMMAND worldservice-topology-defer)
 

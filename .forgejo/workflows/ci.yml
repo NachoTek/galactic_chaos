@@ -98,7 +98,8 @@ jobs:
                    worldservice-lifecycle-live \
                    worldservice-topology-defer worldservice-activation installed-visual-smoke \
                    worldservice-owner-rejection runtime-harness-selftest \
-                   worldservice-resume \
+                   worldservice-resume worldservice-viewer-parity \
+                   worldservice-dense-frame-parity \
                    render-starlayer render-nebulalayer render-centralmasslayer \
                    render-backgroundlayer render-framemeter render-composition \
                    render-composedrenderer render-worldview; do

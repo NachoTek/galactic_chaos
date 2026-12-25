@@ -1,4 +1,5 @@
 #include "worldservice/service.h"
+#include "render/denseframe.h"
 #include "render/starpoints.h"
 
 #include <QDataStream>
@@ -510,25 +511,14 @@ void WorldService::sendRenderFrame(double now)
 
 void WorldService::updateRenderFrame()
 {
-    // Serialize native points directly from the same projection as the
-    // Viewer. Only Canvas objects need QVariant maps on this path.
+    // Prepare native points directly from the same projection as the Viewer
+    // through the shared dense Frame module.
     const auto frame = galactic::buildViewModel(m_sim->world());
     m_renderTick = frame.tick;
     m_renderElapsedUsec = static_cast<qulonglong>(frame.elapsedSeconds * 1.0e6);
-    m_starPoints.clear();
-    m_starPoints.reserve(frame.objects.size() * sizeof(gc::StarPoint));
-    m_sceneObjects.clear();
-    for (const auto &object : frame.objects) {
-        if (object.kind == galactic::RenderKind::Star) {
-            gc::appendStarPoint(m_starPoints, object.x, object.y, object.brightness,
-                                object.red, object.green, object.blue);
-            if (object.diffuseRadius <= 0.0)
-                continue;
-        }
-        m_sceneObjects.append(gc::objectToMap(object));
-    }
-    for (const auto &cloud : frame.clouds)
-        m_sceneObjects.append(gc::objectToMap(cloud));
+    gc::DenseFrame prepared = gc::prepareDenseFrame(frame);
+    m_starPoints = std::move(prepared.starPoints);
+    m_sceneObjects = std::move(prepared.canvasObjects);
 }
 
 void WorldService::record(const gc::PublishFrame &frame)
