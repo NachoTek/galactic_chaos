@@ -1,0 +1,11 @@
+[Unit]
+Description=Galactic Chaos Forgejo CI webhook relay
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/bash %h/.t3/forgejo-ci-dry-run/relay/start-relay.sh
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target
