@@ -12,8 +12,9 @@ This script speaks the same frozen v1 protocol (`Snapshot`, `QueryDelta`,
 path / interface, but publishes a fixed object set. It is a test fixture, not
 the production service; the harness only uses it for the image-coverage check.
 """
+import argparse
+import json
 import struct
-import sys
 
 import dbus
 import dbus.mainloop.glib
@@ -24,21 +25,33 @@ BUS = "org.nachotek.GalacticChaos.WorldService"
 PATH = "/org/nachotek/GalacticChaos/World"
 IFACE = "org.nachotek.GalacticChaos.World1"
 
-# Probe objects in signed logical World coordinates. The default nested layout
-# is two 1280x800 outputs at (0,0) and (1280,0), so the seam is world x=1280.
-#   left  (red)   x=300  -> only the left containment
-#   left2 (red)   x=900, y=650
-#   right (green) x=2260 -> only the right containment
-#   right2(green) x=1900, y=650
-#   seam  (white) x=1280, radius 40 -> straddles the seam, visible on both
-PROBES = [
-    # id, kind, x, y, radius, brightness, r, g, b
-    ("probe-left", "star", 300.0, 300.0, 14.0, 1.0, 1.0, 0.12, 0.12),
-    ("probe-left2", "star", 900.0, 650.0, 14.0, 1.0, 1.0, 0.12, 0.12),
-    ("probe-right", "star", 2260.0, 300.0, 14.0, 1.0, 0.12, 1.0, 0.12),
-    ("probe-right2", "star", 1900.0, 650.0, 14.0, 1.0, 0.12, 1.0, 0.12),
-    ("probe-seam", "star", 1280.0, 300.0, 60.0, 1.0, 1.0, 1.0, 1.0),
-]
+def probe_layout(topology):
+    left, right = sorted(topology, key=lambda view: view["x"])
+    seam = right["x"]
+    top = max(left["y"], right["y"])
+    bottom = min(view["y"] + view["height"] for view in (left, right))
+    if left["x"] + left["width"] != seam or bottom - top < 240:
+        raise ValueError("slicing probes need two horizontally adjacent Views")
+    marker_y = top + (bottom - top) * 0.375
+    probes = []
+    for view, side, colour in ((left, "left", "red"), (right, "right", "green")):
+        for suffix, fx, fy in (("", 0.25, 0.375), ("2", 0.7, 0.8125)):
+            probes.append(dict(id=f"probe-{side}{suffix}", view=view["id"],
+                               x=view["x"] + fx * view["width"],
+                               y=view["y"] + fy * view["height"], colour=colour))
+    return dict(views=[left, right], probes=probes, marker=dict(x=seam, y=marker_y))
+
+
+def probe_objects(layout, misposition):
+    colours = {"red": (1, 0.12, 0.12), "green": (0.12, 1, 0.12)}
+    for probe in layout["probes"]:
+        x = probe["x"]
+        if misposition and probe["id"] == "probe-right2":
+            x = layout["marker"]["x"] - 100
+        yield object_dict((probe["id"], "star", x, probe["y"], 14, 1,
+                           *colours[probe["colour"]]))
+    marker = layout["marker"]
+    yield object_dict(("probe-seam", "star", marker["x"], marker["y"], 60, 1, 1, 1, 1))
 
 
 def object_dict(spec):
@@ -60,11 +73,11 @@ def object_dict(spec):
 
 
 class ProbeWorld(dbus.service.Object):
-    def __init__(self, bus):
+    def __init__(self, bus, objects=()):
         super().__init__(bus, PATH)
         self.speed = 1.0
         self.tick = 1
-        self.objects = [object_dict(spec) for spec in PROBES]
+        self.objects = list(objects)
 
     def _snapshot(self):
         return dbus.Dictionary(
@@ -150,7 +163,6 @@ class DenseSeamWorld(ProbeWorld):
 
     def __init__(self, bus):
         super().__init__(bus)
-        self.objects = []
         self.points = dbus.ByteArray(b"")
 
     @dbus.service.method(IFACE, in_signature="", out_signature="a{sv}")
@@ -182,18 +194,31 @@ class DenseSeamWorld(ProbeWorld):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--topology", type=argparse.FileType())
+    mode.add_argument("--dense-seam", action="store_true")
+    parser.add_argument("--layout-out", type=argparse.FileType("w"))
+    parser.add_argument("--misposition", action="store_true")
+    args = parser.parse_args()
+    if args.topology is not None:
+        layout = probe_layout(json.load(args.topology))
+        if args.layout_out:
+            json.dump(layout, args.layout_out, indent=2)
+            args.layout_out.close()
+
     dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
     bus = dbus.SessionBus()
     # Keep the BusName alive: a dropped reference releases the well-known name.
     global _NAME
     _NAME = dbus.service.BusName(BUS, bus)
-    if sys.argv[1:] == ["--dense-seam"]:
+    if args.dense_seam:
         world = DenseSeamWorld(bus)
         print("probe-worldservice: ready for held dense seam frames", flush=True)
     else:
-        world = ProbeWorld(bus)
-        print(f"probe-worldservice: publish {len(world.objects)} fixed probe objects, seam x=1280")
-    sys.stderr.flush()
+        world = ProbeWorld(bus, probe_objects(layout, args.misposition))
+        for obj in world.objects:
+            print(f"{obj['id']}: x={obj['x']} y={obj['y']}", flush=True)
     GLib.MainLoop().run()
 
 

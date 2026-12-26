@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "project": "galactic-chaos",
+  "profiles": {
+    "desktop": {
+      "description": "Native suite and both Viewer window hosts",
+      "checks": [
+        {"id": "native-suite", "command": ["bash", "runtime/verify-outcomes.sh", "native"], "timeout": 1200},
+        {"id": "viewer-windows", "command": ["bash", "runtime/verify-outcomes.sh", "viewer"], "timeout": 1200}
+      ]
+    },
+    "cli": {
+      "description": "Viewer command-line contract and known layout seed defect",
+      "checks": [
+        {"id": "viewer-cli", "command": ["bash", "runtime/verify-outcomes.sh", "cli"], "timeout": 1200},
+        {"id": "viewer-seed-roundtrip", "command": ["bash", "runtime/verify-outcomes.sh", "seed-roundtrip"], "required": false, "timeout": 1200}
+      ]
+    },
+    "visual-design": {
+      "description": "Installed render components, dense Frame parity and synthetic seam",
+      "checks": [
+        {"id": "render-contracts", "command": ["bash", "runtime/verify-outcomes.sh", "visual"], "timeout": 1200}
+      ]
+    },
+    "animation": {
+      "description": "Installed wallpaper across two nested Wayland outputs",
+      "checks": [
+        {"id": "nested-plasma-dual-1080p", "command": ["bash", "runtime/verify-outcomes.sh", "nested", "2", "--check-missing-module"], "timeout": 1200}
+      ]
+    }
+  }
+}

@@ -45,9 +45,17 @@ runtime/nested-plasma-check.sh --outputs 2 --no-build
 # a different virtual geometry / HiDPI attempt
 runtime/nested-plasma-check.sh --width 1920 --height 1080 --scale 2
 
-# negative control: the same run with the simulation frozen must FAIL only the
-# visible-motion checks (proof that the motion check can fail)
-runtime/nested-plasma-check.sh --outputs 2 --motion-speed 0.01 --no-build
+# Slicing at the smaller target
+bash runtime/verify-outcomes.sh nested 2 --width 1280 --height 800 --slice-only
+
+# The frozen control must fail its visible-motion assertions
+bash runtime/verify-outcomes.sh nested 2 --freeze-motion --no-build
+
+# Slicing negative control (expected nonzero verdict)
+bash runtime/verify-outcomes.sh nested 2 --misposition-probe --slice-only --no-build
+
+# Exercise the staged import and its missing-module control
+bash runtime/verify-outcomes.sh nested 2 --check-missing-module
 
 # #16 presented-frame pacing of the composed renderer (3 sizes x real/stress)
 runtime/measure-paced-frames.sh
@@ -107,11 +115,11 @@ Evidence lands in `runtime/evidence/<UTC timestamp>/` (git-ignored):
 | `kpackagetool-list.log` | `kpackagetool6 --type=Plasma/Wallpaper --list` in the isolated data dir |
 | `containment-<screen>.png` | real containment images, grabbed by Plasma itself |
 | `motion-before-<screen>.png`, `motion-after-<screen>.png` | the two real containment captures, one motion window apart |
-| `motion-<screen>.log` | per-view changed-fraction and out-of-place-displacement numbers for the motion check |
+| `motion-before.json`, `motion-after.json` | captured World objects and the render tick each View acknowledged |
+| `motion-<screen>.log` | measured displacement and correlation of visible, tracked World features |
 | `kscreen-outputs.txt`, `kscreen-names.txt`, `screen-names.txt` | kscreen-doctor output names vs the Qt probe names (TOPOLOGY is the authority) |
-| `real-seam.txt`, `real-seam.log` | the real simulated body chosen for the seam crossing: id, kind, tick, world x/y, offset, held speed |
+| `real-seam.log`, `real-seam-pixels.log` | live body identity, World coordinates, render tick before and after the captures, and seam pixel checks |
 | `real-seam-<screen>.png` | the two real containment images captured at that frozen tick |
-| `real-seam-pixels.log` | per-side pixel counts, peaks, centroids and the same-y assertion |
 | `settings-probe.log` | the settings-page test run |
 | `installed-import.log` | the direct directory-import proof run against the installed package |
 | `probes/` | the staged probes; `probes/../package` symlinks the installed KPackage |
@@ -157,21 +165,15 @@ Evidence lands in `runtime/evidence/<UTC timestamp>/` (git-ignored):
   intersects there. Correct views occupy disjoint World regions (0 % overlap);
   comparing at the same *local* pixel would be misleading because different
   objects can sit at the same local position in different views.
-- **real-body seam crossing (acceptance evidence)** — the probe-phase slicing
-  proof uses *fixture* objects. `real-seam-crossing.py` instead fast-forwards
-  the live, seeded World with the service's own `SetSpeed` (the same additive
-  method the debug settings page uses) until a real simulation body — a star,
-  central mass or black hole published by the one World — is closing on the
-  seam and within a few pixels of it. It drops the speed to a near-freeze, and
-  the harness grabs both containment images at that tick.
-  `check-real-seam.py` then asserts by pixels that the body's sliver is drawn
-  at the right edge of the left view and at the left edge of the right view, at
-  the same y, matching the World y the service reported. The seam is crossed by
-  *bounds overlap*: the star layer draws anything whose glow extent overlaps a
-  view, each Canvas clipping to its own half-open rectangle, so the two slivers
-  are two halves of one body. The search window is bounded in *simulated*
-  seconds; if no body enters the band the check records `SKIP` with the reason
-  and never invents a pass.
+- **real-body seam crossing** — the dual-1080p reference holds the live
+  seeded World at render tick 5386. Other geometries search live Frames for a
+  central mass or black hole near the edge. The runner requires both Views to
+  acknowledge painting the held tick and reads the same service render tick
+  before and after capture. The pixel checker compares both edges against
+  the reported body position. The search is bounded in wall time. A missing
+  candidate is a skip, and unsuccessful capture attempts fail the check. See
+  [#43](https://code.nachotek.com/NachoTek/galactic-chaos/issues/43) for the
+  remaining installed visual observations.
 - **startup speed (#22)** — the persisted `Speed` config is written through
   Plasma's scripting API (private config only), the nested shell is restarted,
   and the service's `speed` property must equal the persisted value without
@@ -182,19 +184,18 @@ Evidence lands in `runtime/evidence/<UTC timestamp>/` (git-ignored):
   `package/contents/ui/configGeneral.qml`, moves its config value, and the
   harness observes the service's `speed` property and the measured
   simulated-seconds-per-wall-second before and after.
-- **visible motion (real phase)** — the two real containment images are
-  captured again, `--motion-seconds` (default 5 s) of paced time apart at the
-  shipping speed. `check-motion.py` asserts that a threshold fraction of lit
-  pixels changed *and* that at least 10 % of the lit content in each frame has
-  no counterpart within 2 px in the other frame: bodies moved out of place,
-  which encoder noise and sub-pixel jitter cannot fake. With the simulation
-  frozen (`--motion-speed 0.01`) the frames stay in place and the two checks
-  FAIL — that run is the negative proof, not a skipped check.
-- **screen names (real phase)** — `kscreen-doctor -o` and the Qt output probe
-  are both logged (`screen-names.txt`); the wallpaper selects by
-  `QScreen::name`, so its own `TOPOLOGY` lines must name exactly the Qt-probed
-  screens. This is the authority chain for the live `DP-1` vs `DP-2`
-  observation.
+- **visible motion** — the runner timestamps two captures of each View and
+  records the live World state and the render tick painted by each View.
+  At the default speed, the two Frames are five simulated seconds apart.
+  `check-motion.py` matches a visible feature against its independently
+  reported displacement in World coordinates. The score must improve over
+  where the feature originally appeared. The decorative deep field can drift
+  independently of the World, so it does not supply the expected displacement.
+  Each run rejects an identical-frame pair. `--freeze-motion` holds the
+  World at the first capture tick for both grabs and must fail the motion check.
+- **screen names (real phase)** — `screen-names.txt` records kscreen-doctor and
+  Qt's output names. Each wallpaper root's `TOPOLOGY` entry must name a View
+  from the Qt report.
 
 ## Probes
 
@@ -217,9 +218,8 @@ Evidence lands in `runtime/evidence/<UTC timestamp>/` (git-ignored):
   slicing judgement).
 - `image-world-overlap.py` — World-space intersection of two containment
   images; the real-phase slicing judgement.
-- `real-seam-crossing.py` — fast-forwards the live seeded World with
-  `SetSpeed` until a real published body straddles the seam, freezes it, and
-  prints the chosen object's id/tick/world coordinates as key=value evidence.
+- `real-seam-crossing.py` — holds a live render tick and verifies that both
+  Views painted it before requesting the containment captures.
 - `check-real-seam.py` — pixel assertion that the same real body appears in
   both containment images at the same y.
 - `self-test.sh` — negative test for the durable-verdict contract: one injected

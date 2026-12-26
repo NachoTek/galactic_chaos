@@ -1,0 +1,71 @@
+# Galactic Chaos verification
+
+Use the NachoTek outcome standard in
+`~/repos/home-repo/verification/STANDARD.md`. A packaged wallpaper or Viewer
+workflow change is normally V3. Use V1 for a text-only change and V2 for a
+localized fix. Apply the universal criteria alongside desktop, CLI,
+visual-design and animation checks. The [initial baseline](docs/verification/baseline-2026-12-25.md)
+records the inherited behavior and links to open work.
+
+## Run the checks
+
+Run from the Galactic Chaos checkout. Install the [build prerequisites](README.md#requirements)
+plus Python 3 with NumPy, D-Bus and GNU coreutils. Window smoke needs Xvfb, xauth and
+xdotool. The installed session needs KWin Wayland, Plasma Shell,
+kpackagetool6, qdbus, gdbus, FFmpeg (ffmpeg and ffprobe), Python D-Bus and
+GObject bindings, and the Plasma QML modules. The native tests
+currently use `/usr/lib/qt6/bin/qmltestrunner`.
+
+```sh
+tool=~/repos/home-repo/verification/scripts/verify.py
+python3 "$tool" doctor --project .
+python3 "$tool" audit --project .
+python3 "$tool" validate-report --project .
+```
+
+Run an individual lane with `bash runtime/verify-outcomes.sh <lane>`, or
+pass `--profile desktop`, `cli`, `visual-design` or `animation` to the audit
+for diagnosis. The native lanes build in `.verification/build` with temporary
+XDG storage. The nested lane builds and installs under `runtime/build` and
+`runtime/stage`, starts a private compositor and session bus, then checks
+teardown. The wrapper also reaps bus-activated helpers in its private process
+group and keeps the transcript under `.verification/`. Run lanes serially within a checkout because each build directory is
+shared. Use a clean worktree for clean-head evidence. Run the core-only lane
+separately using the [headless engine commands](README.md#headless-engine) with
+`.verification/core-build` as the build directory.
+
+| Check ID | Lane and target | Input and expected outcome | Evidence |
+|---|---|---|---|
+| `native-suite` | `native`, Linux/Qt 6 offscreen | Run all registered CTests. Engine lifecycle, dust/cycle, topology, bridge, client recovery, Viewer controls and Arrangement persistence must pass. Expect 47 tests on the reference Plasma host and 45 under the current Ubuntu CI image. | CTest transcript, `.verification/build/Testing/Temporary/` |
+| `viewer-windows` | `viewer`, Xvfb at 1600×1000 | Launch the built Viewer in both modes at baseline density. Each must show one window. Single-window must start at 1280×800 and accept a resize to 1000×700. | Window count and geometry transcript |
+| `viewer-cli` | `cli`, Qt offscreen | Check help, mode conflict, malformed layout at a path with spaces, invalid seed and out-of-range density. Compare diagnostic and exit status. | Process transcript |
+| `viewer-seed-roundtrip` | `seed-roundtrip`, Qt offscreen | Start with seed `9007199254740993`, save a layout and reopen it in a fresh Viewer process. Both saved and reopened values must equal the input. Diagnostic until the [inherited defect](docs/verification/defect-drafts.md#viewer-layouts-round-large-seeds) is fixed. | Expected and actual file values |
+| `render-contracts` | `visual`, Qt offscreen | Assert installed assets/imports, renderer composition, deterministic dense publisher parity and standalone seam continuity. | CTest transcript |
+| `nested-plasma-dual-1080p` | `nested`, Plasma Wayland, 2×1920×1080 at 1× | Load the staged wallpaper through Plasma, start the service by activation, verify output slices and motion, change speed in settings, restart, and check teardown. Review individual results and skips. | `runtime/evidence/<UTC-run>/summary.txt`, bus and QML logs, containment captures, painted ticks and matched World features |
+
+## Target matrix and additional acceptance
+
+| Target | Required demonstration when affected |
+|---|---|
+| Ubuntu 24.04 Forgejo runner | The existing PR workflow must pass its inventory, install-scope and native checks on the reviewed head. |
+| Plasma 6.8.4 / Qt 6.12 reference environment | Run the nested two-output check. Also run one output for launch, settings, restart and motion changes. Use `bash runtime/verify-outcomes.sh nested 1` from a disposable checkout. For slicing changes also run `bash runtime/verify-outcomes.sh nested 2 --width 1280 --height 800 --slice-only` and the mispositioned-probe control. For motion-check changes, repeat with the documented frozen control in [runtime/README.md](runtime/README.md). |
+| Plasma 6.0 wallpaper QML contract floor | Build and launch the installed package on a floor-version environment for compatibility claims. Record the exact Qt and Plasma versions. |
+| Native Viewer window manager | Launch both modes. In Arrangement, exercise snap, cancel, portrait/DPR changes, save/relaunch/load and invalid layouts. In Single-window, replay pan, pointer-anchored wheel zoom, reset, native maximize/restore and output moves. Check that the View changes while the World keeps running. Capture a recording and state readback. |
+| Physical Wayland outputs and GPU | On an authorized test session, exercise 1×/2×, mixed DPR, negative origin, gaps, output hotplug, sleep/resume and fresh login. Capture exact output rectangles/raster sizes and a real body crossing. For performance, measure distinct rendered updates and pacing on one and two 1080p outputs with fixed seed, scene, quality and warmup. See [runtime measurements](runtime/README.md) and [performance notes](docs/render-performance.md). |
+| Seeded visual and lifecycle acceptance | Compare installed survey, passage, merger and dust-rich/poor pairs at matched seed/tick to the [Viewer reference frames](docs/visual-baseline/README.md). Record Big Bang opening/restart, late join, seam motion and quality degradation/recovery. Pause or reduced-motion behavior needs a product decision before it can be used as an acceptance criterion. |
+
+The test owner checks expected against actual for each applicable criterion.
+For a nested run, read the per-output logs and images. A skipped live seam
+observation leaves that criterion open. Run the same affected checks on the
+final build. Use fresh profiles and private buses for recovery and reruns.
+Stop and inspect teardown evidence before retrying a session that did not
+clean up. Use authorized disposable environments for package installation and
+hardware runs.
+
+Keep raw runs in `.verification/` and `runtime/evidence/` and retain each
+dated baseline summary. Audit reports are bound to the checkout and its
+changes. Validate the report after the final run. The project maintainer
+owns review and retention decisions. Retain sanitized evidence through review
+and any project retention window. If sharing is authorized, record the review
+location and expiry in the issue or PR. Use the Forgejo issue template to
+capture observable criteria and evidence links.

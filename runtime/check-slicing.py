@@ -26,15 +26,6 @@ import json
 import subprocess
 import sys
 
-# Must match runtime/probe-worldservice.py.
-PROBES = [
-    ("probe-left", 300.0, 300.0, "red"),
-    ("probe-left2", 900.0, 650.0, "red"),
-    ("probe-right", 2260.0, 300.0, "green"),
-    ("probe-right2", 1900.0, 650.0, "green"),
-    ("probe-seam", 1280.0, 300.0, "white"),
-]
-
 PASSED = []
 FAILED = []
 
@@ -138,18 +129,19 @@ def main(argv):
     parser = argparse.ArgumentParser()
     parser.add_argument("left")
     parser.add_argument("right")
-    parser.add_argument("--seam-x", type=float, required=True,
-                        help="World x of the shared seam (right origin)")
-    parser.add_argument("--height", type=int, default=800)
+    parser.add_argument("--layout", type=argparse.FileType(), required=True)
     args = parser.parse_args(argv)
+    layout = json.load(args.layout)
 
     left = Image(args.left)
     right = Image(args.right)
-    print(json.dumps({
-        "left": [left.width, left.height],
-        "right": [right.width, right.height],
-        "seamX": args.seam_x,
-    }))
+    left_view, right_view = layout["views"]
+    images = {left_view["id"]: (left, left_view), right_view["id"]: (right, right_view)}
+    print(json.dumps(layout))
+    for img, view in images.values():
+        record((img.width, img.height) == (view["width"], view["height"]),
+               f"{view['id']}: {img.width}x{img.height} capture for "
+               f"{view['width']}x{view['height']} logical View")
 
     counts = {
         "left": {c: left.count(c) for c in ("red", "green", "white")},
@@ -160,15 +152,12 @@ def main(argv):
 
     # 1. Each view contains its own side's objects at the expected local
     #    coordinates.
-    for ident, wx, wy, colour in PROBES:
-        if colour == "white":
-            continue
-        img = left if colour == "red" else right
-        local_x = wx - (0.0 if colour == "red" else args.seam_x)
-        ok = img.has_near(local_x, wy, colour)
-        record(ok, f"{colour} probe {ident} at world ({wx:.0f},{wy:.0f}) "
-                   f"-> local ({local_x:.0f},{wy:.0f}) present in "
-                   f"{'left' if img is left else 'right'} image")
+    for probe in layout["probes"]:
+        img, view = images[probe["view"]]
+        x, y = probe["x"] - view["x"], probe["y"] - view["y"]
+        colour = probe["colour"]
+        record(img.has_near(x, y, colour),
+               f"{probe['id']} present in {view['id']} at local ({x:.0f},{y:.0f})")
 
     # 2. No leakage: the left view must contain no green pixels at all and the
     #    right view no red pixels.
@@ -179,20 +168,20 @@ def main(argv):
 
     # 3. Seam continuity: the white object centred on the seam appears on both
     #    sides, at the same vertical position.
-    left_seam = left.band_count(left.width - 50, left.width, 0, left.height, "white")
-    right_seam = right.band_count(0, 50, 0, right.height, "white")
-    record(left_seam > 50, f"left image shows the seam-crossing object at its right edge ({left_seam} white px)")
-    record(right_seam > 50, f"right image shows the seam-crossing object at its left edge ({right_seam} white px)")
+    marker_y = layout["marker"]["y"]
+    # The Star renderer adds a glow beyond the marker's nominal radius.
+    for img, view, edge_x in ((left, left_view, left.width - 1), (right, right_view, 0)):
+        y = marker_y - view["y"]
+        band = img.band_count(edge_x - 120, edge_x + 121, int(y) - 120, int(y) + 121, "white")
+        centroid, total = img.centroid("white")
+        record(band > 50 and img.has_near(edge_x, y, "white", box=2)
+               and centroid is not None and abs(centroid[1] - y) <= 3
+               and abs(centroid[0] - edge_x) <= 60 and band >= 0.9 * total,
+               f"{view['id']}: marker half at local edge ({edge_x},{y:.1f}); "
+               f"centroid={centroid}, edge pixels={band}/{total}")
 
-    left_centroid, _ = left.centroid("white")
-    right_centroid, _ = right.centroid("white")
-    if left_centroid and right_centroid:
-        same_row = abs(left_centroid[1] - right_centroid[1]) <= 12
-        record(same_row,
-               f"seam object has the same vertical position on both sides "
-               f"(left y={left_centroid[1]:.1f}, right y={right_centroid[1]:.1f})")
-    else:
-        record(False, "seam object centroid missing")
+    record(0.95 <= (lc["white"] / max(1, rc["white"])) <= 1.05,
+           f"marker halves have matching coverage ({lc['white']} and {rc['white']} white pixels)")
 
     print(f"passed: {len(PASSED)}  failed: {len(FAILED)}")
     return 0 if not FAILED else 1

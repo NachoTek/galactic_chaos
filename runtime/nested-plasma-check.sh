@@ -25,7 +25,7 @@
 #      applied once at shell startup (#22), drives the real settings page and
 #      measures the pace change, and captures each output twice >= 5 s apart to
 #      prove the shipped wallpaper VISIBLY MOVES (fails when the simulation is
-#      frozen, e.g. --motion-speed 0.01).
+#      held with --freeze-motion).
 #
 # Safety: it never touches the live session. No `plasmashell --replace`, no
 # writes to ~/.config, ~/.local/share or /run/user/<uid>, no `systemctl --user`
@@ -39,6 +39,8 @@
 #   runtime/nested-plasma-check.sh [--width N] [--height N] [--scale F]
 #                                  [--outputs N] [--no-build] [--self-test]
 #                                  [--motion-speed F] [--motion-seconds S]
+#                                  [--freeze-motion] [--misposition-probe]
+#                                  [--check-missing-module] [--slice-only]
 #
 # Exit status: 0 when every check passed, 1 otherwise (the verdict is also
 # written to $EV/summary.txt and printed last on stdout as
@@ -80,7 +82,11 @@ OUTPUTS=1
 DO_BUILD=1
 SELF_TEST=0
 MOTION_SPEED=1.0     # shipping default speed; the check is not a fast-forward
-MOTION_SECONDS=5     # >= 5 s of paced time between the two captures
+MOTION_SECONDS=5     # wall seconds between the two captures
+FREEZE_MOTION=0
+MISPOSITION_PROBE=0
+CHECK_MISSING_MODULE=0
+SLICE_ONLY=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --width)    WIDTH="$2"; shift 2 ;;
@@ -89,6 +95,10 @@ while [ $# -gt 0 ]; do
         --outputs)  OUTPUTS="$2"; shift 2 ;;
         --motion-speed) MOTION_SPEED="$2"; shift 2 ;;
         --motion-seconds) MOTION_SECONDS="$2"; shift 2 ;;
+        --freeze-motion) FREEZE_MOTION=1; shift ;;
+        --misposition-probe) MISPOSITION_PROBE=1; shift ;;
+        --check-missing-module) CHECK_MISSING_MODULE=1; shift ;;
+        --slice-only) SLICE_ONLY=1; shift ;;
         --no-build) DO_BUILD=0; shift ;;
         --self-test) SELF_TEST=1; shift ;;
         -h|--help)  sed -n '2,47p' "$0"; exit 0 ;;
@@ -466,11 +476,11 @@ timeout 60s "$QMLTESTRUNNER" -input "$REPO/runtime/output-probe.qml" \
     -platform wayland > "$EV/output-probe.log" 2>&1
 grep -o 'PROBE screen=.*' "$EV/output-probe.log" > "$EV/outputs.txt"
 SCREEN_COUNT=$(wc -l < "$EV/outputs.txt" | tr -d ' ')
-if [ "${SCREEN_COUNT:-0}" -ge 1 ]; then
+if [ "$SCREEN_COUNT" = "$OUTPUTS" ]; then
     record PASS "output probe: $SCREEN_COUNT output(s) reported by Qt"
     while read -r line; do note "  $line"; done < "$EV/outputs.txt"
 else
-    record FAIL "output probe produced no output report"
+    record FAIL "output probe: Qt reported $SCREEN_COUNT output(s), expected $OUTPUTS"
     summary_and_exit 1
 fi
 
@@ -486,6 +496,12 @@ awk '/PROBE screen=/ {
     }
     if (name != "" && w != "") print name, w, h, dpr, x, y;
 }' "$EV/outputs.txt" | sort -k5,5n -k1,1 > "$EV/views.txt"
+if ! awk -v w="$WIDTH" -v h="$HEIGHT" -v dpr="$SCALE" -v n="$OUTPUTS" '
+    $2 * $4 != w || $3 * $4 != h || $4 != dpr { bad=1 }
+    END { exit (bad || NR != n) }' "$EV/views.txt"; then
+    record FAIL "output probe: observed Views do not match requested raster ${WIDTH}x${HEIGHT} at DPR $SCALE"
+    summary_and_exit 1
+fi
 note "views: $(tr '\n' ';' < "$EV/views.txt")"
 
 TOPO="$EV/topology.json"
@@ -576,13 +592,30 @@ select_wallpaper() { # select_wallpaper <log-name>
     [ "$selected" = 1 ]
 }
 
-wait_for_snapshot() { # wait_for_snapshot <log-name> <tries>
+wallpaper_snapshot_calls() { # <monitor-log>
+    local owner
+    owner=$(gdbus call --session --dest org.freedesktop.DBus \
+        --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.GetNameOwner \
+        org.kde.plasmashell 2>/dev/null | cut -d"'" -f2)
+    [ -n "$owner" ] || return 1
+    awk -v sender="sender=$owner" '
+        /^method call / && /interface=org[.]nachotek[.]GalacticChaos[.]World1; member=Snapshot(Render|Packed)?$/ {
+            for (i=1; i<=NF; i++) if ($i == sender) print
+        }' "$EV/$1.log"
+}
+
+wait_for_snapshot() { # <monitor-log> <tries>
     local log="$1" tries="${2:-100}"
     for _ in $(seq 1 "$tries"); do
-        grep -q 'member=Snapshot' "$EV/$log.log" && return 0
+        wallpaper_snapshot_calls "$log" > "$EV/$log-snapshot.txt"
+        [ -s "$EV/$log-snapshot.txt" ] && return 0
         sleep 0.25
     done
     return 1
+}
+
+qml_import_errors() { # excludes the Qt warning about a directory's module identifier
+    grep -Ei 'is not a type|Cannot assign|Unable to assign|Type .+ unavailable|module .+ is not installed|import .+ has no qmldir|No such (file or directory|directory)|plugin .+ not found|cannot load library' "$1"
 }
 
 check_topology_log() { # check_topology_log <phase> <plasma-log>
@@ -622,6 +655,7 @@ grab_containments() { # grab_containments <prefix>
             sleep 0.5
         done
         if [ "$grab_ok" = 1 ]; then
+            printf '%s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)" "$prefix" "$name" >> "$EV/capture-times.txt"
             record PASS "$prefix containment image for $name: $(file -b "$shot")"
         else
             record FAIL "$prefix containment image capture failed for $name (see grab-$prefix-$name.log)"
@@ -645,7 +679,11 @@ if [ "$SCREEN_COUNT" -ge 2 ]; then
         record FAIL "probe service needs python3 dbus/gi (see probe-worldservice.log)"
     fi
 
-    start_group probe-worldservice python3 "$REPO/runtime/probe-worldservice.py"
+    probe_args=(--topology "$TOPO" --layout-out "$EV/probe-layout.json")
+    if [ "$MISPOSITION_PROBE" = 1 ]; then
+        probe_args+=(--misposition)
+    fi
+    start_group probe-worldservice python3 "$REPO/runtime/probe-worldservice.py" "${probe_args[@]}"
     PROBE_PID=$LAST_PID
     if wait_for_owner org.nachotek.GalacticChaos.WorldService 80; then
         record PASS "probe WorldService owns the bus name with fixed probe objects"
@@ -683,11 +721,10 @@ if [ "$SCREEN_COUNT" -ge 2 ]; then
 
     left_name=$(sed -n 1p "$EV/views.txt" | awk '{print $1}')
     right_name=$(sed -n 2p "$EV/views.txt" | awk '{print $1}')
-    seam_x=$(sed -n 2p "$EV/views.txt" | awk '{print $5}')
     if [ -s "$EV/probe-$left_name.png" ] && [ -s "$EV/probe-$right_name.png" ]; then
         if python3 "$REPO/runtime/check-slicing.py" \
                 "$EV/probe-$left_name.png" "$EV/probe-$right_name.png" \
-                --seam-x "$seam_x" --height "$HEIGHT" > "$EV/slicing.log" 2>&1; then
+                --layout "$EV/probe-layout.json" > "$EV/slicing.log" 2>&1; then
             record PASS "per-view slicing: each containment renders only its own half-open World slice"
         else
             record FAIL "per-view slicing: coverage check failed (see slicing.log)"
@@ -702,6 +739,12 @@ if [ "$SCREEN_COUNT" -ge 2 ]; then
     stop_group "$PROBE_PID"
 else
     note "only one output; skipping the two-view slicing proof"
+    if [ "$SLICE_ONLY" = 1 ]; then
+        record FAIL "slice-only requires two adjacent outputs"
+    fi
+fi
+if [ "$SLICE_ONLY" = 1 ]; then
+    summary_and_exit 0
 fi
 
 # ---------------------------------------------------------------------------
@@ -814,7 +857,8 @@ else
     record FAIL "kpackagetool6 --list does not list the package"
 fi
 
-start_group worldservice timeout 240s "$STAGE/bin/galactic-chaos-worldservice" \
+export QT_LOGGING_RULES='galacticchaos.pacing.paint.debug=true'
+start_group worldservice timeout 240s env GALACTIC_CHAOS_CAPTURE=1 "$STAGE/bin/galactic-chaos-worldservice" \
     --topology "$TOPO" --seed 24301 --speed 1
 SVC_PID=$LAST_PID
 if wait_for_owner org.nachotek.GalacticChaos.WorldService 80; then
@@ -876,8 +920,7 @@ else
     record FAIL "no Snapshot() call from the wallpaper root: package/QML module did not run"
 fi
 
-if grep -qE 'org\.nachotek|is not a type|Cannot assign|Unable to assign|module .* is not installed' \
-        "$EV/plasmashell.log" 2>/dev/null; then
+if qml_import_errors "$EV/plasmashell.log" > "$EV/qml-import-errors.log"; then
     record FAIL "plasmashell log contains QML/module errors (see plasmashell.log)"
 else
     record PASS "no QML/module errors in the plasmashell log"
@@ -916,123 +959,64 @@ if [ "$SCREEN_COUNT" -ge 2 ] && command -v python3 >/dev/null 2>&1; then
 fi
 
 # ---------------------------------------------------------------------------
-# 4a. Visible motion — the shipped wallpaper must MOVE.
-#     Every prior check inspected a frozen frame (the pacing probe renders a
-#     frozen fixture; the slicing checks grab one image). Two real containment
-#     captures of each output, MOTION_SECONDS apart at the shipping speed, are
-#     asserted from pixels: a defensible fraction of lit pixels changed AND a
-#     threshold fraction of those lit pixels has no counterpart within a small
-#     radius in the other frame (displacement, not encoder noise).
-#     With the service frozen (e.g. --motion-speed 0.01) the frames are still
-#     in place and this check FAILS, which is how the negative case is proven.
+# 4a. Visible motion — correlate displacement of captured World objects.
 # ---------------------------------------------------------------------------
 phase "visible motion: the shipped wallpaper moves"
 
-# Authority chain for the screen-name question: the wallpaper selects by
-# QScreen::name, so the names in its own TOPOLOGY lines must be exactly the Qt
-# probe's names. kscreen's names are logged separately in screen-names.txt.
-topo_names=$(grep -o "TOPOLOGY root screen='[^']*'" "$EV/plasmashell.log" 2>/dev/null \
-    | sed -n "s/.*screen='\([^']*\)'.*/\1/p" | sort -u)
+topo_names=$(grep -o "TOPOLOGY root screen='[^']*'" "$EV/plasmashell.log"     | sed -n "s/.*screen='\([^']*\)'.*/\1/p" | sort -u)
 if [ -n "$topo_names" ] && [ "$topo_names" = "$qt_names" ]; then
     record PASS "screen names: TOPOLOGY journal names equal the Qt probe names ($(echo "$topo_names" | tr '\n' ' '))"
 else
-    record FAIL "screen names: TOPOLOGY journal names [$(echo "${topo_names:-none}" | tr '\n' ' ')] != Qt probe names [$(echo "$qt_names" | tr '\n' ' ')]"
+    record FAIL "screen names: TOPOLOGY journal names [${topo_names:-none}] != Qt probe names [$qt_names]"
 fi
 
-if ! command -v python3 >/dev/null 2>&1; then
-    record FAIL "visible motion: python3 is required for the two-frame pixel check"
-else
-    svc_set_speed "$MOTION_SPEED"
-    sleep 0.5
-    note "motion window: ${MOTION_SECONDS}s wall at ${MOTION_SPEED}x = $(awk -v s="$MOTION_SECONDS" -v m="$MOTION_SPEED" 'BEGIN{printf "%.0f", s*m}') simulated seconds"
-    grab_containments motion-before
-    sleep "$MOTION_SECONDS"
-    grab_containments motion-after
+motion_args=()
+if [ "$FREEZE_MOTION" = 1 ]; then
+    motion_args+=(--freeze)
+fi
+if python3 "$REPO/runtime/capture-motion.py" --topology "$TOPO" --evidence "$EV"         --speed "$MOTION_SPEED" --seconds "$MOTION_SECONDS" "${motion_args[@]}"         > "$EV/motion-capture.log" 2>&1; then
+    cat "$EV/motion-capture.log"
+    record PASS "visible motion: captured each View with matching paint and World render ticks"
     while read -r name _rest; do
         before="$EV/motion-before-$name.png"
         after="$EV/motion-after-$name.png"
-        if [ ! -s "$before" ] || [ ! -s "$after" ]; then
-            record FAIL "visible motion ($name): capture pair missing"
-            continue
-        fi
-        if python3 "$REPO/runtime/check-motion.py" "$before" "$after" --label "$name" \
-                > "$EV/motion-$name.log" 2>&1; then
-            fraction=$(sed -n 's/.*changed_fraction=\([0-9.]*\).*/\1/p' "$EV/motion-$name.log" | head -1)
-            shift=$(sed -n 's/.*centroid shift=\([0-9.]*\)px.*/\1/p' "$EV/motion-$name.log" | head -1)
-            record PASS "visible motion ($name): ${fraction:-?} of lit pixels changed and the bright centroid moved ${shift:-?}px over ${MOTION_SECONDS}s at ${MOTION_SPEED}x"
+        args=(--label "$name" --state-a "$EV/motion-before.json" --state-b "$EV/motion-after.json")
+        if python3 "$REPO/runtime/check-motion.py" "$before" "$after" "${args[@]}"                 > "$EV/motion-$name.log" 2>&1; then
+            record PASS "visible motion ($name): $(tail -1 "$EV/motion-$name.log" | sed 's/^PASS: //')"
         else
-            record FAIL "visible motion ($name): containment did not change coherently (see motion-$name.log)"
+            record FAIL "visible motion ($name): no measured World displacement (see motion-$name.log)"
         fi
-        sed -n '1,12p' "$EV/motion-$name.log" | while read -r line; do note "  $line"; done
+        if python3 "$REPO/runtime/check-motion.py" "$before" "$before" "${args[@]}"                 > "$EV/motion-identical-$name.log" 2>&1; then
+            record FAIL "visible motion ($name): identical-frame control accepted"
+        elif grep -q '^FAIL: identical luminance frames' "$EV/motion-identical-$name.log"; then
+            record PASS "visible motion ($name): identical-frame control rejected"
+        else
+            record FAIL "visible motion ($name): identical-frame control did not run successfully"
+        fi
     done < "$EV/views.txt"
-    # Restore real time for everything that follows.
-    svc_set_speed 1.0
-    sleep 0.5
+else
+    record FAIL "visible motion: timed render capture failed (see motion-capture.log)"
+    cat "$EV/motion-capture.log"
 fi
 
 # ---------------------------------------------------------------------------
-# 4b. Seam crossing by a REAL simulation body — acceptance evidence.
-#     The probe phase used synthetic fixture objects: fast, but not the shipped
-#     World. Here the live, seeded World is fast-forwarded with the service's
-#     own SetSpeed control (the same method the debug settings page uses) until
-#     one of its bodies straddles the seam. Both containments are grabbed at
-#     that frozen tick and asserted by pixels: the same body, the same y, on
-#     both sides of one seam. When no body enters the band inside the bounded
-#     simulated window the check says so and skips; it never invents a pass.
+# 4b. Find an approaching body in the live seeded World and bracket both
+# captures with the same service render tick before checking the seam pixels.
 # ---------------------------------------------------------------------------
-if [ "$SCREEN_COUNT" -lt 2 ]; then
+if [ "$SCREEN_COUNT" -ne 2 ]; then
     record_skip "real seam crossing needs two outputs (got $SCREEN_COUNT)"
-elif ! command -v python3 >/dev/null 2>&1; then
-    record_skip "real seam crossing needs python3"
 else
     phase "real seam crossing: a simulated body spans both views"
-    seam_world=$(sed -n 2p "$EV/views.txt" | awk '{print $5}')
-    view_h=$(sed -n 2p "$EV/views.txt" | awk '{print $3}')
-    left_name=$(sed -n 1p "$EV/views.txt" | awk '{print $1}')
-    right_name=$(sed -n 2p "$EV/views.txt" | awk '{print $1}')
-    left_origin=$(sed -n 1p "$EV/views.txt" | awk '{print $5}')
-
-    timeout 180s python3 "$REPO/runtime/real-seam-crossing.py" \
-        --seam-x "$seam_world" --height "$view_h" --sim-budget 300 --fast 16 \
-        > "$EV/real-seam.txt" 2> "$EV/real-seam.log"
+    timeout 80s python3 "$REPO/runtime/real-seam-crossing.py" \
+        --layout "$EV/probe-layout.json" --evidence "$EV" > "$EV/real-seam.log" 2>&1
     seam_status=$?
-    sed -n '1,12p' "$EV/real-seam.log" | while read -r line; do note "  $line"; done
-
-    if [ "$seam_status" -eq 0 ]; then
-        obj_id=$(sed -n 's/^ID //p' "$EV/real-seam.txt")
-        obj_kind=$(sed -n 's/^KIND //p' "$EV/real-seam.txt")
-        obj_tick=$(sed -n 's/^TICK //p' "$EV/real-seam.txt")
-        obj_sim=$(sed -n 's/^SIM_SECONDS //p' "$EV/real-seam.txt")
-        obj_x=$(sed -n 's/^WORLD_X //p' "$EV/real-seam.txt")
-        obj_y=$(sed -n 's/^WORLD_Y //p' "$EV/real-seam.txt")
-        obj_offset=$(sed -n 's/^OFFSET_X //p' "$EV/real-seam.txt")
-        obj_freeze=$(sed -n 's/^FREEZE_SPEED //p' "$EV/real-seam.txt")
-        record PASS "real seam crossing: simulation object '${obj_id}' (${obj_kind}) straddles seam x=${seam_world} at tick ${obj_tick} (t=${obj_sim}s, world ${obj_x},${obj_y}, offset ${obj_offset}px; held at ${obj_freeze}x)"
-
-        grab_containments real-seam
-        if [ -s "$EV/real-seam-$left_name.png" ] && [ -s "$EV/real-seam-$right_name.png" ]; then
-            if python3 "$REPO/runtime/check-real-seam.py" \
-                    "$EV/real-seam-$left_name.png" "$EV/real-seam-$right_name.png" \
-                    --seam-x "$seam_world" --world-x "$obj_x" --world-y "$obj_y" \
-                    --left-origin-x "$left_origin" --object-id "$obj_id" \
-                    > "$EV/real-seam-pixels.log" 2>&1; then
-                record PASS "real seam crossing: the same body is visible in both containments at the same y (pixels; see real-seam-pixels.log)"
-            else
-                record FAIL "real seam crossing: pixel assertion failed (see real-seam-pixels.log)"
-            fi
-            sed -n '1,24p' "$EV/real-seam-pixels.log" | while read -r line; do note "  $line"; done
-        else
-            record FAIL "real seam crossing: containment grabs for the frozen tick are missing"
-        fi
-    elif [ "$seam_status" -eq 2 ]; then
-        record_skip "$(sed -n 's/^SKIP //p' "$EV/real-seam.txt")"
-    else
-        record FAIL "real seam crossing: probe failed with status $seam_status (see real-seam.log)"
-    fi
-
-    # Restore the service to real time before the #22 speed checks.
+    cat "$EV/real-seam.log"
+    case "$seam_status" in
+        0) record PASS "real seam crossing: same-tick containments align at the body (see real-seam-pixels.log)" ;;
+        2) record_skip "real seam crossing: no qualifying live body reached the seam in the bounded search (#43)" ;;
+        *) record FAIL "real seam crossing: same-tick pixel proof failed (see real-seam.log)" ;;
+    esac
     svc_set_speed 1.0
-    sleep 0.5
 fi
 
 # ---------------------------------------------------------------------------
@@ -1114,6 +1098,36 @@ if awk -v a="$pace_before" -v b="$pace_after" 'BEGIN { exit !(a > 0 && b > a * 2
     record PASS "simulation pace changed with the setting (${pace_before} -> ${pace_after} sim-s per wall-s)"
 else
     record FAIL "simulation pace did not change as expected (before=${pace_before} after=${pace_after})"
+fi
+
+# The copy in XDG_DATA_HOME is disposable. Start a fresh shell to avoid
+# reusing compiled QML or a cached plugin from the successful import.
+if [ "$CHECK_MISSING_MODULE" = 1 ]; then
+    phase "negative control: bundled QML module removed"
+    stop_group "$MON_PID"
+    stop_plasmashell
+    mv "$PKG_DIR/contents/ui/imports/galacticchaos" "$NEST/removed-module" || summary_and_exit 1
+    rm -rf "$XDG_CACHE_HOME"
+    timeout 30s "$QMLTESTRUNNER" -input "$PROBE_DIR/installed-import-probe.qml" \
+        -platform offscreen > "$EV/missing-module-import.log" 2>&1
+    import_status=$?
+    start_group missing-module-dbus timeout 45s dbus-monitor --session \
+        "type='method_call',interface='org.nachotek.GalacticChaos.World1'"
+    MON_PID=$LAST_PID
+    sleep 0.5
+    if start_plasmashell plasmashell-missing-module && select_wallpaper select-missing-module; then
+        if wait_for_snapshot missing-module-dbus 20; then
+            record FAIL "missing-module control: wallpaper still issued Snapshot()"
+        elif qml_import_errors "$EV/plasmashell-missing-module.log" > "$EV/missing-module-errors.log" \
+                && [ "$import_status" -ne 0 ] \
+                && qml_import_errors "$EV/missing-module-import.log" > "$EV/missing-module-probe-errors.log"; then
+            record PASS "missing-module control: staged import rejected with QML errors and no wallpaper Snapshot()"
+        else
+            record FAIL "missing-module control: module rejection was not observed in both QML logs"
+        fi
+    else
+        record FAIL "missing-module control: could not start the shell and select the wallpaper"
+    fi
 fi
 
 # Explicit teardown (the EXIT trap repeats it idempotently).
