@@ -40,4 +40,50 @@ struct Event {
     double radius = 0.0;
 };
 
+// Stable, human-readable name for an EventKind (used by logs and timelines).
+inline const char *eventKindName(EventKind kind)
+{
+    switch (kind) {
+    case EventKind::TickAdvanced:
+        return "tick-advanced";
+    case EventKind::StarSupernova:
+        return "star-supernova";
+    case EventKind::StarFormed:
+        return "star-formed";
+    case EventKind::SupernovaDustCloud:
+        return "supernova-dust-cloud";
+    case EventKind::NebulaDepleted:
+        return "nebula-depleted";
+    case EventKind::BlackHoleFormed:
+        return "black-hole-formed";
+    case EventKind::StarConsumed:
+        return "star-consumed";
+    case EventKind::GalaxyConsumed:
+        return "galaxy-consumed";
+    case EventKind::BlackHoleDissipated:
+        return "black-hole-dissipated";
+    case EventKind::GalaxyCollision:
+        return "galaxy-collision";
+    case EventKind::GalaxyMerged:
+        return "galaxy-merged";
+    case EventKind::StarFlung:
+        return "star-flung";
+    case EventKind::CyclePhaseChanged:
+        return "cycle-phase-changed";
+    case EventKind::DustDepleted:
+        return "dust-depleted";
+    case EventKind::EndgameReached:
+        return "endgame-reached";
+    case EventKind::BigBang:
+        return "big-bang";
+    case EventKind::GalaxyFormed:
+        return "galaxy-formed";
+    case EventKind::StarMerged:
+        return "star-merged";
+    case EventKind::StarCaptured:
+        return "star-captured";
+    }
+    return "unknown";
+}
+
 } // namespace galactic

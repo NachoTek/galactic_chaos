@@ -107,6 +107,9 @@ TestCase {
 
     function test_deep_field_tracks_real_time_across_signed_seam() {
         viewerWorld.speed = 1
+        // Single-window runs start paused at tick zero; resume for this drift
+        // measurement against a running World.
+        viewerWorld.resume()
         const leftView = createTemporaryObject(viewComponent, testCase, {viewX: -1920})
         const left = findChild(leftView, "deepField")
         verify(left)

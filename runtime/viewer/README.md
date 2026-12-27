@@ -20,10 +20,23 @@ the desktop wallpaper is never touched.
 
 The Viewer has two modes over the same in-process World engine:
 
-- the default **Arrangement** mode (below) shows the shipped composition on
+- **Arrangement** mode (below) shows the shipped composition on
   simulated Virtual outputs of a user-arranged multi-monitor desktop;
 - **Single-window mode** (`--single-window`) shows one View of the running
   default 1920×1080 World in one native, decorated, resizable window.
+
+### Startup mode chooser
+
+The mode is chosen once at launch. An explicit `--single-window` flag selects
+Single-window mode, and an explicit `--layout` selects Arrangement mode; either
+launches directly. `--qml` remains a developer/test override that loads the
+Arrangement root directly. With none of those flags, the Viewer opens a chooser
+window with **Arrangement** selected by default. Any supplied `--seed`,
+`--scene`, `--density` and `--quality` values are validated and prefilled in
+the chooser. Survey is the default Single-window scene (and the default scene
+in both modes); the chooser exposes the seed, scene and density settings and
+starts the selected mode once. `--layout` and `--single-window` still cannot
+be combined (exit 2).
 
 ### Single-window mode
 
@@ -39,25 +52,117 @@ with `--single-window` (exit 2); `--seed`, `--scene`, `--density`, `--quality`
 and `--qml` still apply.
 
 The World is generated once at launch from a fixed 1920×1080 reference area
-using the requested seed, scene, and density. Panning, zooming, resizing,
-maximizing, restoring, and moving the window between screens change the View
-while the same World keeps running (ADR-0007). The View starts
-centred on the World at 1× zoom; resizing preserves the centre and zoom. At
-the current scale a larger window reveals more World; outside the 1920×1080
-generation area the real deep-field starfield/background and any bodies that
-travel there are drawn.
+using the requested seed, scene, and density. Single-window mode opens paused
+at tick zero with that starting Frame displayed. Resuming advances the same
+World; a different seed starts a fresh run paused at tick zero with the
+current scene and density. Panning, zooming, resizing, maximizing, restoring,
+and moving the window between screens change the View while the same World
+keeps running or stays paused (ADR-0007). The View starts centred on the World
+at 1× zoom; resizing preserves the centre and zoom. At the current scale a
+larger window reveals more World; outside the 1920×1080 generation area the
+real deep-field starfield/background and any bodies that travel there are
+drawn.
+
+The compact shortcut legend is always visible at the bottom of the View. Seed
+entry (`S`) opens a field prefilled with the current seed; `Enter` applies it
+and `Esc` cancels. Invalid seed text leaves the current run untouched.
+Pressing `C` shows or hides the optional counters overlay: Cycle phase, Star
+count, Galaxy count and remaining Cosmic dust for the published Frame. Its
+values update during playback and on a single step, refresh when another
+Frame is published (including a seek), and hold while the World is paused.
+
+The object inspector is shown on demand with `I`. With it open, a left click
+selects the nearest object and shows its available position, velocity, mass
+and kind-specific state. `F` follows the selected object with the camera while
+preserving zoom. When an object disappears, its last known details stay
+visible, it is marked `Gone` and follow is released. Selection identity
+includes the run and Cycle, so a later object reusing the same id never
+reattaches the inspector or camera. Closing the inspector clears the
+selection and follow.
 
 | Input (single-window mode) | Action |
 | --- | --- |
+| `P` / `R` / `Space` | Pause / resume / toggle pause and resume |
+| `.` | Advance exactly one physics tick and stay paused |
+| `S` | Open seed entry prefilled with the current seed; `Enter` starts a fresh paused tick-zero run with the current scene and density, `Esc` cancels |
+| `G` | Open seek entry pre-filled with the displayed tick; enter an exact tick (for example `1200`) or elapsed simulation seconds (for example `2.5s`), then `Enter` jumps and stays paused; `Esc` cancels entry |
+| `B` / `Shift+B` | Save or replace the run's one Bookmark at the displayed tick / recall it repeatedly; recall uses the same seek path, stays paused on the Bookmark and keeps the current View centre and zoom |
+| `Esc` (while seeking) | Cancel a long seek and restore the previous Frame; the progress panel also has a Cancel button |
+| `I` | Show or hide the object inspector; hiding clears the selection and releases follow |
+| Left click (inspector open) | Select the nearest object in the View |
+| `F` | Follow or release the selected object with the camera, preserving zoom |
+| `C` | Show or hide the optional simulation counters overlay (Cycle phase, Star count, Galaxy count, remaining Cosmic dust) for the published Frame |
+| `T` | Show or hide the event timeline; `Esc` closes it when no seek or entry is active |
 | `+` (also `=`; Shift+`+` where the layout needs it) / `-` (also Shift+`-`) | Speed ×1.25 / ÷1.25 per press; starts at 1× and clamps to the wallpaper's 0.25×–60× range (forward-only, same as `SetSpeed`) |
 | Vertical wheel up / down | Same 1.25× / reciprocal factor per standard notch, continuous and proportional for high-resolution deltas; horizontal wheel input is ignored |
 | Shift+wheel | Smooth continuous zoom about 1% per standard notch in log zoom (`1.01^(dy/120)`), around the World point under the pointer |
 | Ctrl+wheel | 10× Shift's log-zoom rate (`1.01^(10*dy/120)`), same pointer anchor; Ctrl wins when both modifiers are held |
 | Middle-drag | Pan the View by the grabbed World point |
 | Right-click | Animate back to the default World centre at 1× zoom; does not change speed, window size or the simulation timeline |
+| `F12` | While paused, save the displayed Frame as `annotated.png` and `clean.png` plus shared `metadata.json` |
+
+A seek advances the current World for a forward target and regenerates from
+the same initial seed, scene and density for a backward target, then lands
+paused on the exact tick. Intermediate Frames are not rendered; the previous
+Frame stays visible with a progress panel until the target arrives or the
+seek is cancelled. The compact legend always shows whether the Bookmark is
+set and at which tick. Recall with no Bookmark leaves the Frame alone; a new
+seed run clears the Bookmark.
+
+Every Single-window run — including a reseed — automatically writes one
+append-only JSON Lines event log under
+`~/.local/state/galactic-chaos-viewer/events/` (or `$XDG_STATE_HOME`). The
+first line records the build revision, seed, scene, density and effective
+simulation settings; each following line records an ordered event with its
+sequence, kind, elapsed simulation time, exact tick, object identity where
+available and event-specific details. During long seeks the bounded core event
+buffer is drained between chunks; if events were dropped before they could be
+read, a gap line marks the missing sequence range. Replaying an earlier interval
+or stepping through already logged ticks never duplicates an event, while newly
+reached ticks append in order. A cancelled or failed seek discards pending
+records together with its candidate Frame. `ViewerWorld` exposes the current
+file path, ordered event records, gaps and any I/O error for the #60 timeline.
+
+The event timeline opens on demand with `T` (it is listed in the legend) and
+lives outside the captured scene surface. Each row shows the event kind, its
+elapsed simulation time and exact tick, plus object identity and recorded
+location when the event kind carries them. Kind filter controls narrow the
+ordered rows without changing the underlying `eventLog` or the run file; any
+log I/O error and each dropped-event gap are shown alongside the retained
+events. Each event offers separate actions to seek to its exact tick, seek to
+shortly before it (one fixed tick earlier, clamped at tick zero), and center
+the View on its recorded location. Event and pre-event actions use the exact
+seek path, land paused, and leave the current zoom unchanged; centering is
+available only for events with a recorded location (`hasLocation`) and only
+moves the View centre. Filtering, event actions and centering never append to
+or rewrite the run's event file.
 
 Zoom clamps to the Viewer's existing 0.03–4× range, and every wheel zoom keeps
 the World point under the pointer fixed.
+
+### Capture a paused Frame
+
+`F12` captures the currently displayed **paused** Frame into a new folder under
+`~/.local/state/galactic-chaos-viewer/captures/` (or `$XDG_STATE_HOME`):
+
+- `annotated.png` — the rendered scene with seed, scene, density, elapsed
+  simulation time and exact tick overlaid in the top-left panel;
+- `clean.png` — the same rendered scene and framing with no legend, seed
+  field, inspector, counters, cursor or annotation;
+- `metadata.json` — shared metadata: `buildRevision`, exact `seed`/`seedText`,
+  `scene`, `density`, `quality`, `speed`, exact `tick`/`tickText`,
+  `elapsedSeconds`, `paused`, `view` (`centerX`, `centerY`, `zoom`, `width`,
+  `height`, `originX`, `originY`), image `dimensions`, and image filenames.
+
+Large seeds/ticks are written as decimal strings so no digit is rounded; both
+PNG files also embed the shared metadata as the `GalacticChaosMetadata` PNG
+text chunk, and `annotated.png` embeds the overlay lines as
+`GalacticChaosAnnotation`. The clean grab targets `SingleWindowView`'s
+`captureScene` item only, so overlays added outside that scene surface are
+excluded from both images by construction. `annotated.png` is composed from
+the identical clean grab (only the top-left annotation panel differs), so
+scene and framing match pixel for pixel. The capture hotkey does nothing while
+the World is running; pause first.
 
 ## What it is
 
@@ -104,10 +209,10 @@ view/clip rule over the deep-field background.
 
 ```bash
 cmake --build build --target galactic-chaos-viewer
-./build/galactic-chaos-viewer
+./build/galactic-chaos-viewer                    # startup mode chooser
 ./build/galactic-chaos-viewer --layout dual-4k-seam
 ./build/galactic-chaos-viewer --layout runtime/viewer/layouts/dual-4k-seam.json
-./build/galactic-chaos-viewer --seed 4711
+./build/galactic-chaos-viewer --seed 4711        # chooser prefilled with seed 4711
 ./build/galactic-chaos-viewer --single-window
 ```
 
@@ -116,9 +221,26 @@ name; a bare name resolves against your saved layouts
 (`~/.local/state/galactic-chaos-viewer/layouts/`) first, then the committed
 examples in `runtime/viewer/layouts/`. The binary is **not installed** and is
 not a ctest (it needs a display). A pure-QML smoke test (`render-viewerload`)
-runs offscreen in the normal test lane; `viewer-single-window` covers the
-Single-window projection, controls and World continuity over the in-process
-engine.
+runs offscreen in the normal test lane; `viewer-startup-chooser` covers chooser
+defaults, prefill and selected settings, `viewer-single-window` covers the
+Single-window projection, controls, seed entry, legend and World continuity
+over the in-process engine, `viewer-single-window-seek-ui` covers seek entry,
+progress/cancel and Bookmark hotkeys/framing, `viewer-single-window-inspector`
+covers selecting, tracking and following an object over the real engine,
+`viewer-single-window-counters-overlay` covers the optional counters overlay
+and `viewer-single-window-counters` covers its engine values,
+`viewer-single-window-playback` covers paused tick-zero launch, single-step,
+pause/resume, speed and reseeding in `ViewerWorld`,
+`viewer-single-window-seek` covers exact forward/backward seeking,
+elapsed-time targets, cancellation, Big Bang parity, counter refresh and
+repeatable Bookmark recall, `viewer-single-window-events` covers the automatic
+per-run event log, ordered same-tick records, replay dedupe, buffer draining
+and gaps, cancellation, reseeding and I/O visibility,
+`viewer-single-window-timeline-ui` covers opening the timeline, ordered kind
+filtering with the log and file untouched, elapsed/tick display, gap and error
+visibility, exact paused event/pre-event seeks, and location-limited
+centering, and `viewer-object-inspector` covers available object state,
+disappearance, last known details and Cycle id reuse.
 
 ## Visual prototype
 
@@ -285,14 +407,23 @@ load.
 
 | File | Role |
 | --- | --- |
-| `main.cpp` | QGuiApplication + engine, `--layout/--seed/--qml/--single-window`, context property wiring |
+| `main.cpp` / `viewer_main.cpp` | QGuiApplication + engine, `--layout/--seed/--qml/--single-window`, startup chooser launcher, context property wiring |
+| `chooser.qml` | Startup mode chooser: Arrangement/Single-window, Survey default, seed/scene/density prefill and validation |
 | `arrangement.h/.cpp` | Qt-free Arrangement: committed/provisional geometry, snap/drop/cancel, ids/cap, nearest-valid bulk repair |
-| `viewerworld.h/.cpp` | The Qt adapter: World regeneration on committed changes (250 ms debounce), 30 Hz publishes, layout persistence |
+| `viewerworld.h/.cpp` | The Qt adapter: World regeneration on committed changes (250 ms debounce), 30 Hz publishes, exact seeking, layout persistence and per-run event logging |
+| `eventlog.h/.cpp` | Append-only Single-window run event log: JSON Lines header/records/gaps, sequence dedupe and pending seek draining |
 | `viewer.qml` | Arrangement-mode window root: tool panel, arrangement canvas, pan/zoom/fit |
 | `VirtualOutput.qml` | One virtual output: hosts the shipped `WorldView` (see `package/contents/ui/components/`); badge, selection frame, gestures |
 | `singlewindow.qml` | Single-window-mode Window root: native decorated resizable window, restored 1280×800 fit to work area, one `SingleWindowView` |
-| `SingleWindowView.qml` | Single-window host: one shared `WorldView`, View centre/zoom, pan/zoom/reset and speed controls |
+| `SingleWindowView.qml` | Single-window host: one shared `WorldView` inside the captured `captureScene` surface, View centre/zoom, pan/zoom/reset, playback, seed-entry/seek/Bookmark hotkeys, counters/timeline toggles, shortcut legend, object inspector and timeline hosts |
+| `SeekOverlay.qml` | Single-window exact-seek entry, progress/cancel panel and Bookmark status support |
+| `SingleWindowCounters.qml` | Optional counters overlay (C): Cycle phase, Star count, Galaxy count and remaining Cosmic dust for the published Frame |
 | `SingleWindowView.js` | Single-window projection, pan, zoom-anchor, clamp and speed-factor maths |
+| `SingleWindowCapture.qml` | F12 capture: paused-only scene grab, annotated/clean PNG flow and status; overlays live outside it |
+| `viewer_capture.h/.cpp` | Capture folder planning, PNG metadata/annotation compositor and shared `metadata.json` writer |
+| `TimelineOverlay.qml` | On-demand event timeline: ordered kind filter, elapsed/tick rows, gap/error display, exact event/pre-event seeks and location-limited View centering |
+| `ObjectInspector.qml` | On-demand object inspector panel, click selection, follow camera wiring and gone state |
+| `objectinspector.h` | Selected-object state model: available physical details, disappearance and Cycle-scoped identity |
 | `PanelButton.qml` | Flat tool button (plain QtQuick — no Controls dependency) |
 | `layouts/*.json` | Committed example arrangements |
 

@@ -38,11 +38,16 @@
 #include <limits>
 #include <memory>
 
+#include "eventlog.h"
+
 namespace galactic {
 class Arrangement;
 class World;
+struct WorldConfig;
 enum class VisualScene;
 }
+
+class ViewerObjectInspector;
 
 class ViewerWorld : public QObject
 {
@@ -57,9 +62,18 @@ class ViewerWorld : public QObject
     // every view — the layers clip to their own rectangle, exactly as with the
     // service's published list.
     Q_PROPERTY(QVariantList objects READ objects NOTIFY objectsChanged)
+    // Single-window object inspector snapshot: hasSelection, id, kind,
+    // details (position, velocity, mass and kind-specific state), gone and
+    // following. Selection identity includes the run and Cycle.
+    Q_PROPERTY(QVariantMap objectInspector READ objectInspector NOTIFY inspectorChanged)
     Q_PROPERTY(QByteArray starPoints READ starPoints NOTIFY objectsChanged)
     Q_PROPERTY(bool nativeStars READ nativeStars NOTIFY statusChanged)
     Q_PROPERTY(int objectCount READ objectCount NOTIFY objectsChanged)
+    // Snapshot of the published Frame's simulation counters: Cycle phase,
+    // Star count, Galaxy count and remaining Cosmic dust. Refreshed in the
+    // same render pass as objects so a seek that republishes a Frame updates
+    // the values too.
+    Q_PROPERTY(QVariantMap counters READ counters NOTIFY countersChanged)
     // True while a World exists.
     Q_PROPERTY(bool ready READ ready NOTIFY statusChanged)
     Q_PROPERTY(QPointF singleWindowHome READ singleWindowHome CONSTANT)
@@ -68,7 +82,32 @@ class ViewerWorld : public QObject
     // SetSpeed semantics.
     Q_PROPERTY(double speed READ speed WRITE setSpeed NOTIFY speedChanged)
     Q_PROPERTY(quint64 seed READ seed WRITE setSeed NOTIFY seedChanged)
+    // Exact decimal text for seed entry, preserving the full unsigned range.
+    Q_PROPERTY(QString seedText READ seedText NOTIFY seedChanged)
+    // Single-window mode opens paused at tick zero. Arrangement mode runs on
+    // launch. Playback is independent of the View and of Arrangement edits.
+    Q_PROPERTY(bool paused READ paused NOTIFY pausedChanged)
     Q_PROPERTY(quint64 tick READ tick NOTIFY objectsChanged)
+    // Exact seeking (#58): asynchronous so progress is visible and a long seek
+    // can be cancelled back to the displayed Frame.
+    Q_PROPERTY(bool seeking READ seeking NOTIFY seekChanged)
+    Q_PROPERTY(double seekProgress READ seekProgress NOTIFY seekProgressChanged)
+    Q_PROPERTY(quint64 seekTick READ seekTick NOTIFY seekProgressChanged)
+    Q_PROPERTY(quint64 seekTargetTick READ seekTargetTick NOTIFY seekChanged)
+    // One Bookmark per run at the currently displayed tick (#58).
+    Q_PROPERTY(bool bookmarkSet READ bookmarkSet NOTIFY bookmarkChanged)
+    Q_PROPERTY(quint64 bookmarkTick READ bookmarkTick NOTIFY bookmarkChanged)
+    // Automatic per-run event log (#59). The file is JSON Lines; eventLog is
+    // the ordered in-memory event records consumed by the #60 timeline.
+    Q_PROPERTY(QString eventLogPath READ eventLogPath NOTIFY eventLogChanged)
+    Q_PROPERTY(QVariantList eventLog READ eventLog NOTIFY eventLogChanged)
+    Q_PROPERTY(QVariantList eventLogGaps READ eventLogGaps NOTIFY eventLogChanged)
+    Q_PROPERTY(int eventLogGapCount READ eventLogGapCount NOTIFY eventLogChanged)
+    Q_PROPERTY(QString eventLogError READ eventLogError NOTIFY eventLogChanged)
+    // Effective run settings and clock for capture metadata (#63).
+    Q_PROPERTY(QString sceneName READ sceneName NOTIFY statusChanged)
+    Q_PROPERTY(int density READ density NOTIFY statusChanged)
+    Q_PROPERTY(double elapsedSeconds READ elapsedSeconds NOTIFY objectsChanged)
     // Where layouts are saved (~/.local/state/galactic-chaos-viewer/layouts).
     Q_PROPERTY(QString layoutDir READ layoutDir CONSTANT)
     Q_PROPERTY(QStringList layouts READ layouts NOTIFY layoutsChanged)
@@ -78,6 +117,10 @@ public:
 
     // Configure the seed and optional layout before the first setVisualScene.
     explicit ViewerWorld(Mode mode, QObject *parent = nullptr);
+    // Optional effective WorldConfig for deterministic test/repro runs;
+    // the default matches the shipped simulation settings.
+    explicit ViewerWorld(Mode mode, const galactic::WorldConfig &config,
+                         QObject *parent = nullptr);
     explicit ViewerWorld(QObject *parent = nullptr);
     // Out of line: holds unique_ptrs to forward-declared types.
     ~ViewerWorld() override;
@@ -88,20 +131,75 @@ public:
     QByteArray starPoints() const { return starPoints_; }
     QVariantList outputs() const;
     QVariantList objects() const;
+    QVariantMap objectInspector() const;
+    QVariantMap counters() const { return counters_; }
     bool ready() const;
     QPointF singleWindowHome() const;
     double speed() const;
     quint64 seed() const;
+    QString seedText() const;
     quint64 tick() const;
+    bool paused() const;
+    bool seeking() const;
+    double seekProgress() const;
+    quint64 seekTick() const;
+    quint64 seekTargetTick() const;
+    bool bookmarkSet() const;
+    quint64 bookmarkTick() const;
+    QString eventLogPath() const;
+    QVariantList eventLog() const;
+    QVariantList eventLogGaps() const;
+    int eventLogGapCount() const;
+    QString eventLogError() const;
+    QString sceneName() const;
+    int density() const;
+    double elapsedSeconds() const;
     QString layoutDir() const;
     QStringList layouts() const;
 
     void setSpeed(double speed);
-    void setSeed(quint64 seed);
+    Q_INVOKABLE void setSeed(quint64 seed);
+    // Parse a full unsigned 64-bit decimal seed; reject invalid text without
+    // changing the current run.
+    Q_INVOKABLE bool setSeedFromText(const QString &text);
+
+    // Single-window playback controls. stepOnce advances exactly one physics
+    // tick and leaves the run paused; reseeding starts a fresh paused run at
+    // tick zero with the current scene and density.
+    Q_INVOKABLE void pause();
+    Q_INVOKABLE void resume();
+    Q_INVOKABLE void togglePause();
+    Q_INVOKABLE void setPaused(bool paused);
+    Q_INVOKABLE bool stepOnce();
 
     // Advance to an exact future tick, then hold the published Frame until
     // another milestone is requested.
     Q_INVOKABLE bool runToTick(quint64 tick);
+
+    // Exact seeking (#58, Single-window mode). A forward target advances the
+    // current World; a backward target regenerates from the same seed and
+    // settings. Both pause on the exact target and render only the target
+    // Frame. cancelSeek() restores the previously displayed Frame.
+    Q_INVOKABLE bool seekToTick(quint64 tick);
+    Q_INVOKABLE bool seekToElapsed(double seconds);
+    // Parse an exact unsigned tick ("1200") or elapsed seconds ("2.5s").
+    Q_INVOKABLE bool seekFromText(const QString &text);
+    Q_INVOKABLE void cancelSeek();
+
+    // One Bookmark at the displayed tick: save replaces the previous one;
+    // recall uses the seek path and leaves View framing untouched. A new run
+    // clears it; recalling an empty slot leaves the Frame alone.
+    Q_INVOKABLE bool saveBookmark();
+    Q_INVOKABLE bool recallBookmark();
+    Q_INVOKABLE void clearBookmark();
+
+    // Single-window object inspection: select by World point or object id,
+    // toggle/release camera follow, or clear the selection.
+    Q_INVOKABLE bool selectObjectAt(double worldX, double worldY, double tolerance);
+    Q_INVOKABLE bool selectObject(const QString &id);
+    Q_INVOKABLE bool toggleObjectFollow();
+    Q_INVOKABLE bool setObjectFollow(bool following);
+    Q_INVOKABLE void clearInspectedObject();
 
     // Arrangement editing. All geometry goes through the Arrangement so the
     // snapping and overlap rules cannot be bypassed by the UI.
@@ -137,9 +235,17 @@ public:
 signals:
     void outputsChanged();
     void objectsChanged();
+    void countersChanged();
     void statusChanged();
     void speedChanged();
     void seedChanged();
+    void pausedChanged();
+    void seekChanged();
+    void seekProgressChanged();
+    void seekFinished(bool completed);
+    void bookmarkChanged();
+    void eventLogChanged();
+    void inspectorChanged();
     void layoutsChanged();
 
 private:
@@ -148,19 +254,41 @@ private:
     void scheduleRegen();
     void regenerate();
     void publish();
+    void renderFrame();
+    void drainWorldEvents();
+    void advanceSeek();
+    void finishSeek(bool completed);
+    void clearBookmarkInternal();
 
     std::unique_ptr<galactic::Arrangement> arrangement_;
     bool started_ = false;
+    bool paused_ = false;
     QVariantList objects_;
+    QVariantMap counters_;
     QByteArray starPoints_;
     int objectCount_ = 0;
+    std::unique_ptr<ViewerObjectInspector> inspector_;
+    quint64 runSerial_ = 0;
+    std::unique_ptr<galactic::WorldConfig> config_;
     std::unique_ptr<galactic::World> world_;
+    ViewerEventLog eventLog_;
+    ViewerEventLog::DrainState seekDrain_;
+    std::uint64_t worldDrainCursor_ = 0;
     double speed_ = 1.0;
     quint64 seed_ = 24301; // the repo's canonical demo seed
     galactic::VisualScene visualScene_{};
     int densityMultiplier_ = 0;
     double targetSeconds_ = 0.0;
     quint64 stopTick_ = std::numeric_limits<quint64>::max();
+    bool seeking_ = false;
+    double seekProgress_ = 0.0;
+    quint64 seekTick_ = 0;
+    quint64 seekTargetTick_ = 0;
+    quint64 seekBaseTick_ = 0;
+    std::unique_ptr<galactic::World> seekWorld_;
+    QTimer seekTimer_;
+    bool bookmarkSet_ = false;
+    quint64 bookmarkTick_ = 0;
     QString layoutDir_;
     QStringList layouts_;
     QTimer publishTimer_;

@@ -100,7 +100,14 @@ jobs:
                    worldservice-owner-rejection runtime-harness-selftest \
                    worldservice-resume worldservice-viewer-parity \
                    worldservice-dense-frame-parity \
-                   viewer-arrangement-behavior viewer-arrangement-integration viewer-single-window render-viewerload \
+                   viewer-arrangement-behavior viewer-arrangement-integration viewer-single-window \
+                   viewer-startup-chooser viewer-single-window-playback \
+                   viewer-single-window-seek viewer-single-window-seek-ui \
+                   viewer-single-window-events \
+                   viewer-single-window-counters viewer-single-window-counters-overlay \
+                   viewer-single-window-timeline-ui \
+                   viewer-single-window-capture viewer-object-inspector viewer-single-window-inspector \
+                   render-viewerload \
                    render-starlayer render-nebulalayer render-centralmasslayer \
                    render-backgroundlayer render-framemeter render-composition \
                    render-composedrenderer render-worldview; do

@@ -76,6 +76,9 @@ _Avoid_: Preview, probe, harness
 **Single-window mode**:
 A **Viewer** mode in which the window shows one **View** of the running **World** directly. Resizing the window changes how much of the **World** is visible at the current zoom.
 
+**Timeline**:
+The on-demand Single-window list of recorded events from a run's event file, filterable by event kind, with actions to seek to an event or shortly before it and to center the **View** on a recorded event location.
+
 **Virtual output**:
 A simulated monitor inside the **Viewer** that hosts exactly one **View** of the **World**.
 _Avoid_: Fake screen, mock display, dummy monitor

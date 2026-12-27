@@ -19,6 +19,11 @@ render-worldview worldservice-dense-frame-parity worldservice-seam
 NATIVE_TESTS = VISUAL_TESTS | frozenset("""
 appstreamtest world-coordinate render-starlayer render-nebulalayer render-centralmasslayer
 render-framemeter render-mainload render-viewerload viewer-single-window
+viewer-startup-chooser viewer-single-window-playback viewer-single-window-capture
+viewer-single-window-seek viewer-single-window-seek-ui viewer-single-window-events
+viewer-single-window-counters viewer-single-window-counters-overlay
+viewer-single-window-timeline-ui
+viewer-object-inspector viewer-single-window-inspector
 viewer-arrangement-behavior viewer-arrangement-integration worldservice-clients-cpp
 qmlbridge-topology qmlbridge-screentopology worldservice-qml-bridge worldservice-benchmark
 worldservice-benchmark-3600 worldservice-speed worldservice-resume worldservice-lifecycle

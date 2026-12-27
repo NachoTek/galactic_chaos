@@ -96,25 +96,70 @@ target_link_libraries(galactic-chaos-frame-probe PRIVATE
 # window hosting the SHIPPED composition per Virtual output of a user-arranged
 # topology, against an in-process World on the shipped ~30 Hz publish cadence.
 # No bus, no service, no Plasma session — see runtime/viewer/README.md.
+# Build revision recorded in Single-window capture metadata (#63).
+set(GC_VIEWER_BUILD_REVISION "unknown")
+execute_process(
+    COMMAND git -C "${CMAKE_CURRENT_SOURCE_DIR}" rev-parse --verify HEAD
+    RESULT_VARIABLE _gc_revision_result
+    OUTPUT_VARIABLE _gc_revision_output
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET)
+if(_gc_revision_result EQUAL 0 AND NOT _gc_revision_output STREQUAL "")
+    set(GC_VIEWER_BUILD_REVISION "${_gc_revision_output}")
+endif()
+
 add_executable(galactic-chaos-viewer
     runtime/viewer/main.cpp
+    runtime/viewer/viewer_main.cpp
+    runtime/viewer/viewer_main.h
     src/render/densestarfield.h
     runtime/viewer/arrangement.cpp
     runtime/viewer/arrangement.h
+    runtime/viewer/eventlog.cpp
+    runtime/viewer/eventlog.h
     runtime/viewer/viewerworld.cpp
-    runtime/viewer/viewerworld.h)
+    runtime/viewer/viewerworld.h
+    runtime/viewer/viewer_capture.cpp
+    runtime/viewer/viewer_capture.h)
 target_link_libraries(galactic-chaos-viewer PRIVATE
     galacticchaos-simhost Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick)
 # Default viewer QML location, resolved at build time so the binary runs from
 # any working directory (--qml overrides).
 target_compile_definitions(galactic-chaos-viewer PRIVATE
     GC_VIEWER_QML="${CMAKE_CURRENT_SOURCE_DIR}/runtime/viewer/viewer.qml"
-    GC_VIEWER_SINGLEWINDOW_QML="${CMAKE_CURRENT_SOURCE_DIR}/runtime/viewer/singlewindow.qml")
+    GC_VIEWER_SINGLEWINDOW_QML="${CMAKE_CURRENT_SOURCE_DIR}/runtime/viewer/singlewindow.qml"
+    GC_VIEWER_CHOOSER_QML="${CMAKE_CURRENT_SOURCE_DIR}/runtime/viewer/chooser.qml"
+    GC_VIEWER_BUILD_REVISION="${GC_VIEWER_BUILD_REVISION}")
+add_executable(viewer-startup-production
+    tests/test_viewer_startup.cpp
+    runtime/viewer/viewer_main.cpp
+    runtime/viewer/viewer_main.h
+    src/render/densestarfield.h
+    runtime/viewer/arrangement.cpp
+    runtime/viewer/arrangement.h
+    runtime/viewer/eventlog.cpp
+    runtime/viewer/eventlog.h
+    runtime/viewer/viewerworld.cpp
+    runtime/viewer/viewerworld.h
+    runtime/viewer/viewer_capture.cpp
+    runtime/viewer/viewer_capture.h)
+target_include_directories(viewer-startup-production PRIVATE runtime/viewer)
+target_link_libraries(viewer-startup-production PRIVATE
+    galacticchaos-simhost Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick)
+target_compile_definitions(viewer-startup-production PRIVATE
+    GC_VIEWER_QML="${CMAKE_CURRENT_SOURCE_DIR}/runtime/viewer/viewer.qml"
+    GC_VIEWER_SINGLEWINDOW_QML="${CMAKE_CURRENT_SOURCE_DIR}/runtime/viewer/singlewindow.qml"
+    GC_VIEWER_CHOOSER_QML="${CMAKE_CURRENT_SOURCE_DIR}/runtime/viewer/chooser.qml"
+    GC_VIEWER_BUILD_REVISION="${GC_VIEWER_BUILD_REVISION}")
 add_executable(viewer-qmltest tests/viewer_qmltest.cpp
     runtime/viewer/arrangement.cpp runtime/viewer/arrangement.h
-    runtime/viewer/viewerworld.cpp runtime/viewer/viewerworld.h)
+    runtime/viewer/eventlog.cpp runtime/viewer/eventlog.h
+    runtime/viewer/viewerworld.cpp runtime/viewer/viewerworld.h
+    runtime/viewer/viewer_capture.cpp runtime/viewer/viewer_capture.h)
 target_include_directories(viewer-qmltest PRIVATE runtime/viewer)
 target_link_libraries(viewer-qmltest PRIVATE galacticchaos-simhost Qt6::Gui Qt6::Qml Qt6::QuickTest)
+target_compile_definitions(viewer-qmltest PRIVATE
+    GC_VIEWER_BUILD_REVISION="${GC_VIEWER_BUILD_REVISION}")
 add_test(NAME render-backgroundlayer COMMAND viewer-qmltest
     -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml-components/tst_backgroundlayer.qml
     -platform offscreen)
@@ -122,6 +167,26 @@ add_test(NAME render-backgroundlayer COMMAND viewer-qmltest
 # over the real ViewerWorld engine.
 add_test(NAME viewer-single-window COMMAND viewer-qmltest
     -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml-components/tst_singlewindow.qml
+    -platform offscreen)
+add_test(NAME viewer-single-window-seek-ui COMMAND viewer-qmltest
+    -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml-components/tst_singlewindow_seek.qml
+    -platform offscreen)
+add_test(NAME viewer-single-window-inspector COMMAND viewer-qmltest
+    -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml-components/tst_singlewindow_inspector.qml
+    -platform offscreen)
+add_test(NAME viewer-single-window-counters-overlay COMMAND viewer-qmltest
+    -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml-components/tst_singlewindow_counters.qml
+    -platform offscreen)
+add_test(NAME viewer-single-window-timeline-ui COMMAND viewer-qmltest
+    -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml-components/tst_singlewindow_timeline.qml
+    -platform offscreen)
+add_test(NAME viewer-startup-chooser COMMAND bash
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/run-viewer-startup-chooser.sh
+    $<TARGET_FILE:viewer-qmltest>
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml-components/tst_startupchooser.qml
+    $<TARGET_FILE:viewer-startup-production>)
+add_test(NAME viewer-single-window-capture COMMAND viewer-qmltest
+    -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml-components/tst_singlewindow_capture.qml
     -platform offscreen)
 
 # Qt-free Arrangement behavior tests and ViewerWorld integration tests:
@@ -142,6 +207,8 @@ add_executable(viewer-arrangement-integration
     tests/test_viewer_arrangement.cpp
     runtime/viewer/arrangement.cpp
     runtime/viewer/arrangement.h
+    runtime/viewer/eventlog.cpp
+    runtime/viewer/eventlog.h
     runtime/viewer/viewerworld.cpp
     runtime/viewer/viewerworld.h)
 target_include_directories(viewer-arrangement-integration PRIVATE
@@ -152,6 +219,108 @@ target_link_libraries(viewer-arrangement-integration PRIVATE
 target_compile_features(viewer-arrangement-integration PRIVATE cxx_std_17)
 add_test(NAME viewer-arrangement-integration COMMAND viewer-arrangement-integration)
 set_tests_properties(viewer-arrangement-integration PROPERTIES
+    TIMEOUT 120
+    ENVIRONMENT "DBUS_SESSION_BUS_ADDRESS=disabled:")
+
+# Single-window playback: paused tick-zero launch, single-step, pause/resume,
+# speed, and reseeding a fresh paused run with the current scene and density.
+add_executable(viewer-single-window-playback
+    tests/test_viewer_playback.cpp
+    runtime/viewer/arrangement.cpp
+    runtime/viewer/arrangement.h
+    runtime/viewer/eventlog.cpp
+    runtime/viewer/eventlog.h
+    runtime/viewer/viewerworld.cpp
+    runtime/viewer/viewerworld.h)
+target_include_directories(viewer-single-window-playback PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/runtime/viewer
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/core)
+target_link_libraries(viewer-single-window-playback PRIVATE
+    galacticchaos-simhost Qt6::Gui)
+target_compile_features(viewer-single-window-playback PRIVATE cxx_std_17)
+add_test(NAME viewer-single-window-playback COMMAND viewer-single-window-playback)
+set_tests_properties(viewer-single-window-playback PROPERTIES
+    TIMEOUT 120
+    ENVIRONMENT "DBUS_SESSION_BUS_ADDRESS=disabled:")
+
+# Single-window exact seeking and repeatable Bookmark recall (#58): forward
+# and backward seeks, cancellation/progress, Big Bang parity and Bookmarks.
+add_executable(viewer-single-window-seek
+    tests/test_viewer_seek.cpp
+    runtime/viewer/arrangement.cpp
+    runtime/viewer/arrangement.h
+    runtime/viewer/eventlog.cpp
+    runtime/viewer/eventlog.h
+    runtime/viewer/viewerworld.cpp
+    runtime/viewer/viewerworld.h)
+target_include_directories(viewer-single-window-seek PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/runtime/viewer
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/core)
+target_link_libraries(viewer-single-window-seek PRIVATE
+    galacticchaos-simhost Qt6::Gui)
+target_compile_features(viewer-single-window-seek PRIVATE cxx_std_17)
+add_test(NAME viewer-single-window-seek COMMAND viewer-single-window-seek)
+set_tests_properties(viewer-single-window-seek PROPERTIES
+    TIMEOUT 120
+    ENVIRONMENT "DBUS_SESSION_BUS_ADDRESS=disabled:")
+
+# Single-window per-run event log (#59): automatic file, ordered event records,
+# replay dedupe, cancellation, gaps and reseeding.
+add_executable(viewer-single-window-events
+    tests/test_viewer_events.cpp
+    runtime/viewer/arrangement.cpp
+    runtime/viewer/arrangement.h
+    runtime/viewer/eventlog.cpp
+    runtime/viewer/eventlog.h
+    runtime/viewer/viewer_capture.cpp
+    runtime/viewer/viewer_capture.h
+    runtime/viewer/viewerworld.cpp
+    runtime/viewer/viewerworld.h)
+target_include_directories(viewer-single-window-events PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/runtime/viewer
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/core)
+target_link_libraries(viewer-single-window-events PRIVATE
+    galacticchaos-simhost Qt6::Gui)
+target_compile_features(viewer-single-window-events PRIVATE cxx_std_17)
+add_test(NAME viewer-single-window-events COMMAND viewer-single-window-events)
+set_tests_properties(viewer-single-window-events PROPERTIES
+    TIMEOUT 120
+    ENVIRONMENT "DBUS_SESSION_BUS_ADDRESS=disabled:")
+
+# Single-window object inspector: selection, available physical details,
+# tracking/follow, disappearance, last known details and Cycle identity.
+add_executable(viewer-object-inspector
+    tests/test_viewer_inspector.cpp
+    runtime/viewer/objectinspector.h)
+target_include_directories(viewer-object-inspector PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/runtime/viewer
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/core)
+target_link_libraries(viewer-object-inspector PRIVATE
+    galactic-core Qt6::Core)
+target_compile_features(viewer-object-inspector PRIVATE cxx_std_17)
+add_test(NAME viewer-object-inspector COMMAND viewer-object-inspector)
+set_tests_properties(viewer-object-inspector PROPERTIES
+    TIMEOUT 120
+    ENVIRONMENT "DBUS_SESSION_BUS_ADDRESS=disabled:")
+
+# Single-window simulation counters: the overlay's engine values follow the
+# published Frame.
+add_executable(viewer-single-window-counters
+    tests/test_viewer_counters.cpp
+    runtime/viewer/arrangement.cpp
+    runtime/viewer/arrangement.h
+    runtime/viewer/eventlog.cpp
+    runtime/viewer/eventlog.h
+    runtime/viewer/viewerworld.cpp
+    runtime/viewer/viewerworld.h)
+target_include_directories(viewer-single-window-counters PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/runtime/viewer
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/core)
+target_link_libraries(viewer-single-window-counters PRIVATE
+    galacticchaos-simhost Qt6::Gui)
+target_compile_features(viewer-single-window-counters PRIVATE cxx_std_17)
+add_test(NAME viewer-single-window-counters COMMAND viewer-single-window-counters)
+set_tests_properties(viewer-single-window-counters PROPERTIES
     TIMEOUT 120
     ENVIRONMENT "DBUS_SESSION_BUS_ADDRESS=disabled:")
 add_executable(worldservice-client-cpp tests/worldservice-client-cpp.cpp)
@@ -246,6 +415,8 @@ add_executable(worldservice-dense-frame-parity
     tests/test_dense_frame.cpp
     runtime/viewer/arrangement.cpp
     runtime/viewer/arrangement.h
+    runtime/viewer/eventlog.cpp
+    runtime/viewer/eventlog.h
     runtime/viewer/viewerworld.cpp
     runtime/viewer/viewerworld.h)
 target_include_directories(worldservice-dense-frame-parity PRIVATE

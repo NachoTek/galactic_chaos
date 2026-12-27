@@ -159,8 +159,10 @@ service: the desktop wallpaper is never touched. See
 
 ```bash
 cmake --build build --target galactic-chaos-viewer
+./build/galactic-chaos-viewer                      # choose Arrangement or Single-window
 # bare name: resolved against saved layouts, then runtime/viewer/layouts/
 ./build/galactic-chaos-viewer --layout dual-4k-seam
+./build/galactic-chaos-viewer --single-window      # paused at tick zero
 ```
 
 ### Enable it

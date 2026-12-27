@@ -259,6 +259,120 @@ Item {
                    "right-click reset leaves the simulation timeline running")
         }
 
+        function test_10_playback_hotkeys_and_legend() {
+            view.forceActiveFocus()
+            tryVerify(function() { return view.activeFocus }, 500)
+            viewerWorld.setSeed(5150)
+            compare(viewerWorld.paused, true)
+            compare(viewerWorld.tick, 0)
+            compare(viewerWorld.objects.length > 0, true)
+            wait(150)
+            compare(viewerWorld.tick, 0)
+
+            // Single physics step advances exactly one tick and stays paused.
+            keyClick(Qt.Key_Period)
+            compare(viewerWorld.tick, 1)
+            compare(viewerWorld.paused, true)
+            keyClick(Qt.Key_Period)
+            compare(viewerWorld.tick, 2)
+            wait(120)
+            compare(viewerWorld.tick, 2)
+
+            // Space resumes playback; P pauses it; R resumes again.
+            keyClick(Qt.Key_Space)
+            compare(viewerWorld.paused, false)
+            tryVerify(function() { return viewerWorld.tick > 2 }, 1500)
+            keyClick(Qt.Key_P)
+            compare(viewerWorld.paused, true)
+            var heldTick = viewerWorld.tick
+            wait(150)
+            compare(viewerWorld.tick, heldTick)
+            keyClick(Qt.Key_R)
+            compare(viewerWorld.paused, false)
+            tryVerify(function() { return viewerWorld.tick > heldTick }, 1500)
+            keyClick(Qt.Key_Space)
+            compare(viewerWorld.paused, true)
+
+            // Compact shortcut legend is visible and names the controls.
+            var legend = findChild(view, "shortcutLegend")
+            verify(legend !== null, "shortcut legend exists")
+            verify(legend.visible, "shortcut legend is visible")
+            var legendText = findChild(view, "shortcutLegendText")
+            verify(legendText !== null, "shortcut legend has text")
+            verify(legendText.text.indexOf("Space") >= 0, "legend shows pause/resume")
+            verify(legendText.text.indexOf("step") >= 0, "legend shows single step")
+            verify(legendText.text.indexOf("speed") >= 0, "legend shows speed")
+            verify(legendText.text.indexOf("seed") >= 0, "legend shows seed entry")
+        }
+
+        function test_11_seed_entry_hotkey_applies_exact_seed_paused_at_zero() {
+            view.forceActiveFocus()
+            tryVerify(function() { return view.activeFocus }, 500)
+            viewerWorld.setSeed(777)
+            compare(viewerWorld.tick, 0)
+            compare(viewerWorld.paused, true)
+
+            keyClick(Qt.Key_S)
+            verify(view.seedEntryOpen, "S opens seed entry")
+            var input = findChild(view, "seedEntryInput")
+            verify(input !== null, "seed entry field exists")
+            verify(input.visible, "seed entry field is visible")
+            compare(input.text, "777")
+
+            input.text = "9007199254740993"
+            keyClick(Qt.Key_Return)
+            tryVerify(function() { return !view.seedEntryOpen }, 500)
+            compare(viewerWorld.seedText, "9007199254740993")
+            compare(viewerWorld.tick, 0)
+            compare(viewerWorld.paused, true)
+            compare(viewerWorld.ready, true)
+            verify(viewerWorld.objects.length > 0)
+
+            // Invalid seed text stays in the entry and leaves the run alone.
+            view.forceActiveFocus()
+            tryVerify(function() { return view.activeFocus }, 500)
+            keyClick(Qt.Key_S)
+            verify(view.seedEntryOpen)
+            input.text = "not-a-seed"
+            keyClick(Qt.Key_Return)
+            verify(view.seedEntryOpen, "invalid seed keeps entry open")
+            verify(view.seedEntryError.length > 0, "invalid seed shows an error")
+            compare(viewerWorld.seedText, "9007199254740993")
+            compare(viewerWorld.tick, 0)
+            keyClick(Qt.Key_Escape)
+            verify(!view.seedEntryOpen, "Escape closes seed entry")
+            compare(viewerWorld.seedText, "9007199254740993")
+        }
+
+        function test_12_view_changes_preserve_running_world() {
+            viewerWorld.setSeed(8080)
+            compare(viewerWorld.paused, true)
+            viewerWorld.resume()
+            tryVerify(function() { return viewerWorld.tick >= 10 }, 2000)
+            var seedBefore = viewerWorld.seed
+            var tickBefore = viewerWorld.tick
+            var zoomBefore = view.zoom
+            var centerXBefore = view.centerX
+            var centerYBefore = view.centerY
+            var widthBefore = view.width
+
+            view.zoomAt(320, 240, 2.0)
+            view.panBy(30, -18)
+            view.width = 720
+            view.height = 540
+            verify(Math.abs(view.zoom - zoomBefore) > 1e-6)
+            verify(Math.abs(view.centerX - centerXBefore) > 1e-6
+                   || Math.abs(view.centerY - centerYBefore) > 1e-6)
+            verify(view.width !== widthBefore)
+
+            tryVerify(function() { return viewerWorld.tick > tickBefore }, 2000)
+            compare(viewerWorld.seed, seedBefore)
+            verify(viewerWorld.tick >= tickBefore,
+                   "pan, zoom and resize do not reset the running World")
+            compare(viewerWorld.paused, false)
+            viewerWorld.pause()
+        }
+
         function test_09_singlewindow_root_loads_without_arrangement_ui() {
             var component = Qt.createComponent(
                         "../../runtime/viewer/singlewindow.qml")
