@@ -109,7 +109,7 @@ Evidence lands in `runtime/evidence/<UTC timestamp>/` (git-ignored):
 | `probe-<screen>.png` | containment images for the deterministic slicing check |
 | `slicing.log` | per-view coverage assertions and measured pixel counts |
 | `plasmashell-*.log`, `plasmashell-restart.log` | nested shell stderr with the wallpaper root's `TOPOLOGY ...` lines |
-| `worldservice.log` | real service banner (`topology=`, `seed=`, `speed=`) |
+| `worldservice.log` | real service banner (`topology=`, `seed=`, `speed=`), plus optional `pacing.world`/`pacing.publication`/`pacing.advance` diagnostics |
 | `activation-views.txt` | activated service's Snapshot views + World bounds (no topology injected) |
 | `dbus-monitor.log` | every `World1` method call (Snapshot, QueryDelta, SetSpeed) |
 | `kpackagetool-list.log` | `kpackagetool6 --type=Plasma/Wallpaper --list` in the isolated data dir |
@@ -121,6 +121,7 @@ Evidence lands in `runtime/evidence/<UTC timestamp>/` (git-ignored):
 | `real-seam.log`, `real-seam-pixels.log` | live body identity, World coordinates, render tick before and after the captures, and seam pixel checks |
 | `real-seam-<screen>.png` | the two real containment images captured at that frozen tick |
 | `settings-probe.log` | the settings-page test run |
+| `pace.txt`, `pace/` | shared-analyzer pace readings before/after the settings page and the `pace/` run directory (`meta.json`, `windows.tsv`, `monitor.jsonl`, `analysis.json`/`analysis.txt`) used by the same classifier as the matrix |
 | `installed-import.log` | the direct directory-import proof run against the installed package |
 | `probes/` | the staged probes; `probes/../package` symlinks the installed KPackage |
 
@@ -182,8 +183,18 @@ Evidence lands in `runtime/evidence/<UTC timestamp>/` (git-ignored):
   `another containment is the writer`.
 - **settings → service → pace** — `settings-probe.qml` loads the real
   `package/contents/ui/configGeneral.qml`, moves its config value, and the
-  harness observes the service's `speed` property and the measured
-  simulated-seconds-per-wall-second before and after.
+  harness records persisted 4x startup and 20x settings-page readback plus
+  repeated equal windows of live World (`worldElapsedUsec`), published
+  (`elapsedUsec`), simulation-step/thread-CPU/discarded-backlog, process CPU
+  and publication timing. The nested lane and `runtime/measure-plasma-pace.sh`
+  use the same analyzer/classifier (`runtime/plasma_pace_analysis.py`) on the
+  shared Linux `CLOCK_MONOTONIC` timeline. Dense capacity evidence requires
+  the simulation thread itself to be saturated (measured advance step cost and
+  capacity), live progress positive/non-collapsed, and publication tracking;
+  aggregate process CPU alone cannot pass. Sparse 4x→20x scaling is covered by
+  `worldservice-speed` and the full pace matrix (baseline density 0 and dense
+  density 1200, one and two 1920×1080 outputs, 4x warmup then real
+  settings-page 20x).
 - **visible motion** — the runner timestamps two captures of each View and
   records the live World state and the render tick painted by each View.
   At the default speed, the two Frames are five simulated seconds apart.
@@ -224,6 +235,28 @@ Evidence lands in `runtime/evidence/<UTC timestamp>/` (git-ignored):
   both containment images at the same y.
 - `self-test.sh` — negative test for the durable-verdict contract: one injected
   failure must produce a non-zero exit and `RESULT: FAIL` in `summary.txt`.
+- `measure-plasma-pace.sh` — #66 staged Plasma pace matrix: staged KPackage,
+  one/two 1920×1080 DPR1 virtual outputs, baseline (`--density 0`) and dense
+  (`--density 1200`) survey, persisted 4× warmup, real settings page 20×,
+  repeated equal windows, and per-run `analysis.json`/`analysis.txt` from
+  `analyze-plasma-pace.py` (live/published progress, simulation-step CPU and
+  capacity, discarded backlog, process CPU, publication cadence/lag, public
+  diagnostics). It rejects empty/unknown/duplicate case inventories and
+  unsafe/reused evidence directories, validates teardown proof, and aborts
+  further cases if cleanup fails. It uses the same private-session isolation
+  and bounded teardown rules as the nested harness.
+- `plasma-pace-monitor.py` — CLOCK_MONOTONIC/CPU sampler and asynchronous
+  `Properties.GetAll` diagnostics used by the pace matrix and nested lane.
+- `analyze-plasma-pace.py` — CLI wrapper over `plasma_pace_analysis.py`,
+  the shared analyzer/classifier used by the matrix and nested lane.
+- `plasma_pace_analysis.py` — shared finite-window monotonic analysis and
+  classification (settings/readback 4x then 20x, public diagnostics,
+  simulation advance capacity, publication tracking, sparse scaling and dense
+  capacity-limited rules).
+- `plasma-pace-negative-control.py` — repeatable synthetic negative controls
+  proving a flat/slow non-saturated dense run (even with high process CPU), a
+  0.01→0.01 run, a publication-stalled baseline, and missing advance proof are
+  rejected while a saturated dense positive control passes.
 - `measure-paced-frames.sh` — #16 frame-pacing lane: builds
   `galactic-chaos-frame-probe` from `frameprobe.cpp`, starts a private nested
   compositor per size, and measures `QQuickWindow::frameSwapped` intervals of

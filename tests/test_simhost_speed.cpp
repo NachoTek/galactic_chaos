@@ -99,6 +99,23 @@ int main()
         CHECK(host.speed() == 8.0);
     }
 
+    // The real settings-page transition (4x -> 20x) must scale pacing on the
+    // sparse reference workload; dense capacity limits are handled separately
+    // by the staged pace matrix.
+    {
+        gc::SimulationHost host(topology, seed);
+        CHECK(host.setSpeed(4.0));
+        host.advanceTo(1.0, 30.0);
+        const std::uint64_t tick4 = host.world().tick();
+        CHECK(tick4 >= 479 && tick4 <= 481);
+        CHECK(host.setSpeed(20.0));
+        host.advanceTo(2.0, 30.0);
+        const std::uint64_t delta20 = host.world().tick() - tick4;
+        CHECK(delta20 >= 2380 && delta20 <= 2402);
+        CHECK(delta20 > tick4 * 2);
+        CHECK(host.world().elapsedSeconds() > 23.0);
+    }
+
     // Slow containment grabs cannot accumulate simulation time between held Frames.
     {
         gc::SimulationHost host(topology, seed);

@@ -348,16 +348,34 @@ unexpected_exit() {
 trap unexpected_exit EXIT INT TERM
 
 
+is_self_or_ancestor() { # exclude the scanner (BASHPID) and harness ancestors
+    local candidate="$1" cur="$$" depth=0 line rest state ppid
+    while [ -n "$cur" ] && [ "$cur" != 0 ] && [ "$depth" -lt 64 ]; do
+        [ "$candidate" = "$cur" ] && return 0
+        line=""
+        IFS= read -r line < "/proc/$cur/stat" || return 1
+        rest=${line##*) }
+        read -r state ppid _ <<< "$rest"
+        [ -n "${ppid:-}" ] || return 1
+        cur="$ppid"
+        depth=$((depth + 1))
+    done
+    return 1
+}
+
 remaining_private_processes() {
-    # PIDs (other than this script and its parent) whose environment carries
-    # this run's private XDG_RUNTIME_DIR. Pure bash reads of /proc/*/environ:
-    # no helper process of our own can be mistaken for a leftover.
+    # PIDs (other than this script, its command-substitution scanner and its
+    # ancestor chain) whose environment carries this run's private
+    # XDG_RUNTIME_DIR. Pure bash reads of /proc/*/environ: no helper process of
+    # our own can be mistaken for a leftover.
     local needle="XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"
     local d pid entry found
     for d in /proc/[0-9]*; do
         pid=${d#/proc/}
         [ "$pid" = "$$" ] && continue
+        [ "$pid" = "${BASHPID:-$$}" ] && continue
         [ "$pid" = "${PPID:-0}" ] && continue
+        is_self_or_ancestor "$pid" && continue
         [ -r "$d/environ" ] || continue
         found=0
         {
@@ -857,7 +875,7 @@ else
     record FAIL "kpackagetool6 --list does not list the package"
 fi
 
-export QT_LOGGING_RULES='galacticchaos.pacing.paint.debug=true'
+export QT_LOGGING_RULES='galacticchaos.pacing.paint.debug=true;galacticchaos.pacing.world.debug=true;galacticchaos.pacing.publication.debug=true;galacticchaos.pacing.advance.debug=true'
 start_group worldservice timeout 240s env GALACTIC_CHAOS_CAPTURE=1 "$STAGE/bin/galactic-chaos-worldservice" \
     --topology "$TOPO" --seed 24301 --speed 1
 SVC_PID=$LAST_PID
@@ -1063,19 +1081,54 @@ fi
 check_topology_log "restart phase" plasmashell-restart
 
 # ---------------------------------------------------------------------------
-# 6. Speed: measure the pace, drive the settings page, measure it again.
+# 6. Speed: real settings page 4x -> 20x plus repeated equal windows, classified
+#    by the same shared analyzer/criteria as runtime/measure-plasma-pace.sh.
+#    The nested service is the dense reference workload (--density default
+#    1200, survey); the classifier requires real 4x/20x readback, coherent
+#    public diagnostics, saturation of the simulation thread (measured from
+#    advanceTo thread CPU/step cost, not aggregate process CPU), bounded live
+#    progress, and publication tracking. Sparse scaling stays in the pace
+#    matrix and worldservice-speed.
 # ---------------------------------------------------------------------------
-measure_pace() { # simulated seconds per wall second, over ~2 s
-    local t0 t1 w0 w1
-    t0=$(svc_prop elapsedUsec); w0=$(date +%s%N)
-    sleep 2
-    t1=$(svc_prop elapsedUsec); w1=$(date +%s%N)
-    awk -v a="$t0" -v b="$t1" -v wa="$w0" -v wb="$w1" \
-        'BEGIN { if (b <= a || wb <= wa) { print 0; exit } printf "%.2f", ((b-a)/1e6)/((wb-wa)/1e9) }'
-}
+PACE_DIR="$EV/pace"
+mkdir -p "$PACE_DIR"
+PACE_COMMIT=$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)
+printf '{"case":"nested-%s","workload":"dense","outputs":%s,"density":1200,"seed":24301,"window_seconds":2,"windows":2,"warmup":2,"settle":0,"monotonic_clock":"CLOCK_MONOTONIC","commit":"%s","branch":"nested"}\n' \
+    "$SCREEN_COUNT" "$SCREEN_COUNT" "$PACE_COMMIT" > "$PACE_DIR/meta.json"
+ln -sfn ../worldservice.log "$PACE_DIR/service.log"
 
-pace_before=$(measure_pace)
-note "service speed before settings: ${startup_speed:-?}x; measured pace ${pace_before} sim-s per wall-s"
+# Warm up at the persisted 4x rate before the first measurement window.
+sleep 2
+SVC_PACE_PID=$(bus_owner_pid org.nachotek.GalacticChaos.WorldService || true)
+PACE_MON_PID=""
+if [ -n "$SVC_PACE_PID" ]; then
+    start_group pace-monitor python3 "$REPO/runtime/plasma-pace-monitor.py" \
+        --output "$PACE_DIR/monitor.jsonl" --pid "$SVC_PACE_PID" --interval 0.1
+    PACE_MON_PID=$LAST_PID
+fi
+pace_monitor_ready=0
+for _ in $(seq 1 50); do
+    [ -s "$PACE_DIR/monitor.jsonl" ] && { pace_monitor_ready=1; break; }
+    sleep 0.1
+done
+if [ "$pace_monitor_ready" = 1 ]; then
+    sleep 0.4
+    printf 'label\tspeed\tstart_mono_ns\tend_mono_ns\tstart_wall_ms\tend_wall_ms\n' > "$PACE_DIR/windows.tsv"
+    stamp_pace() {
+        python3 -c 'import time; print(time.clock_gettime_ns(time.CLOCK_MONOTONIC), time.time_ns() // 1000000)'
+    }
+    record_pace_window() {
+        local label="$1" speed="$2" s_mono s_wall e_mono e_wall
+        read -r s_mono s_wall < <(stamp_pace)
+        sleep 2
+        read -r e_mono e_wall < <(stamp_pace)
+        printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
+            "$label" "$speed" "$s_mono" "$e_mono" "$s_wall" "$e_wall" >> "$PACE_DIR/windows.tsv"
+    }
+    record_pace_window "4x-w1" 4
+    record_pace_window "4x-w2" 4
+fi
+note "service speed before settings: ${startup_speed:-?}x"
 
 timeout 60s "$QMLTESTRUNNER" -input "$PROBE_DIR/settings-probe.qml" \
     -platform wayland > "$EV/settings-probe.log" 2>&1
@@ -1084,20 +1137,107 @@ if grep -q '^Totals: .*0 failed' "$EV/settings-probe.log"; then
 else
     record FAIL "settings probe failed (see settings-probe.log)"
 fi
+ln -sfn ../settings-probe.log "$PACE_DIR/settings-probe.log"
 
 speed_after=$(svc_prop speed)
-pace_after=$(measure_pace)
-note "service speed after settings: ${speed_after:-?}x; measured pace ${pace_after} sim-s per wall-s"
-
-if awk -v s="${speed_after:-0}" 'BEGIN { exit !(s > 10) }'; then
-    record PASS "service reports the settings-page multiplier (${speed_after}x, was ${startup_speed:-?}x)"
-else
-    record FAIL "service did not report the settings-page multiplier (got '${speed_after:-}')"
+if [ "$pace_monitor_ready" = 1 ]; then
+    sleep 0.5
+    record_pace_window "20x-w1" 20
+    record_pace_window "20x-w2" 20
+    # Let the monitor bracket the final window endpoint before stopping it.
+    sleep 0.3
+    stop_group "$PACE_MON_PID"
+    PACE_MON_PID=""
 fi
-if awk -v a="$pace_before" -v b="$pace_after" 'BEGIN { exit !(a > 0 && b > a * 2) }'; then
-    record PASS "simulation pace changed with the setting (${pace_before} -> ${pace_after} sim-s per wall-s)"
+note "service speed after settings: ${speed_after:-?}x"
+
+if awk -v a="${startup_speed:-0}" -v b="${speed_after:-0}" \
+        'BEGIN { exit !(a > 3.95 && a < 4.05 && b > 19.95 && b < 20.05) }'; then
+    record PASS "service readback: persisted 4x then real settings-page 20x (${startup_speed}x -> ${speed_after}x)"
 else
-    record FAIL "simulation pace did not change as expected (before=${pace_before} after=${pace_after})"
+    record FAIL "service readback did not report 4x then 20x (got '${startup_speed:-}' -> '${speed_after:-}')"
+fi
+
+pace_rc=1
+if [ "$pace_monitor_ready" = 1 ] && [ -s "$PACE_DIR/monitor.jsonl" ] \
+        && [ -s "$PACE_DIR/windows.tsv" ] && [ -s "$EV/worldservice.log" ]; then
+    python3 "$REPO/runtime/analyze-plasma-pace.py" "$PACE_DIR" \
+        --json-out "$PACE_DIR/analysis.json" \
+        --text-out "$PACE_DIR/analysis.txt" > "$PACE_DIR/analysis.stdout" 2>&1
+    pace_rc=$?
+fi
+
+world_before=NA
+world_after=NA
+pub_before=NA
+pub_after=NA
+sim_before=NA
+sim_after=NA
+step_before=NA
+step_after=NA
+cap_before=NA
+cap_after=NA
+discard_before=NA
+discard_after=NA
+if [ -f "$PACE_DIR/analysis.json" ]; then
+    eval "$(python3 - "$PACE_DIR/analysis.json" <<'PY'
+import json, shlex, sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    data = {}
+summary = data.get("summary_by_speed", {})
+
+def value(speed, key):
+    item = summary.get(speed, {})
+    val = item.get(key)
+    return "NA" if val is None else str(val)
+
+pairs = {
+    "world_before": value("4.0", "actual_pace_mean"),
+    "world_after": value("20.0", "actual_pace_mean"),
+    "pub_before": value("4.0", "published_pace_mean"),
+    "pub_after": value("20.0", "published_pace_mean"),
+    "sim_before": value("4.0", "sim_thread_cores_mean"),
+    "sim_after": value("20.0", "sim_thread_cores_mean"),
+    "step_before": value("4.0", "cpu_us_per_step_aggregate"),
+    "step_after": value("20.0", "cpu_us_per_step_aggregate"),
+    "cap_before": value("4.0", "capacity_pace_aggregate"),
+    "cap_after": value("20.0", "capacity_pace_aggregate"),
+    "discard_before": value("4.0", "discarded_sim_s_total"),
+    "discard_after": value("20.0", "discarded_sim_s_total"),
+}
+for name, val in pairs.items():
+    print(f"{name}={shlex.quote(val)}")
+PY
+)"
+fi
+printf 'speed_before=%s\nspeed_after=%s\nworld_pace_before=%s\nworld_pace_after=%s\npublished_pace_before=%s\npublished_pace_after=%s\nsim_thread_cores_before=%s\nsim_thread_cores_after=%s\nstep_cpu_us_before=%s\nstep_cpu_us_after=%s\ncapacity_before=%s\ncapacity_after=%s\ndiscarded_sim_s_before=%s\ndiscarded_sim_s_after=%s\n' \
+    "${startup_speed:-?}" "${speed_after:-?}" "$world_before" "$world_after" \
+    "$pub_before" "$pub_after" "$sim_before" "$sim_after" \
+    "$step_before" "$step_after" "$cap_before" "$cap_after" \
+    "$discard_before" "$discard_after" > "$EV/pace.txt"
+note "live World pace ${world_before} -> ${world_after}, published ${pub_before} -> ${pub_after} sim-s per wall-s; simulation-thread cores ${sim_before} -> ${sim_after}, step CPU ${step_before} -> ${step_after} us, capacity ${cap_before} -> ${cap_after} sim-s per wall-s"
+
+if [ "$pace_rc" = 0 ]; then
+    record PASS "simulation pace matches matrix classifier (live World ${world_before} -> ${world_after}, published ${pub_before} -> ${pub_after}; simulated cores ${sim_before} -> ${sim_after}; capacity ${cap_before} -> ${cap_after}; see pace/analysis.txt)"
+else
+    pace_detail=$(python3 - "$PACE_DIR/analysis.json" <<'PY' 2>/dev/null || true
+import json, sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    data = {}
+failed = [c.get("name", "?") for c in data.get("criteria", []) if not c.get("ok")]
+if data.get("error"):
+    print(data["error"])
+elif failed:
+    print("failed: " + "; ".join(failed))
+PY
+)
+    [ -n "$pace_detail" ] || pace_detail="see pace/analysis.txt"
+    record FAIL "simulation pace classification failed (shared matrix classifier): ${pace_detail}"
+    if [ -f "$PACE_DIR/analysis.txt" ]; then tail -20 "$PACE_DIR/analysis.txt"; fi
 fi
 
 # The copy in XDG_DATA_HOME is disposable. Start a fresh shell to avoid

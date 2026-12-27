@@ -35,6 +35,10 @@ class WorldService final : public QObject
     Q_CLASSINFO("D-Bus Interface", "org.nachotek.GalacticChaos.World1")
     Q_PROPERTY(qulonglong tick READ tick)
     Q_PROPERTY(qulonglong elapsedUsec READ elapsedUsec)
+    // Additive v1.1 diagnostics: live World progress, independent of the
+    // decimated/coalesced publication reported by tick/elapsedUsec.
+    Q_PROPERTY(qulonglong worldTick READ worldTick)
+    Q_PROPERTY(qulonglong worldElapsedUsec READ worldElapsedUsec)
     Q_PROPERTY(double speed READ speed)
     // True once a World exists (explicit constructor topology or SetTopology).
     Q_PROPERTY(bool topologyConfigured READ topologyConfigured NOTIFY topologyConfiguredChanged)
@@ -60,6 +64,8 @@ public:
 
     qulonglong tick() const;
     qulonglong elapsedUsec() const;
+    qulonglong worldTick() const;
+    qulonglong worldElapsedUsec() const;
     double speed() const;
     bool topologyConfigured() const { return m_ready; }
     void setRenderInterval(double seconds) { m_renderInterval = seconds; }
@@ -113,6 +119,7 @@ private:
     QVariantList m_views;
     std::unique_ptr<QElapsedTimer> m_clock;
     std::unique_ptr<QTimer> m_timer;
+    qint64 m_nextWorldLogNs = 0;
     std::uint64_t m_seed = 0;
     double m_publishInterval = 1.0 / 30.0;
     double m_renderInterval = m_publishInterval;

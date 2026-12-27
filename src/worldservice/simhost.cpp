@@ -1,15 +1,44 @@
 #include "worldservice/simhost.h"
 
+#include <QLoggingCategory>
+
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <ctime>
 #include <iterator>
+#include <limits>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
+Q_LOGGING_CATEGORY(advanceTrace, "galacticchaos.pacing.advance", QtWarningMsg)
+
 namespace gc {
 
 namespace {
+
+qint64 monotonicNowNs()
+{
+#ifdef Q_OS_LINUX
+    timespec ts{};
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0)
+        return static_cast<qint64>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
+#endif
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+qint64 threadCpuNowNs()
+{
+#ifdef Q_OS_LINUX
+    timespec ts{};
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0)
+        return static_cast<qint64>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
+#endif
+    return 0;
+}
 
 bool sameState(const galactic::RenderObject &a, const galactic::RenderObject &b)
 {
@@ -95,21 +124,66 @@ SimulationHost::SimulationHost(galactic::World world)
 void SimulationHost::advanceTo(double elapsedSeconds, double maxBacklogSeconds,
                                std::uint64_t stopTick)
 {
+    // Instrumentation is off unless the debug category is enabled; the
+    // timestamps share Linux CLOCK_MONOTONIC with the monitor/windows, and
+    // thread CPU is CLOCK_THREAD_CPUTIME_ID for this (simulation) thread.
+    const bool trace = advanceTrace().isDebugEnabled();
+    qint64 traceMonoStart = 0;
+    qint64 traceCpuStart = 0;
+    std::uint64_t traceStartTick = 0;
+    if (trace) {
+        traceMonoStart = monotonicNowNs();
+        traceCpuStart = threadCpuNowNs();
+        traceStartTick = world_.tick();
+    }
+    std::uint64_t discardedUs = 0;
+    auto finishTrace = [&]() {
+        if (!trace)
+            return;
+        const auto stepsTaken = world_.tick() - traceStartTick;
+        const qint64 monoEnd = monotonicNowNs();
+        const qint64 cpuEnd = threadCpuNowNs();
+        const std::uint64_t callWallNs =
+            monoEnd >= traceMonoStart ? static_cast<std::uint64_t>(monoEnd - traceMonoStart) : 0;
+        const std::uint64_t callCpuNs =
+            cpuEnd >= traceCpuStart ? static_cast<std::uint64_t>(cpuEnd - traceCpuStart) : 0;
+        traceStepsTotal_ += stepsTaken;
+        traceDiscardedUsTotal_ += discardedUs;
+        traceCpuNsTotal_ += callCpuNs;
+        qCDebug(advanceTrace)
+            << qulonglong(monoEnd) << qulonglong(traceCpuNsTotal_)
+            << qulonglong(traceStepsTotal_) << qulonglong(traceDiscardedUsTotal_)
+            << qulonglong(world_.tick())
+            << qulonglong(static_cast<std::uint64_t>(world_.elapsedSeconds() * 1.0e6))
+            << speedControl_.speed() << qulonglong(callCpuNs)
+            << qulonglong(callWallNs) << qulonglong(stepsTaken)
+            << qulonglong(discardedUs);
+    };
+
     // Real time is scaled by the debug multiplier into simulated time; the
     // fixed logical timestep itself is never scaled (#11).
     double realDelta = elapsedSeconds - realClockSeconds_;
     realClockSeconds_ = elapsedSeconds;
     if (world_.tick() >= stopTick || !(realDelta > 0.0) || !std::isfinite(realDelta)) {
+        finishTrace();
         return;
     }
     simulatedClockSeconds_ += realDelta * speedControl_.speed();
     const double target = simulatedClockSeconds_;
     if (target <= steppedTo_ + galactic::kFixedTimestepSeconds) {
+        finishTrace();
         return;
     }
     // Bound catch-up: after a stall, resume from at most maxBacklog behind
     // rather than replaying the whole gap.
     if (target - steppedTo_ > maxBacklogSeconds) {
+        if (trace) {
+            const double droppedUs = (target - steppedTo_ - maxBacklogSeconds) * 1.0e6;
+            const auto remaining = std::numeric_limits<std::uint64_t>::max() - traceDiscardedUsTotal_;
+            discardedUs = droppedUs + 0.5 < static_cast<double>(remaining)
+                ? static_cast<std::uint64_t>(droppedUs + 0.5)
+                : remaining;
+        }
         steppedTo_ = target - maxBacklogSeconds;
     }
     const double step = galactic::kFixedTimestepSeconds;
@@ -122,6 +196,7 @@ void SimulationHost::advanceTo(double elapsedSeconds, double maxBacklogSeconds,
     }
     if (world_.tick() == stopTick)
         simulatedClockSeconds_ = steppedTo_;
+    finishTrace();
 }
 
 bool SimulationHost::publishDue(double nowSeconds, double intervalSeconds) const

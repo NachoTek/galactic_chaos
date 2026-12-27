@@ -20,6 +20,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <ctime>
 #include <deque>
 #include <string>
 #include <vector>
@@ -32,8 +33,22 @@
 
 Q_LOGGING_CATEGORY(cycleTrace, "galacticchaos.visual.cycle", QtWarningMsg)
 Q_LOGGING_CATEGORY(publishTrace, "galacticchaos.pacing.publish", QtWarningMsg)
+Q_LOGGING_CATEGORY(publicationTrace, "galacticchaos.pacing.publication", QtWarningMsg)
+Q_LOGGING_CATEGORY(worldTrace, "galacticchaos.pacing.world", QtWarningMsg)
 
 namespace {
+
+qint64 monotonicNowNs()
+{
+#ifdef Q_OS_LINUX
+    timespec ts{};
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0)
+        return static_cast<qint64>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
+#endif
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
 
 QDBusUnixFileDescriptor shareStarPoints(const QByteArray &points)
 {
@@ -270,6 +285,18 @@ qulonglong WorldService::elapsedUsec() const
     return m_sim ? m_sim->publishedElapsedUsec() : 0;
 }
 
+qulonglong WorldService::worldTick() const
+{
+    return m_sim ? m_sim->world().tick() : 0;
+}
+
+qulonglong WorldService::worldElapsedUsec() const
+{
+    return m_sim
+        ? static_cast<qulonglong>(m_sim->world().elapsedSeconds() * 1.0e6)
+        : 0;
+}
+
 double WorldService::speed() const
 {
     return m_sim ? m_sim->speed() : m_speed;
@@ -404,6 +431,17 @@ void WorldService::onTick()
         m_sim->advanceTo(now, 0.25, m_captureTick);
     else
         m_sim->advanceTo(now);
+    if (worldTrace().isDebugEnabled()) {
+        const qint64 monoNs = monotonicNowNs();
+        if (monoNs >= m_nextWorldLogNs) {
+            m_nextWorldLogNs = monoNs + 100 * 1000 * 1000LL;
+            qCDebug(worldTrace)
+                << monoNs << m_sim->world().tick()
+                << static_cast<qulonglong>(m_sim->world().elapsedSeconds() * 1.0e6)
+                << m_sim->publishedTick() << m_sim->publishedElapsedUsec()
+                << m_sim->speed();
+        }
+    }
     // Keep only one render publication in flight. After a stall, publish
     // the latest Frame, including a capture tick held by the simulation.
     if (m_nativeStars && now >= m_nextRender && m_sim->world().tick() > m_renderTick
@@ -523,6 +561,9 @@ void WorldService::updateRenderFrame()
 
 void WorldService::record(const gc::PublishFrame &frame)
 {
+    qCDebug(publicationTrace)
+        << monotonicNowNs() << frame.tick << frame.elapsedUsec
+        << worldTick() << worldElapsedUsec() << speed();
     DeltaEntry entry;
     entry.tick = frame.tick;
     entry.elapsedUsec = frame.elapsedUsec;

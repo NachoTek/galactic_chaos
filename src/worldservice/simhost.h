@@ -117,6 +117,13 @@ private:
     galactic::SpeedControl speedControl_;
     double realClockSeconds_ = 0.0;
     double simulatedClockSeconds_ = 0.0;
+
+    // Off-by-default pacing trace accumulators (galacticchaos.pacing.advance).
+    // They are only updated inside advanceTo() when that debug category is
+    // enabled; production pacing is untouched.
+    std::uint64_t traceCpuNsTotal_ = 0;
+    std::uint64_t traceStepsTotal_ = 0;
+    std::uint64_t traceDiscardedUsTotal_ = 0;
 };
 
 } // namespace gc

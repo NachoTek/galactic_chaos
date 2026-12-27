@@ -57,6 +57,8 @@ int main(int argc, char **argv)
     CHECK(!service.topologyConfigured());
     CHECK(service.tick() == 0);
     CHECK(service.elapsedUsec() == 0);
+    CHECK(service.worldTick() == 0);
+    CHECK(service.worldElapsedUsec() == 0);
     {
         const QVariantMap snap = service.Snapshot();
         CHECK(snap.value(QStringLiteral("views")).toList().isEmpty());
@@ -79,6 +81,8 @@ int main(int argc, char **argv)
     CHECK(service.SetTopology(expected));
     CHECK(service.topologyConfigured());
     CHECK(service.speed() == 3.0);
+    CHECK(service.worldTick() == 0);
+    CHECK(service.worldElapsedUsec() == 0);
 
     const QVariantMap snap = service.Snapshot();
     CHECK(snap.value(QStringLiteral("topologyConfigured")).toBool());
