@@ -62,10 +62,55 @@ Stop and inspect teardown evidence before retrying a session that did not
 clean up. Use authorized disposable environments for package installation and
 hardware runs.
 
-Keep raw runs in `.verification/` and `runtime/evidence/` and retain each
-dated baseline summary. Audit reports are bound to the checkout and its
-changes. Validate the report after the final run. The project maintainer
-owns review and retention decisions. Retain sanitized evidence through review
-and any project retention window. If sharing is authorized, record the review
-location and expiry in the issue or PR. Use the Forgejo issue template to
-capture observable criteria and evidence links.
+## PR evidence
+
+Keep raw runs in `.verification/` and `runtime/evidence/` and retain dated
+baseline summaries. Validate the checkout-bound report after the final run.
+Follow `~/repos/home-repo/verification/integrations/nextcloud.md` for the
+access test, packaging commands and merge comment. Use the trusted
+`~/repos/home-repo/verification/scripts/evidence.py` outside PR jobs.
+Keep Homecloud credentials out of builds and CI.
+
+1. The implementation agent inspects each applicable result and stages a
+   sanitized report with criterion IDs, inputs, expected and actual values,
+   tested head and environment. Include relevant Viewer recordings, matched
+   frames, nested Plasma summaries, per-output captures and state readbacks.
+   Preserve skips and failures. Exclude build trees and raw session exports.
+   Anyone with the link can download all runs. Check every file for public
+   disclosure before upload, including reruns.
+   Stage a sanitized `preview.png` at the archive root. For wallpaper and
+   Viewer changes, one scaled side-by-side screenshot labeled **Before**
+   and **After** is sufficient. Match the seed, tick, camera, output layout
+   and scale. Keep full-size frames and any required motion recordings.
+   For CLI or documentation changes capture actual output or rendered text.
+2. On CachyAI run the trusted publisher with the actual Forgejo PR URL,
+   full tested head and inspected staging directory. It creates the archive,
+   waits for sync, resolves the public read-only PR folder link without a
+   GUI, and verifies a signed-out download. For an existing ZIP add
+   `--archive "$zip"`. Retry unchanged inputs with the original `--run` ID.
+
+   ```sh
+   python3 ~/repos/home-repo/verification/scripts/publish_evidence.py \
+     --pr "$pr_url" --head "$tested_sha" --staged "$staged" --json
+   ```
+
+   The destination under `~/Documents/homecloud/` is
+   `PR Evidence/code.nachotek.com/NachoTek/galactic-chaos/PR-<number>/<full-head-sha>/<UTC>-<run-id>/evidence.zip`.
+3. On success put `url` and `archive` from the JSON in the Forgejo description.
+   Confirm only the intended PR folder is visible. Preserve the local file
+   named by `checksum` for the merger. Reviewers inspect the contents.
+   Post `screenshot_comment` in the PR conversation before review, explaining
+   the change. Require at least one legible inline screenshot for the tested
+   head. Check it renders and use a Forgejo attachment if necessary. Record
+   the comment permalink and refresh stale captures. Block merge if missing.
+4. Immediately before squash merge, confirm the tested head and download
+   each cited ZIP signed out through the public link. Run `--check` with its original
+   handoff. Post a new PR comment with UTC time, PR, tested head, folder link,
+   and one full SHA-256 line per archive labeled by run path. Read back the
+   comment and recheck the head before merging. Never regenerate a missing
+   reference or repackage a download. A new head requires fresh verification.
+
+The maintainer owns access, retention and cleanup. Retain cited archives
+through review and the project retention period. Record expiry in the PR.
+Until Homecloud access and recovery are confirmed, keep evidence locally,
+report the publication gap and leave the PR unmerged.

@@ -20,6 +20,14 @@ head and Forgejo reports the PR is mergeable. Human approval is optional.
 Proceed without requesting a human review or a separate merge confirmation.
 Honor an explicit request to leave the PR open, including `full-stop`.
 
+Every PR needs a comment with at least one inline screenshot showing the
+change on the tested head. Verify it renders before approval or merge.
+
+Before merging, follow [PR evidence](VERIFICATION.md#pr-evidence). Confirm
+the public read-only PR link, recheck each cited ZIP against its original SHA-256,
+and post and read back the merge comment on the tested head. Stop if any
+of these checks fail or the required evidence is unavailable.
+
 <!-- BEGIN MANAGED: verification -->
 ## Verification
 
