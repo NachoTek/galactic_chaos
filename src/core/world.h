@@ -24,6 +24,11 @@ namespace galactic {
 // Fixed simulation timestep. Physics is tuned for this cadence.
 inline constexpr double kFixedTimestepSeconds = 1.0 / 120.0;
 
+// Version of the engine inputs that determine a Run's state and ordered
+// events. Advance this whenever a change can alter results for an existing
+// Run's inputs, including how a scene preset resolves those inputs.
+inline constexpr int kPhysicsVersion = 1;
+
 // Gravitational constant in internal simulation units (logical pixels, seconds).
 inline constexpr double kGravitationalConstant = 1.0;
 

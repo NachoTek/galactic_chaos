@@ -182,6 +182,7 @@ Item {
 
             var meta = viewerTest.readJson(metadataPath)
             compare(meta.version, 1)
+            compare(meta.physicsVersion, 1)
             compare(meta.seed, 5150)
             compare(meta.seedText, "5150")
             compare(meta.scene, "survey")
@@ -217,6 +218,14 @@ Item {
                    "both PNGs carry the same embedded metadata")
             verify(cleanMeta.indexOf("\"tickText\":\"7\"") >= 0)
             verify(cleanMeta.indexOf("\"seedText\":\"5150\"") >= 0)
+            var cleanMetaJson = JSON.parse(cleanMeta)
+            var annotatedMetaJson = JSON.parse(annotatedMeta)
+            compare(cleanMetaJson.physicsVersion, 1,
+                    "clean PNG embedded physicsVersion")
+            compare(annotatedMetaJson.physicsVersion, 1,
+                    "annotated PNG embedded physicsVersion")
+            compare(cleanMetaJson.physicsVersion, meta.physicsVersion)
+            compare(annotatedMetaJson.physicsVersion, meta.physicsVersion)
 
             // The annotated PNG carries the agreed details; the clean PNG
             // carries no annotation text.
@@ -262,6 +271,7 @@ Item {
             var dir = capture.lastCaptureDirectory
             verify(dir.length > 0)
             var meta = viewerTest.readJson(dir + "/metadata.json")
+            compare(meta.physicsVersion, 1)
             compare(meta.seedText, seedText)
             compare(meta.seed, seedText, "large seed stays exact as decimal text")
             compare(meta.tick, 3)

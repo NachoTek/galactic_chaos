@@ -152,6 +152,7 @@ public:
     int eventLogGapCount() const;
     QString eventLogError() const;
     QString sceneName() const;
+    int physicsVersion() const;
     int density() const;
     double elapsedSeconds() const;
     QString layoutDir() const;

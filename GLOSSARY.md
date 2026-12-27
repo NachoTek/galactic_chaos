@@ -55,6 +55,15 @@ The opening event of a **Cycle**, when the new **World** begins in a dust-filled
 One simulated space with a defined size. A **View** shows a region of the **World**, and objects can move between adjacent **Views**. The wallpaper shares one **World** across its displays.
 _Avoid_: Desktop, wallpaper canvas
 
+**Run**:
+One evolution of a **World** from its initial seed, dimensions, and effective physics settings under a particular physics version. A **Run** can span multiple **Cycles**.
+
+**Simulation time**:
+Elapsed time in a **Run**, continuing across **Cycles** and independent of playback speed.
+
+**Tick**:
+The numbered physics step that identifies an exact instant in a **Run**. Tick zero is the starting state.
+
 ### Viewing
 
 **View**:

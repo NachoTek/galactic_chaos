@@ -197,6 +197,7 @@ QVariantMap ViewerCapture::beginCaptureAt(QObject *worldObject, double centerX, 
     QJsonObject metadata;
     metadata.insert(QStringLiteral("version"), 1);
     metadata.insert(QStringLiteral("buildRevision"), buildRevision());
+    metadata.insert(QStringLiteral("physicsVersion"), world->physicsVersion());
     metadata.insert(QStringLiteral("seed"), exactInteger(seed, seedText));
     metadata.insert(QStringLiteral("seedText"), seedText);
     metadata.insert(QStringLiteral("scene"), world->sceneName());

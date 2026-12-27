@@ -254,6 +254,10 @@ int main(int argc, char **argv)
         CHECK(header.value(QStringLiteral("scene")).toString() == QStringLiteral("survey"));
         CHECK(header.value(QStringLiteral("density")).toInt() == 0);
         CHECK(!header.value(QStringLiteral("buildRevision")).toString().isEmpty());
+        CHECK(header.value(QStringLiteral("physicsVersion")).isDouble());
+        CHECK(header.value(QStringLiteral("physicsVersion")).toInt() == 1);
+        CHECK(header.value(QStringLiteral("physicsVersion")).toInt()
+              == galactic::kPhysicsVersion);
         const QJsonObject settings = header.value(QStringLiteral("settings")).toObject();
         CHECK(settings.value(QStringLiteral("dust")).toObject()
                   .value(QStringLiteral("starFormationMeanIntervalSeconds")).toDouble()
@@ -588,17 +592,23 @@ int main(int argc, char **argv)
         const QByteArray committedBytes = fileBytes(path);
         const QVariantList committedObjects = world.objects();
 
-        // Backward replay regenerates the overflowing first step while pending.
+        // Cancel while the seek is pending and keep the committed gap.
+        bool cancelledDuringSeek = false;
+        const auto progressConnection = QObject::connect(
+            &world, &ViewerWorld::seekProgressChanged, &world, [&]() {
+                if (cancelledDuringSeek || !world.seeking()
+                    || world.seekProgress() <= 0.0 || world.seekProgress() >= 1.0)
+                    return;
+                CHECK(world.tick() == 1);
+                CHECK(world.objects() == committedObjects);
+                CHECK(fileBytes(path) == committedBytes);
+                cancelledDuringSeek = true;
+                world.cancelSeek();
+            });
         CHECK(world.seekToTick(5000));
         CHECK(world.seeking());
-        CHECK(waitUntil([&]() {
-            return world.seeking() && world.seekProgress() > 0.0
-                && world.seekProgress() < 1.0;
-        }, 5000));
-        CHECK(world.tick() == 1);
-        CHECK(world.objects() == committedObjects);
-        CHECK(fileBytes(path) == committedBytes);
-        world.cancelSeek();
+        CHECK(waitUntil([&]() { return cancelledDuringSeek; }, 5000));
+        QObject::disconnect(progressConnection);
         CHECK(!world.seeking());
         CHECK(world.tick() == 1);
         CHECK(world.objects() == committedObjects);
@@ -691,6 +701,11 @@ int main(int argc, char **argv)
 
         const QJsonObject header = readHeader(secondPath);
         CHECK(header.value(QStringLiteral("run")).toInt() == 2);
+        CHECK(header.value(QStringLiteral("version")).toInt() == 1);
+        CHECK(header.value(QStringLiteral("physicsVersion")).toInt() == 1);
+        CHECK(header.value(QStringLiteral("physicsVersion")).toInt()
+              == galactic::kPhysicsVersion);
+        CHECK(!header.value(QStringLiteral("buildRevision")).toString().isEmpty());
         CHECK(header.value(QStringLiteral("seed")).toString()
               == QStringLiteral("9007199254740993"));
         CHECK(header.value(QStringLiteral("seedText")).toString()
@@ -729,6 +744,8 @@ int main(int argc, char **argv)
               == QStringLiteral("passage"));
         CHECK(secondHeader.value(QStringLiteral("density")).toInt() == 12);
         CHECK(secondHeader.value(QStringLiteral("run")).toInt() == 2);
+        CHECK(secondHeader.value(QStringLiteral("physicsVersion")).toInt()
+              == galactic::kPhysicsVersion);
         const QJsonObject effective = secondHeader.value(QStringLiteral("settings")).toObject();
         CHECK(effective.value(QStringLiteral("visualPrototype")).toBool());
         CHECK(effective.value(QStringLiteral("density")).toObject()

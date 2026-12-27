@@ -112,10 +112,10 @@ seed run clears the Bookmark.
 Every Single-window run — including a reseed — automatically writes one
 append-only JSON Lines event log under
 `~/.local/state/galactic-chaos-viewer/events/` (or `$XDG_STATE_HOME`). The
-first line records the build revision, seed, scene, density and effective
-simulation settings; each following line records an ordered event with its
-sequence, kind, elapsed simulation time, exact tick, object identity where
-available and event-specific details. During long seeks the bounded core event
+first line records the build revision, physics version, seed, scene, density
+and effective simulation settings; each following line records an ordered
+event with its sequence, kind, elapsed simulation time, exact tick, object
+identity where available and event-specific details. During long seeks the bounded core event
 buffer is drained between chunks; if events were dropped before they could be
 read, a gap line marks the missing sequence range. Replaying an earlier interval
 or stepping through already logged ticks never duplicates an event, while newly
@@ -149,8 +149,9 @@ the World point under the pointer fixed.
   simulation time and exact tick overlaid in the top-left panel;
 - `clean.png` — the same rendered scene and framing with no legend, seed
   field, inspector, counters, cursor or annotation;
-- `metadata.json` — shared metadata: `buildRevision`, exact `seed`/`seedText`,
-  `scene`, `density`, `quality`, `speed`, exact `tick`/`tickText`,
+- `metadata.json` — shared metadata: `buildRevision`, `physicsVersion`, exact
+  `seed`/`seedText`, `scene`, `density`, `quality`, `speed`, exact
+  `tick`/`tickText`,
   `elapsedSeconds`, `paused`, `view` (`centerX`, `centerY`, `zoom`, `width`,
   `height`, `originX`, `originY`), image `dimensions`, and image filenames.
 
@@ -159,10 +160,20 @@ PNG files also embed the shared metadata as the `GalacticChaosMetadata` PNG
 text chunk, and `annotated.png` embeds the overlay lines as
 `GalacticChaosAnnotation`. The clean grab targets `SingleWindowView`'s
 `captureScene` item only, so overlays added outside that scene surface are
-excluded from both images by construction. `annotated.png` is composed from
-the identical clean grab (only the top-left annotation panel differs), so
-scene and framing match pixel for pixel. The capture hotkey does nothing while
-the World is running; pause first.
+excluded from both images by construction. The two PNGs come from one grab
+and match pixel for pixel outside the annotation panel. Pause the World
+before using the capture hotkey.
+
+When reporting a simulation bug, include the capture folder and the matching
+run's event log. The capture records the observation, exact tick and View
+framing. The log also records the effective simulation settings and the
+ordered events. To recreate the observation, start with the recorded run
+settings and seek to the recorded tick. Use the recorded View center, zoom
+and dimensions to match the framing manually. A new capture can render
+differently on another graphics stack.
+
+See [the replay decision](../../docs/adr/0008-reproduce-runs-across-supported-machines.md)
+for the physics inputs and the cross-machine verification target.
 
 ## What it is
 

@@ -3,8 +3,9 @@
 // A capture is a folder containing two PNGs and shared metadata:
 //   annotated.png  the Frame with seed/scene/density/elapsed/tick drawn on it
 //   clean.png      the identical rendered Frame with no interface overlays
-//   metadata.json  effective run settings, build revision, exact seed/tick,
-//                  View center/zoom/origin/dimensions and image names
+//   metadata.json  effective run settings, build revision and physics
+//                  version, exact seed/tick, View center/zoom/origin/
+//                  dimensions and image names
 //
 // The same metadata is also embedded as a PNG text chunk in both PNGs. The
 // Viewer grabs only the shared scene surface (WorldView inside

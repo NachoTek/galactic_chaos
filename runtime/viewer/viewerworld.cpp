@@ -323,6 +323,7 @@ QJsonObject eventLogHeader(const galactic::World &world, quint64 seed,
                   QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
     header.insert(QStringLiteral("buildRevision"),
                   QStringLiteral(GC_VIEWER_BUILD_REVISION));
+    header.insert(QStringLiteral("physicsVersion"), galactic::kPhysicsVersion);
     header.insert(QStringLiteral("seed"), seed <= kMaxSafeJsonInteger
                       ? QJsonValue(static_cast<qint64>(seed))
                       : QJsonValue(seedText));
@@ -484,6 +485,8 @@ QString ViewerWorld::sceneName() const
     }
     return QStringLiteral("survey");
 }
+
+int ViewerWorld::physicsVersion() const { return galactic::kPhysicsVersion; }
 
 int ViewerWorld::density() const { return densityMultiplier_; }
 

@@ -1,9 +1,9 @@
 // runtime/viewer/eventlog.h — append-only per-run Single-window event log (#59).
 //
 // One run (launch or reseed) writes one JSON Lines file: a run header with the
-// seed, scene, density, effective simulation settings and build revision,
-// followed by ordered event records. A gap record marks events dropped by the
-// bounded core log before they could be drained.
+// seed, scene, density, effective simulation settings, build revision and
+// physics version, followed by ordered event records. A gap record marks
+// events dropped by the bounded core log before they could be drained.
 //
 // The log tracks each event's stream sequence number. Events are committed
 // only once, even when a backward seek replays a previously visited interval.
