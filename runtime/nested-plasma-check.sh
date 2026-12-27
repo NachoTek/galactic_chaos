@@ -52,7 +52,8 @@
 # Plasma session (runtime/self-test.sh).
 set -uo pipefail
 
-REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+HARNESS=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+REPO=${GC_VERIFICATION_SOURCE_ROOT:-${HARNESS%/*}}
 
 # ---------------------------------------------------------------------------
 # Outer half: create the private session bus, then re-exec below it.
@@ -456,7 +457,7 @@ fi
 PROBE_DIR="$EV/probes"
 mkdir -p "$PROBE_DIR"
 ln -sfn "$PKG_DIR" "$EV/package"
-cp "$REPO/runtime/installed-import-probe.qml" "$REPO/runtime/settings-probe.qml" "$PROBE_DIR/"
+cp "$HARNESS/installed-import-probe.qml" "$HARNESS/settings-probe.qml" "$PROBE_DIR/"
 timeout 60s "$QMLTESTRUNNER" -input "$PROBE_DIR/installed-import-probe.qml" \
     -platform offscreen > "$EV/installed-import.log" 2>&1
 if grep -q '^Totals: .*0 failed' "$EV/installed-import.log"; then
@@ -490,7 +491,7 @@ fi
 # Output probe: the screens Qt sees from inside the nested compositor. These
 # rectangles are the per-view geometry (name, logical size, DPR, origin) and
 # are what the WorldService uses to size the simulated World.
-timeout 60s "$QMLTESTRUNNER" -input "$REPO/runtime/output-probe.qml" \
+timeout 60s "$QMLTESTRUNNER" -input "$HARNESS/output-probe.qml" \
     -platform wayland > "$EV/output-probe.log" 2>&1
 grep -o 'PROBE screen=.*' "$EV/output-probe.log" > "$EV/outputs.txt"
 SCREEN_COUNT=$(wc -l < "$EV/outputs.txt" | tr -d ' ')
@@ -701,7 +702,7 @@ if [ "$SCREEN_COUNT" -ge 2 ]; then
     if [ "$MISPOSITION_PROBE" = 1 ]; then
         probe_args+=(--misposition)
     fi
-    start_group probe-worldservice python3 "$REPO/runtime/probe-worldservice.py" "${probe_args[@]}"
+    start_group probe-worldservice python3 "$HARNESS/probe-worldservice.py" "${probe_args[@]}"
     PROBE_PID=$LAST_PID
     if wait_for_owner org.nachotek.GalacticChaos.WorldService 80; then
         record PASS "probe WorldService owns the bus name with fixed probe objects"
@@ -740,7 +741,7 @@ if [ "$SCREEN_COUNT" -ge 2 ]; then
     left_name=$(sed -n 1p "$EV/views.txt" | awk '{print $1}')
     right_name=$(sed -n 2p "$EV/views.txt" | awk '{print $1}')
     if [ -s "$EV/probe-$left_name.png" ] && [ -s "$EV/probe-$right_name.png" ]; then
-        if python3 "$REPO/runtime/check-slicing.py" \
+        if python3 "$HARNESS/check-slicing.py" \
                 "$EV/probe-$left_name.png" "$EV/probe-$right_name.png" \
                 --layout "$EV/probe-layout.json" > "$EV/slicing.log" 2>&1; then
             record PASS "per-view slicing: each containment renders only its own half-open World slice"
@@ -821,7 +822,7 @@ else
 fi
 
 sleep 1
-timeout 30s python3 "$REPO/runtime/activation-views.py" > "$EV/activation-views.txt" 2>&1
+timeout 30s python3 "$HARNESS/activation-views.py" > "$EV/activation-views.txt" 2>&1
 if [ -s "$EV/activation-views.txt" ]; then
     note "activation views:"
     sed -n '1,20p' "$EV/activation-views.txt" | while read -r line; do note "  $line"; done
@@ -961,9 +962,9 @@ if [ "$SCREEN_COUNT" -ge 2 ] && command -v python3 >/dev/null 2>&1; then
     first_x=$(sed -n 1p "$EV/views.txt" | awk '{print $5}')
     second_x=$(sed -n 2p "$EV/views.txt" | awk '{print $5}')
     if [ -s "$EV/containment-$first.png" ] && [ -s "$EV/containment-$second.png" ]; then
-        note "same-local-image overlap (diagnostic only): $(python3 "$REPO/runtime/image-overlap.py" \
+        note "same-local-image overlap (diagnostic only): $(python3 "$HARNESS/image-overlap.py" \
             "$EV/containment-$first.png" "$EV/containment-$second.png")"
-        world_overlap=$(python3 "$REPO/runtime/image-world-overlap.py" \
+        world_overlap=$(python3 "$HARNESS/image-world-overlap.py" \
             "$EV/containment-$first.png" "$EV/containment-$second.png" \
             --shift-x "$((second_x - first_x))")
         note "world-space content overlap ($first vs $second): $world_overlap"
@@ -992,19 +993,19 @@ motion_args=()
 if [ "$FREEZE_MOTION" = 1 ]; then
     motion_args+=(--freeze)
 fi
-if python3 "$REPO/runtime/capture-motion.py" --topology "$TOPO" --evidence "$EV"         --speed "$MOTION_SPEED" --seconds "$MOTION_SECONDS" "${motion_args[@]}"         > "$EV/motion-capture.log" 2>&1; then
+if python3 "$HARNESS/capture-motion.py" --topology "$TOPO" --evidence "$EV"         --speed "$MOTION_SPEED" --seconds "$MOTION_SECONDS" "${motion_args[@]}"         > "$EV/motion-capture.log" 2>&1; then
     cat "$EV/motion-capture.log"
     record PASS "visible motion: captured each View with matching paint and World render ticks"
     while read -r name _rest; do
         before="$EV/motion-before-$name.png"
         after="$EV/motion-after-$name.png"
         args=(--label "$name" --state-a "$EV/motion-before.json" --state-b "$EV/motion-after.json")
-        if python3 "$REPO/runtime/check-motion.py" "$before" "$after" "${args[@]}"                 > "$EV/motion-$name.log" 2>&1; then
+        if python3 "$HARNESS/check-motion.py" "$before" "$after" "${args[@]}"                 > "$EV/motion-$name.log" 2>&1; then
             record PASS "visible motion ($name): $(tail -1 "$EV/motion-$name.log" | sed 's/^PASS: //')"
         else
             record FAIL "visible motion ($name): no measured World displacement (see motion-$name.log)"
         fi
-        if python3 "$REPO/runtime/check-motion.py" "$before" "$before" "${args[@]}"                 > "$EV/motion-identical-$name.log" 2>&1; then
+        if python3 "$HARNESS/check-motion.py" "$before" "$before" "${args[@]}"                 > "$EV/motion-identical-$name.log" 2>&1; then
             record FAIL "visible motion ($name): identical-frame control accepted"
         elif grep -q '^FAIL: identical luminance frames' "$EV/motion-identical-$name.log"; then
             record PASS "visible motion ($name): identical-frame control rejected"
@@ -1025,7 +1026,7 @@ if [ "$SCREEN_COUNT" -ne 2 ]; then
     record_skip "real seam crossing needs two outputs (got $SCREEN_COUNT)"
 else
     phase "real seam crossing: a simulated body spans both views"
-    timeout 80s python3 "$REPO/runtime/real-seam-crossing.py" \
+    timeout 80s python3 "$HARNESS/real-seam-crossing.py" \
         --layout "$EV/probe-layout.json" --evidence "$EV" > "$EV/real-seam.log" 2>&1
     seam_status=$?
     cat "$EV/real-seam.log"
@@ -1092,7 +1093,7 @@ check_topology_log "restart phase" plasmashell-restart
 # ---------------------------------------------------------------------------
 PACE_DIR="$EV/pace"
 mkdir -p "$PACE_DIR"
-PACE_COMMIT=$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)
+PACE_COMMIT=${GC_VERIFICATION_HEAD:-$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)}
 printf '{"case":"nested-%s","workload":"dense","outputs":%s,"density":1200,"seed":24301,"window_seconds":2,"windows":2,"warmup":2,"settle":0,"monotonic_clock":"CLOCK_MONOTONIC","commit":"%s","branch":"nested"}\n' \
     "$SCREEN_COUNT" "$SCREEN_COUNT" "$PACE_COMMIT" > "$PACE_DIR/meta.json"
 ln -sfn ../worldservice.log "$PACE_DIR/service.log"
@@ -1102,7 +1103,7 @@ sleep 2
 SVC_PACE_PID=$(bus_owner_pid org.nachotek.GalacticChaos.WorldService || true)
 PACE_MON_PID=""
 if [ -n "$SVC_PACE_PID" ]; then
-    start_group pace-monitor python3 "$REPO/runtime/plasma-pace-monitor.py" \
+    start_group pace-monitor python3 "$HARNESS/plasma-pace-monitor.py" \
         --output "$PACE_DIR/monitor.jsonl" --pid "$SVC_PACE_PID" --interval 0.1
     PACE_MON_PID=$LAST_PID
 fi
@@ -1161,7 +1162,7 @@ fi
 pace_rc=1
 if [ "$pace_monitor_ready" = 1 ] && [ -s "$PACE_DIR/monitor.jsonl" ] \
         && [ -s "$PACE_DIR/windows.tsv" ] && [ -s "$EV/worldservice.log" ]; then
-    python3 "$REPO/runtime/analyze-plasma-pace.py" "$PACE_DIR" \
+    python3 "$HARNESS/analyze-plasma-pace.py" "$PACE_DIR" \
         --json-out "$PACE_DIR/analysis.json" \
         --text-out "$PACE_DIR/analysis.txt" > "$PACE_DIR/analysis.stdout" 2>&1
     pace_rc=$?

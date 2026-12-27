@@ -6,6 +6,8 @@ workflow change is normally V3. Use V1 for a text-only change and V2 for a
 localized fix. Apply the universal criteria alongside desktop, CLI,
 visual-design and animation checks. The [initial baseline](docs/verification/baseline-2026-12-25.md)
 records the inherited behavior and links to open work.
+The [full audit gate rollout](docs/verification/full-audit-gate.md) describes
+the runner and publishing boundary for PRs targeting `main`.
 
 ## Run the checks
 

@@ -2,6 +2,8 @@
 # Run from the repository root. Each lane can be selected independently.
 set -euo pipefail
 
+harness=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
 sandbox=$(mktemp -d /tmp/gc-verify.XXXXXX)
 cleanup() {
     # A portal mount can disappear shortly after the private bus exits.
@@ -38,7 +40,7 @@ if [[ "$lane" == nested ]]; then
     # stdout/stderr. Keep them in a private group and off the audit pipe.
     outputs=${2:-2}
     if (( $# >= 2 )); then shift 2; else shift; fi
-    setsid --wait bash runtime/nested-plasma-check.sh \
+    GC_VERIFICATION_SOURCE_ROOT="$PWD" setsid --wait bash "$harness/nested-plasma-check.sh" \
         --outputs "$outputs" --width 1920 --height 1080 "$@" >"$transcript" 2>&1 &
     session_pid=$!
     result=0
@@ -81,9 +83,9 @@ case "$lane" in
         ;;
     viewer)
         xvfb-run -a -s '-screen 0 1600x1000x24' env QT_QPA_PLATFORM=xcb \
-            python3 runtime/verify-viewer.py "$build/galactic-chaos-viewer" viewer
+            python3 "$harness/verify-viewer.py" "$build/galactic-chaos-viewer" viewer
         ;;
     cli|seed-roundtrip)
-        python3 runtime/verify-viewer.py "$build/galactic-chaos-viewer" "$lane"
+        python3 "$harness/verify-viewer.py" "$build/galactic-chaos-viewer" "$lane"
         ;;
 esac

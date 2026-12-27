@@ -10,10 +10,10 @@
       ]
     },
     "cli": {
-      "description": "Viewer command-line contract and known layout seed defect",
+      "description": "Viewer command-line contract and layout seed roundtrip",
       "checks": [
         {"id": "viewer-cli", "command": ["bash", "runtime/verify-outcomes.sh", "cli"], "timeout": 1200},
-        {"id": "viewer-seed-roundtrip", "command": ["bash", "runtime/verify-outcomes.sh", "seed-roundtrip"], "required": false, "timeout": 1200}
+        {"id": "viewer-seed-roundtrip", "command": ["bash", "runtime/verify-outcomes.sh", "seed-roundtrip"], "timeout": 1200}
       ]
     },
     "visual-design": {
