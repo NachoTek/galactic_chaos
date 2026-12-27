@@ -261,6 +261,10 @@ Schema (written/loaded by `ViewerWorld`):
 Coordinates are signed logical desktop pixels; a laterally negative origin
 (e.g. a monitor left of the primary) is valid, as in KDE. Ids are re-uniquefied
 and overlaps are resolved on load, so no hand-edited file can wedge the UI.
+The seed is an unsigned 64-bit integer. Layouts store seeds up to
+`9007199254740991` as JSON numbers and larger seeds as decimal strings so
+every digit survives save and reload. Existing version-1 numeric seeds still
+load.
 
 ## What it deliberately does not do
 

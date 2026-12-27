@@ -26,6 +26,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
+#include <QJsonValue>
+#include <QSaveFile>
 #include <QSet>
 #include <QStandardPaths>
 
@@ -97,6 +99,38 @@ bool sameOutputs(const std::vector<galactic::DisplayRect> &a,
         if (!sameRect(a[i], b[i]))
             return false;
     }
+    return true;
+}
+
+// Store large seeds as text so JSON readers using doubles preserve every digit.
+constexpr quint64 kMaxSafeJsonInteger = (quint64{1} << 53) - 1;
+
+bool parseLayoutSeed(const QJsonValue &value, quint64 *seed)
+{
+    if (value.isString()) {
+        const QString text = value.toString();
+        const bool decimal = std::all_of(text.cbegin(), text.cend(), [](QChar ch) {
+            return ch >= QLatin1Char('0') && ch <= QLatin1Char('9');
+        });
+        if (text.isEmpty() || !decimal)
+            return false;
+        bool ok = false;
+        *seed = text.toULongLong(&ok, 10);
+        return ok;
+    }
+
+    const qint64 integer = value.toInteger(-1);
+    if (integer >= 0) {
+        *seed = static_cast<quint64>(integer);
+        return true;
+    }
+
+    // Old layouts could store an in-range double above the signed integer limit.
+    constexpr double unsignedLimit = 0x1p64;
+    const double legacy = value.toDouble(-1.0);
+    if (legacy < 0.0 || legacy >= unsignedLimit || std::trunc(legacy) != legacy)
+        return false;
+    *seed = static_cast<quint64>(legacy);
     return true;
 }
 
@@ -358,7 +392,9 @@ QString ViewerWorld::saveLayout(const QString &name)
 
     QJsonObject root;
     root.insert(QStringLiteral("version"), 1);
-    root.insert(QStringLiteral("seed"), double(seed_));
+    root.insert(QStringLiteral("seed"), seed_ <= kMaxSafeJsonInteger
+                    ? QJsonValue(static_cast<qint64>(seed_))
+                    : QJsonValue(QString::number(seed_)));
     root.insert(QStringLiteral("speed"), speed_);
     QJsonArray outs;
     for (const galactic::DisplayRect &o : committed) {
@@ -374,13 +410,13 @@ QString ViewerWorld::saveLayout(const QString &name)
     root.insert(QStringLiteral("outputs"), outs);
 
     const QString path = layoutDir_ + QStringLiteral("/%1.json").arg(safe);
-    QFile file(path);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+    const QByteArray bytes = QJsonDocument(root).toJson(QJsonDocument::Indented);
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size()
+        || !file.commit()) {
         std::fprintf(stderr, "viewer: cannot write %s\n", qPrintable(path));
         return QString();
     }
-    file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
-    file.close();
     refreshLayouts();
     return path;
 }
@@ -403,6 +439,12 @@ QString ViewerWorld::loadLayout(const QString &path)
     if (outs.isEmpty())
         return QStringLiteral("layout %1 has no outputs").arg(path);
 
+    const bool hasSeed = root.contains(QStringLiteral("seed"));
+    quint64 parsedSeed = 0;
+    if (hasSeed
+        && !parseLayoutSeed(root.value(QStringLiteral("seed")), &parsedSeed))
+        return QStringLiteral("invalid seed in %1").arg(path);
+
     QVariantList list;
     for (const QJsonValue &value : outs) {
         const QJsonObject entry = value.toObject();
@@ -422,8 +464,8 @@ QString ViewerWorld::loadLayout(const QString &path)
         return QStringLiteral("layout %1 has no usable outputs").arg(path);
     if (root.contains(QStringLiteral("speed")))
         setSpeed(root.value(QStringLiteral("speed")).toDouble());
-    if (root.contains(QStringLiteral("seed")))
-        setSeed(quint64(root.value(QStringLiteral("seed")).toDouble()));
+    if (hasSeed)
+        setSeed(parsedSeed);
     return QString();
 }
 

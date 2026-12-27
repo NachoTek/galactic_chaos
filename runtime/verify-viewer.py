@@ -89,38 +89,95 @@ def check_windows(viewer, state):
                     print(log.read(), end="", flush=True)
 
 
-def check_seed_roundtrip(viewer, state):
+def write_save_probe(path, save_name):
     # Use the real Viewer process and the same save method as the Layouts UI.
     # The timer is only a way to invoke save without editing the seed in JS.
-    probe = state / "save layout.qml"
-    probe.write_text(
+    path.write_text(
         'import QtQuick\n'
         'Timer {\n'
         '    running: true\n'
         '    interval: 0\n'
         '    onTriggered: Qt.exit(viewerWorld.saveLayout(saveName).length ? 0 : 2)\n'
-        '    property string saveName: "saved"\n'
+        f'    property string saveName: "{save_name}"\n'
         '}\n',
         encoding="utf-8",
     )
-    seed = 2**53 + 1
-    subprocess.run(
-        [viewer, "--seed", str(seed), "--density", "0", "--qml", str(probe)],
-        check=True, timeout=15,
+
+
+def layout_seed(document, path):
+    value = document.get("seed")
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise SystemExit(f"{path}: layout seed is not a decimal integer: {value!r}")
+    text = str(value)
+    if not text.isascii() or not text.isdecimal():
+        raise SystemExit(f"{path}: layout seed is not a decimal integer: {value!r}")
+    return int(text)
+
+
+def run_viewer(viewer, args, env, label):
+    result = subprocess.run(
+        [str(viewer), *args], env=env, capture_output=True, text=True, timeout=15,
     )
-    saved = state / "galactic-chaos-viewer/layouts/saved.json"
-    stored_seed = json.loads(saved.read_text(encoding="utf-8"))["seed"]
-    probe.write_text(
-        probe.read_text(encoding="utf-8").replace('saveName: "saved"', 'saveName: "reopened"'),
-        encoding="utf-8",
+    print(f"{label}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}", flush=True)
+    require(result.returncode, 0, f"{label} exit code")
+
+
+def check_seed_roundtrip(viewer, state):
+    for seed in (2**53 + 1, 2**64 - 1):
+        case_state = state / f"seed-{seed}"
+        case_state.mkdir()
+        env = {**os.environ, "XDG_STATE_HOME": str(case_state)}
+        probe = case_state / "save layout.qml"
+        write_save_probe(probe, "saved")
+        run_viewer(
+            viewer,
+            ["--seed", str(seed), "--density", "0", "--qml", str(probe)],
+            env,
+            f"seed {seed} save",
+        )
+        saved = case_state / "galactic-chaos-viewer/layouts/saved.json"
+        require(saved.is_file(), True, f"seed {seed} saved layout exists")
+        stored = json.loads(saved.read_text(encoding="utf-8"))
+        require(layout_seed(stored, saved), seed, f"seed {seed} saved layout seed")
+
+        write_save_probe(probe, "reopened")
+        run_viewer(
+            viewer,
+            ["--layout", str(saved), "--density", "0", "--qml", str(probe)],
+            env,
+            f"seed {seed} reopen",
+        )
+        reopened = saved.with_name("reopened.json")
+        require(reopened.is_file(), True, f"seed {seed} reopened layout exists")
+        restored = json.loads(reopened.read_text(encoding="utf-8"))
+        require(layout_seed(restored, reopened), seed, f"seed {seed} reopened layout seed")
+        require(restored["speed"], stored["speed"], f"seed {seed} reopened layout speed")
+        require(restored["outputs"], stored["outputs"], f"seed {seed} reopened layout outputs")
+
+    # Representative existing version-1 layout with an ordinary numeric seed.
+    source = Path(__file__).resolve().parent / "viewer/layouts/baseline-dual-1080p.json"
+    original = json.loads(source.read_text(encoding="utf-8"))
+    case_state = state / "legacy-v1"
+    case_state.mkdir()
+    legacy = case_state / "legacy v1.json"
+    legacy.write_bytes(source.read_bytes())
+    env = {**os.environ, "XDG_STATE_HOME": str(case_state)}
+    probe = case_state / "save layout.qml"
+    write_save_probe(probe, "resaved")
+    run_viewer(
+        viewer,
+        ["--layout", str(legacy), "--density", "0", "--qml", str(probe)],
+        env,
+        "existing v1 layout load and resave",
     )
-    subprocess.run(
-        [viewer, "--layout", str(saved), "--density", "0", "--qml", str(probe)],
-        check=True, timeout=15,
-    )
-    reopened = saved.with_name("reopened.json")
-    reopened_seed = json.loads(reopened.read_text(encoding="utf-8"))["seed"]
-    require((int(stored_seed), int(reopened_seed)), (seed, seed), "saved and reopened layout seed")
+    resaved_path = case_state / "galactic-chaos-viewer/layouts/resaved.json"
+    require(resaved_path.is_file(), True, "resaved legacy layout exists")
+    resaved = json.loads(resaved_path.read_text(encoding="utf-8"))
+    print(f"existing v1 layout resaved: {json.dumps(resaved, sort_keys=True)}", flush=True)
+    require(resaved.get("version"), original.get("version"), "resaved layout version")
+    require(layout_seed(resaved, resaved_path), int(original["seed"]), "resaved layout seed")
+    require(resaved.get("speed"), original.get("speed"), "resaved layout speed")
+    require(resaved.get("outputs"), original.get("outputs"), "resaved layout outputs")
 
 
 def main():

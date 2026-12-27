@@ -164,9 +164,20 @@ int main(int argc, char **argv)
         CHECK(writeFile(noUsable,
             "{\"version\":1,\"seed\":7,\"speed\":9,\"outputs\":["
             "{\"id\":\"V1\",\"x\":0,\"y\":0,\"width\":0,\"height\":0,\"dpr\":1}]}"));
-
         for (const QString &path : {badJson, badVersion, noOutputs, noUsable}) {
             CHECK(!viewer.loadLayout(path).isEmpty());
+            CHECK(viewer.outputs() == beforeOutputs);
+            CHECK(viewer.seed() == beforeSeed);
+            CHECK(viewer.speed() == beforeSpeed);
+        }
+
+        const QString invalidSeedPath = stateDir.filePath(QStringLiteral("invalid-seed.json"));
+        for (const char *seed : {"\"fast\"", "4.5", "-1", "\"18446744073709551616\"",
+                                 "18446744073709551616", "null"}) {
+            CHECK(writeFile(invalidSeedPath, QByteArray("{\"version\":1,\"seed\":")
+                + seed + ",\"speed\":9,\"outputs\":["
+                "{\"id\":\"V9\",\"x\":4000,\"y\":0,\"width\":1000,\"height\":1000,\"dpr\":1}]}"));
+            CHECK(!viewer.loadLayout(invalidSeedPath).isEmpty());
             CHECK(viewer.outputs() == beforeOutputs);
             CHECK(viewer.seed() == beforeSeed);
             CHECK(viewer.speed() == beforeSpeed);
@@ -271,6 +282,75 @@ int main(int argc, char **argv)
     // the fresh World's tick is much lower than the pre-drop World's.
     CHECK(waitUntil([&]() { return viewer.tick() < beforeDropTick; }, 2500));
     CHECK(viewer.tick() < beforeDropTick);
+
+    // --- Existing version-1 numeric-seed layout round trip ----------------
+    {
+        const QString legacyPath = stateDir.filePath(QStringLiteral("legacy-v1.json"));
+        CHECK(writeFile(legacyPath,
+            "\xef\xbb\xbf"
+            "{\"version\":1,\"seed\":24301e0,\"speed\":3.0,\"outputs\":["
+            "{\"id\":\"V1\",\"x\":-1920,\"y\":-1080,\"width\":1920,\"height\":1080,\"dpr\":1},"
+            "{\"id\":\"V2\",\"x\":0,\"y\":-1080,\"width\":1920,\"height\":1080,\"dpr\":2}]}"));
+
+        ViewerWorld legacy;
+        CHECK(legacy.loadLayout(legacyPath).isEmpty());
+        CHECK(legacy.seed() == 24301);
+        CHECK(legacy.speed() == 3.0);
+        const QVariantList loadedOutputs = legacy.outputs();
+        CHECK(loadedOutputs.size() == 2);
+        CHECK(findOutput(loadedOutputs, QStringLiteral("V1"))
+                  .value(QStringLiteral("x")).toDouble() == -1920.0);
+        CHECK(findOutput(loadedOutputs, QStringLiteral("V1"))
+                  .value(QStringLiteral("y")).toDouble() == -1080.0);
+        CHECK(findOutput(loadedOutputs, QStringLiteral("V2"))
+                  .value(QStringLiteral("dpr")).toDouble() == 2.0);
+
+        const QString resaved = legacy.saveLayout(QStringLiteral("legacy-resaved"));
+        CHECK(!resaved.isEmpty());
+        const QJsonObject resavedRoot = readJson(resaved);
+        CHECK(resavedRoot.value(QStringLiteral("seed")).toInteger() == 24301);
+        CHECK(resavedRoot.value(QStringLiteral("speed")).toDouble() == 3.0);
+
+        ViewerWorld reread;
+        CHECK(reread.loadLayout(resaved).isEmpty());
+        CHECK(reread.seed() == 24301);
+        CHECK(reread.speed() == 3.0);
+        CHECK(reread.outputs() == loadedOutputs);
+    }
+
+    // --- Large seeds survive save/load exactly and rebuild the same World -
+    for (const quint64 seed : {quint64(9007199254740993ULL),
+                               quint64(18446744073709551615ULL)}) {
+        ViewerWorld original;
+        CHECK(original.setOutputs({
+            outputMap("V1", 0, 0, 1000, 1000, 1.0),
+            outputMap("V2", 1200, 0, 1000, 1000, 1.0),
+        }));
+        original.setSpeed(3.0);
+        original.setSeed(seed);
+        CHECK(original.seed() == seed);
+
+        const QString saved = original.saveLayout(QStringLiteral("large-seed-%1").arg(seed));
+        CHECK(!saved.isEmpty());
+        const QJsonObject savedRoot = readJson(saved);
+        CHECK(savedRoot.value(QStringLiteral("seed")).toString() == QString::number(seed));
+        CHECK(savedRoot.value(QStringLiteral("speed")).toDouble() == 3.0);
+
+        original.setVisualScene(galactic::VisualScene::Survey, 0);
+        CHECK(original.runToTick(120));
+        CHECK(waitUntil([&]() { return original.tick() >= 120; }, 4000));
+        const QVariantList originalObjects = original.objects();
+
+        ViewerWorld reopened;
+        CHECK(reopened.loadLayout(saved).isEmpty());
+        CHECK(reopened.seed() == seed);
+        CHECK(reopened.speed() == 3.0);
+        CHECK(reopened.outputs() == original.outputs());
+        reopened.setVisualScene(galactic::VisualScene::Survey, 0);
+        CHECK(reopened.runToTick(120));
+        CHECK(waitUntil([&]() { return reopened.tick() >= 120; }, 4000));
+        CHECK(reopened.objects() == originalObjects);
+    }
 
     if (previousStateHome.isEmpty())
         qunsetenv("XDG_STATE_HOME");
