@@ -480,9 +480,16 @@ bool ViewerWorld::bookmarkSet() const { return bookmarkSet_; }
 
 quint64 ViewerWorld::bookmarkTick() const { return bookmarkTick_; }
 
+quint64 ViewerWorld::eventLogRun() const { return runSerial_; }
+
 QString ViewerWorld::eventLogPath() const { return eventLog_.path(); }
 
 QVariantList ViewerWorld::eventLog() const { return eventLog_.events(); }
+
+QVariantList ViewerWorld::eventLogSince(int offset) const
+{
+    return eventLog_.eventsSince(offset);
+}
 
 QVariantList ViewerWorld::eventLogGaps() const { return eventLog_.gaps(); }
 

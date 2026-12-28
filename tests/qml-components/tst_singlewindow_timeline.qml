@@ -39,6 +39,12 @@ Item {
     QtObject {
         id: fakeWorld
         property var eventLog: []
+        property int eventLogRun: 0
+        property var historyReads: []
+        function eventLogSince(offset) {
+            historyReads.push(offset)
+            return eventLog.slice(offset)
+        }
         property var eventLogGaps: []
         property string eventLogError: ""
         property string eventLogPath: "/tmp/fake-timeline.jsonl"
@@ -85,6 +91,8 @@ Item {
             fakeTimeline.close()
             fakeTimeline.kindFilter = "all"
             fakeWorld.eventLog = []
+            ++fakeWorld.eventLogRun
+            fakeWorld.historyReads = []
             fakeWorld.eventLogGaps = []
             fakeWorld.eventLogError = ""
             fakeWorld.eventLogPath = "/tmp/fake-timeline.jsonl"
@@ -103,6 +111,14 @@ Item {
             view.resetView(false)
             view.forceActiveFocus()
             tryVerify(function() { return view.activeFocus }, 500)
+        }
+
+        function filteredModel() {
+            return findChild(fakeTimeline, "timelineEventList").model
+        }
+
+        function filteredEvent(row) {
+            return filteredModel().get(row).eventRecord
         }
 
         function sampleEvents() {
@@ -172,10 +188,9 @@ Item {
             var originalJson = JSON.stringify(original)
             fakeTimeline.open = true
 
-            compare(fakeTimeline.filteredEvents.length, 4)
-            var all = fakeTimeline.filteredEvents
+            compare(filteredModel().count, 4)
             for (var i = 0; i < 4; ++i) {
-                compare(all[i].sequence, i, "all events keep log order")
+                compare(filteredEvent(i).sequence, i, "all events keep log order")
             }
             compare(fakeTimeline.availableKinds.length, 3)
             compare(fakeTimeline.availableKinds[0], "star-formed")
@@ -184,15 +199,14 @@ Item {
 
             fakeTimeline.setKindFilter("star-formed")
             compare(fakeTimeline.kindFilter, "star-formed")
-            var filtered = fakeTimeline.filteredEvents
-            compare(filtered.length, 2, "only matching kind is shown")
-            compare(filtered[0].sequence, 0)
-            compare(filtered[0].tickText, "10")
-            compare(filtered[1].sequence, 2)
-            compare(filtered[1].tickText, "11")
-            verify(filtered[0].sequence < filtered[1].sequence,
+            compare(filteredModel().count, 2, "only matching kind is shown")
+            compare(filteredEvent(0).sequence, 0)
+            compare(filteredEvent(0).tickText, "10")
+            compare(filteredEvent(1).sequence, 2)
+            compare(filteredEvent(1).tickText, "11")
+            verify(filteredEvent(0).sequence < filteredEvent(1).sequence,
                    "filtered events remain ordered")
-            compare(fakeTimeline.allEvents.length, 4,
+            compare(fakeTimeline.eventCount, 4,
                     "filtering does not change the underlying log")
             compare(fakeWorld.eventLog, original)
             compare(JSON.stringify(fakeWorld.eventLog), originalJson,
@@ -214,11 +228,11 @@ Item {
             verify(chip !== null, "kind filter chip exists")
             mouseClick(chip, chip.width / 2, chip.height / 2)
             compare(fakeTimeline.kindFilter, "supernova-dust-cloud")
-            compare(fakeTimeline.filteredEvents.length, 1)
-            compare(fakeTimeline.filteredEvents[0].sequence, 3)
+            compare(filteredModel().count, 1)
+            compare(filteredEvent(0).sequence, 3)
 
             fakeTimeline.setKindFilter("all")
-            compare(fakeTimeline.filteredEvents.length, 4)
+            compare(filteredModel().count, 4)
             compare(JSON.stringify(fakeWorld.eventLog), originalJson)
             fakeTimeline.close()
         }
@@ -274,6 +288,7 @@ Item {
             fuzzyCompare(fakeHost.centerY, heldY, 1e-9)
 
             var list = findChild(fakeTimeline, "timelineEventList")
+            list.forceLayout()
             tryVerify(function() {
                 return list.count === 6 && list.itemAtIndex(0) !== null
                     && list.itemAtIndex(1) !== null
@@ -333,6 +348,7 @@ Item {
             compare(fakeWorld.paused, true, "pre-event seek lands paused")
 
             var list = findChild(fakeTimeline, "timelineEventList")
+            list.forceLayout()
             tryVerify(function() { return list.count === 6 && list.itemAtIndex(0) !== null }, 1000)
             var seekButton = findChild(list.itemAtIndex(0), "timelineEventSeek")
             var beforeButton = findChild(list.itemAtIndex(0), "timelineEventBefore")
@@ -363,7 +379,7 @@ Item {
             keyClick(Qt.Key_T)
             verify(timeline.open)
             timeline.setKindFilter(realEvent.kind)
-            compare(JSON.stringify(timeline.allEvents),
+            compare(JSON.stringify(timeline.historyEvents),
                     JSON.stringify(viewerWorld.eventLog))
             compare(viewerTest.fileText(logPath), beforeFile,
                     "filtering leaves the log file intact")
@@ -405,11 +421,11 @@ Item {
             verify(gapText.text.indexOf("seq 0") >= 0, "gap shows sequence range")
             verify(gapText.text.indexOf("tick 1") >= 0, "gap shows tick")
             verify(gapText.text.indexOf("0.008333") >= 0, "gap shows elapsed time")
-            compare(fakeTimeline.filteredEvents.length, 4,
+            compare(filteredModel().count, 4,
                     "events remain available alongside errors and gaps")
 
             fakeTimeline.setKindFilter("galaxy-merged")
-            compare(fakeTimeline.filteredEvents.length, 0)
+            compare(filteredModel().count, 0)
             var emptyText = findChild(fakeTimeline, "timelineEmptyText")
             verify(emptyText !== null && emptyText.visible)
             verify(emptyText.text.indexOf("galaxy-merged") >= 0)
@@ -424,8 +440,8 @@ Item {
                 hasLocation: true, x: 960, y: 540, details: {}
             })
             fakeWorld.eventLog = extended
-            compare(fakeTimeline.filteredEvents.length, 5)
-            compare(fakeTimeline.filteredEvents[4].sequence, 4)
+            compare(filteredModel().count, 5)
+            compare(filteredEvent(4).sequence, 4)
             verify(fakeTimeline.availableKinds.indexOf("big-bang") >= 0,
                    "new event kinds appear in the filter options")
             verify(findChild(fakeTimeline, "timelineFilter_big-bang") !== null,
@@ -438,8 +454,9 @@ Item {
             compare(errorText.visible, false, "error hides when cleared")
             compare(gapsSection.visible, false, "gaps hide when cleared")
 
+            ++fakeWorld.eventLogRun
             fakeWorld.eventLog = []
-            compare(fakeTimeline.filteredEvents.length, 0)
+            compare(filteredModel().count, 0)
             verify(findChild(fakeTimeline, "timelineEmptyText").text
                    .indexOf("No recorded events") >= 0)
             fakeTimeline.close()
@@ -447,11 +464,12 @@ Item {
 
         function test_06_hidden_changes_defer_rebuild_and_open_catches_up() {
             fakeTimeline.open = true
-            compare(fakeTimeline.filteredEvents.length, 0)
+            compare(filteredModel().count, 0)
             fakeTimeline.close()
+            fakeWorld.historyReads = []
 
             fakeWorld.eventLog = sampleEvents()
-            compare(fakeTimeline.filteredEvents.length, 0,
+            compare(filteredModel().count, 0,
                     "hidden timeline does not rebuild history on log changes")
             compare(fakeTimeline.availableKinds.length, 0,
                     "hidden timeline does not rescan event kinds")
@@ -464,17 +482,20 @@ Item {
                 hasLocation: true, x: 960, y: 540, details: {}
             })
             fakeWorld.eventLog = extended
-            compare(fakeTimeline.filteredEvents.length, 0)
+            compare(filteredModel().count, 0)
 
+            compare(fakeWorld.historyReads, [],
+                    "hidden timeline never requests event history")
             fakeTimeline.open = true
-            compare(fakeTimeline.filteredEvents.length, 5,
+            compare(fakeWorld.historyReads, [0])
+            compare(filteredModel().count, 5,
                     "opening rebuilds the history accumulated while hidden")
             compare(fakeTimeline.availableKinds.length, 4,
                     "opening recollects kinds from hidden updates")
             compare(fakeTimeline.availableKinds[3], "big-bang")
 
             fakeTimeline.setKindFilter("star-formed")
-            compare(fakeTimeline.filteredEvents.length, 2)
+            compare(filteredModel().count, 2)
             var more = extended.slice()
             more.push({
                 type: "event", sequence: 5, kind: "star-formed",
@@ -482,13 +503,24 @@ Item {
                 hasObjectId: true, objectId: 104, objectIdText: "104",
                 hasLocation: true, x: 640, y: 360, details: {}
             })
+            const model = filteredModel()
             fakeWorld.eventLog = more
-            compare(fakeTimeline.filteredEvents.length, 3,
+            compare(fakeWorld.historyReads, [0, 5], "open timeline reads only the new row")
+            compare(filteredModel(), model, "appending preserves the list model")
+            compare(filteredModel().count, 3,
                     "open timeline incrementally appends matching events")
-            compare(fakeTimeline.filteredEvents[2].sequence, 5)
+            compare(filteredEvent(2).sequence, 5)
             compare(fakeTimeline.availableKinds.length, 4,
                     "existing kinds are not duplicated by incremental updates")
             compare(fakeWorld.eventLog.length, 6)
+            fakeTimeline.close()
+            const additional = sampleEvents()[0]
+            additional.sequence = 6
+            fakeWorld.eventLog = more.concat([additional])
+            compare(fakeWorld.historyReads, [0, 5])
+            fakeTimeline.open = true
+            compare(fakeWorld.historyReads, [0, 5, 6], "reopening catches up from its offset")
+            compare(filteredModel().count, 4)
             fakeTimeline.close()
         }
 
@@ -505,20 +537,21 @@ Item {
             secondRun[0].objectId = 901
             secondRun[1].objectId = 902
             secondRun[2].objectId = 903
+            ++fakeWorld.eventLogRun
             fakeWorld.eventLog = secondRun
             compare(fakeTimeline.historyEvents.length, 2,
                     "hidden timeline keeps its cached history until reopening")
             compare(fakeTimeline.historyEvents[0].objectId, 101)
             fakeTimeline.open = true
             compare(fakeTimeline.historyEvents.length, 3,
-                    "empty log path cannot identify the run; history is rebuilt")
+                    "a new run resets history even without a file path")
             compare(fakeTimeline.historyEvents[0].objectId, 901,
                     "first event comes from the new run")
             compare(fakeTimeline.historyEvents[1].objectId, 902,
                     "second event comes from the new run")
             compare(fakeTimeline.historyEvents[2].objectId, 903,
                     "new trailing event is included")
-            compare(fakeTimeline.filteredEvents.length, 3)
+            compare(filteredModel().count, 3)
             compare(fakeTimeline.availableKinds.length, 2)
             fakeTimeline.close()
         }
@@ -612,34 +645,35 @@ Item {
             fakeWorld.seekRequests = []
             fakeTimeline.open = true
 
-            compare(fakeTimeline.filteredEvents.length, 2)
+            compare(filteredModel().count, 2)
             verify(fakeTimeline.availableKinds.indexOf("black-hole-merged") >= 0,
                    "coalescence appears as its own timeline kind")
             verify(findChild(fakeTimeline, "timelineFilter_black-hole-merged") !== null,
                    "coalescence has its own kind filter")
             fakeTimeline.setKindFilter("black-hole-merged")
-            compare(fakeTimeline.filteredEvents.length, 1)
-            compare(fakeTimeline.filteredEvents[0].kind, "black-hole-merged")
-            compare(fakeTimeline.filteredEvents[0].objectIdText, "2")
-            compare(fakeTimeline.preEventTickText(fakeTimeline.filteredEvents[0]), "119")
-            verify(fakeTimeline.hasLocation(fakeTimeline.filteredEvents[0]),
+            compare(filteredModel().count, 1)
+            compare(filteredEvent(0).kind, "black-hole-merged")
+            compare(filteredEvent(0).objectIdText, "2")
+            compare(fakeTimeline.preEventTickText(filteredEvent(0)), "119")
+            verify(fakeTimeline.hasLocation(filteredEvent(0)),
                    "coalescence carries its World location")
-            verify(fakeTimeline.seekToEvent(fakeTimeline.filteredEvents[0]))
+            verify(fakeTimeline.seekToEvent(filteredEvent(0)))
             compare(fakeWorld.seekRequests[fakeWorld.seekRequests.length - 1], "120")
-            verify(fakeTimeline.seekBeforeEvent(fakeTimeline.filteredEvents[0]))
+            verify(fakeTimeline.seekBeforeEvent(filteredEvent(0)))
             compare(fakeWorld.seekRequests[fakeWorld.seekRequests.length - 1], "119")
 
-            verify(fakeTimeline.centerOnEvent(fakeTimeline.filteredEvents[0]))
+            verify(fakeTimeline.centerOnEvent(filteredEvent(0)))
             fuzzyCompare(fakeHost.centerX, 839.5, 1e-9)
             fuzzyCompare(fakeHost.centerY, 451.53, 1e-9)
 
             fakeTimeline.setKindFilter("black-hole-formed")
-            compare(fakeTimeline.filteredEvents.length, 1)
-            compare(fakeTimeline.filteredEvents[0].kind, "black-hole-formed")
-            verify(fakeTimeline.formatEventLine(fakeTimeline.filteredEvents[0])
+            compare(filteredModel().count, 1)
+            compare(filteredEvent(0).kind, "black-hole-formed")
+            verify(fakeTimeline.formatEventLine(filteredEvent(0))
                    .indexOf("black-hole-formed") >= 0)
             fakeTimeline.setKindFilter("black-hole-merged")
             var list = findChild(fakeTimeline, "timelineEventList")
+            list.forceLayout()
             tryVerify(function() {
                 return list.count === 1 && list.itemAtIndex(0) !== null
             }, 1000)

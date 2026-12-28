@@ -26,165 +26,90 @@ Item {
     readonly property bool shortcutsEnabled: keyboardEnabled && !seedEntryOpen
                                              && !seekEntryOpen
 
-    readonly property var allEvents: world && world.eventLog ? world.eventLog : []
-    readonly property var gaps: world && world.eventLogGaps ? world.eventLogGaps : []
-    readonly property string errorText: world && world.eventLogError
-        ? String(world.eventLogError) : ""
-    readonly property string logPath: world && world.eventLogPath
-        ? String(world.eventLogPath) : ""
+    readonly property var gaps: open && world ? world.eventLogGaps : []
+    readonly property string errorText: open && world ? world.eventLogError : ""
 
-    // History is rebuilt only while the timeline is open. Updates arrive as
-    // one list change per published batch; an append-only change is merged
-    // incrementally into the cached history, kinds and filtered rows instead
-    // of rescanning all events twice.
+    // Read only the new rows of this run. Hiding the panel suspends reads and
+    // reopening catches up from the same offset, even if file output failed.
     property var availableKinds: []
-    property var filterOptions: ["all"]
-    property var filteredEvents: []
+    readonly property var filterOptions: ["all"].concat(availableKinds)
     property var historyEvents: []
-    property string historyPath: ""
-    property var seenKinds: ({})
-    property bool historyReady: false
+    property int eventCount: 0
+    property var historyRun: undefined
+    property bool initialized: false
 
-    Component.onCompleted: if (open) refreshHistory()
-    onOpenChanged: if (open) refreshHistory()
-    onWorldChanged: {
-        historyEvents = []
-        historyPath = ""
-        seenKinds = ({})
-        historyReady = false
+    ListModel {
+        id: filteredRows
+        dynamicRoles: true
+    }
+
+    Component.onCompleted: {
+        initialized = true
         if (open)
             refreshHistory()
     }
-    onKindFilterChanged: if (open) rebuildFiltered()
+    onOpenChanged: if (initialized && open) refreshHistory()
+    onWorldChanged: {
+        if (initialized) {
+            resetHistory()
+            if (open)
+                refreshHistory()
+        }
+    }
+    onKindFilterChanged: if (initialized) rebuildFiltered()
 
     Connections {
-        target: overlay.world
+        target: overlay.open ? overlay.world : null
         function onEventLogChanged() {
-            if (overlay.open)
-                overlay.refreshHistory()
+            overlay.refreshHistory()
         }
     }
 
-    function eventIdentity(event) {
-        if (!event)
-            return ""
-        if (event.sequence !== undefined && event.sequence !== null)
-            return "s:" + String(event.sequence)
-        if (event.sequenceText !== undefined && event.sequenceText !== null)
-            return "s:" + String(event.sequenceText)
-        return "k:" + String(event.kind) + ":" + String(event.tickText)
+    function resetHistory() {
+        filteredRows.clear()
+        historyEvents = []
+        historyRun = undefined
+        availableKinds = []
+        eventCount = 0
     }
 
-    function filterEvents(events, kind) {
-        var result = []
-        if (!events)
-            return result
-        var want = kind === undefined || kind === null || kind === ""
-            ? "all" : String(kind)
-        for (var i = 0; i < events.length; ++i) {
-            var event = events[i]
-            if (!event)
-                continue
-            if (want !== "all" && String(event.kind) !== want)
-                continue
-            result.push(event)
-        }
-        return result
-    }
-
-    function collectKind(event, kinds, seen) {
-        if (!event || event.kind === undefined || event.kind === null)
-            return false
-        var kind = String(event.kind)
-        if (kind.length === 0 || seen[kind] === true)
-            return false
-        seen[kind] = true
-        kinds.push(kind)
-        return true
+    function appendIfMatching(event) {
+        if (kindFilter === "all" || String(event.kind) === kindFilter)
+            filteredRows.append({eventRecord: event})
     }
 
     function rebuildFiltered() {
-        filteredEvents = filterEvents(historyEvents, kindFilter)
-    }
-
-    function rebuildHistory(events, path) {
-        var history = []
-        var kinds = []
-        var seen = ({})
-        var filtered = []
-        var want = kindFilter === undefined || kindFilter === null
-                || kindFilter === "" ? "all" : String(kindFilter)
-        if (events) {
-            for (var i = 0; i < events.length; ++i) {
-                var event = events[i]
-                if (!event)
-                    continue
-                history.push(event)
-                collectKind(event, kinds, seen)
-                if (want === "all" || String(event.kind) === want)
-                    filtered.push(event)
-            }
-        }
-        historyEvents = history
-        historyPath = path
-        seenKinds = seen
-        availableKinds = kinds
-        filterOptions = ["all"].concat(kinds)
-        filteredEvents = filtered
-        historyReady = true
-    }
-
-    function appendHistory(events, oldLength) {
-        var kinds = availableKinds.slice()
-        var seen = seenKinds
-        var addedKinds = false
-        var appended = []
-        var want = kindFilter === undefined || kindFilter === null
-                || kindFilter === "" ? "all" : String(kindFilter)
-        var additions = []
-        for (var i = oldLength; i < events.length; ++i) {
-            var event = events[i]
-            if (!event)
-                continue
-            additions.push(event)
-            if (collectKind(event, kinds, seen))
-                addedKinds = true
-            if (want === "all" || String(event.kind) === want)
-                appended.push(event)
-        }
-        if (additions.length > 0)
-            historyEvents = historyEvents.concat(additions)
-        if (addedKinds) {
-            availableKinds = kinds
-            filterOptions = ["all"].concat(kinds)
-        }
-        if (appended.length > 0)
-            filteredEvents = filteredEvents.concat(appended)
+        filteredRows.clear()
+        for (var i = 0; i < historyEvents.length; ++i)
+            appendIfMatching(historyEvents[i])
     }
 
     function refreshHistory() {
-        var events = allEvents ? allEvents : []
-        var path = logPath
-        var oldLength = historyEvents.length
-        // An empty path (failed log output) cannot identify which run the
-        // cached history belongs to, so only a real per-run file path may
-        // take the incremental append path.
-        var isAppend = historyReady
-            && path.length > 0
-            && path === historyPath
-            && events.length > oldLength
-            && (oldLength === 0
-                || eventIdentity(historyEvents[oldLength - 1])
-                   === eventIdentity(events[oldLength - 1]))
-        if (isAppend) {
-            appendHistory(events, oldLength)
+        if (!initialized || !world)
             return
+        const run = world.eventLogRun
+        if (run !== historyRun) {
+            resetHistory()
+            historyRun = run
         }
-        if (historyReady && path === historyPath
-                && events.length === oldLength
-                && oldLength === 0)
+        const events = world.eventLogSince(eventCount)
+        if (events.length === 0)
             return
-        rebuildHistory(events, path)
+
+        // Keep the ListView model stable. Inserting rows leaves existing
+        // rows and their delegates in place as the active filter receives events.
+        const kinds = availableKinds.slice()
+        for (var i = 0; i < events.length; ++i) {
+            const event = events[i]
+            const kind = String(event.kind)
+            if (kinds.indexOf(kind) < 0)
+                kinds.push(kind)
+            historyEvents.push(event)
+            appendIfMatching(event)
+        }
+        if (availableKinds.length !== kinds.length)
+            availableKinds = kinds
+        eventCount = historyEvents.length
     }
 
     function setKindFilter(kind) {
@@ -399,8 +324,8 @@ Item {
                 color: "#9fc2e8"
                 font.pixelSize: 12
                 font.bold: true
-                text: "Event timeline · " + overlay.filteredEvents.length
-                      + " / " + overlay.allEvents.length + " events"
+                text: "Event timeline · " + filteredRows.count
+                      + " / " + overlay.eventCount + " events"
             }
 
             Text {
@@ -503,10 +428,10 @@ Item {
             anchors.margins: 10
             clip: true
             spacing: 3
-            model: overlay.filteredEvents
+            model: filteredRows
 
             delegate: Rectangle {
-                required property var modelData
+                required property var eventRecord
                 objectName: "timelineEventRow"
                 width: ListView.view.width
                 height: rowColumn.implicitHeight + 8
@@ -527,7 +452,7 @@ Item {
                         wrapMode: Text.WordWrap
                         color: "#d5e6ff"
                         font.pixelSize: 10
-                        text: overlay.formatEventLine(modelData)
+                        text: overlay.formatEventLine(eventRecord)
                     }
 
                     Row {
@@ -539,24 +464,24 @@ Item {
                             width: 56
                             height: 22
                             label: "Seek"
-                            onClicked: overlay.seekToEvent(modelData)
+                            onClicked: overlay.seekToEvent(eventRecord)
                         }
                         PanelButton {
                             objectName: "timelineEventBefore"
                             width: 68
                             height: 22
                             label: "Before"
-                            onClicked: overlay.seekBeforeEvent(modelData)
+                            onClicked: overlay.seekBeforeEvent(eventRecord)
                         }
                         PanelButton {
                             objectName: "timelineEventCenter"
                             width: 64
                             height: 22
                             label: "Center"
-                            enabled: overlay.hasLocation(modelData)
+                            enabled: overlay.hasLocation(eventRecord)
                             onClicked: {
                                 if (enabled)
-                                    overlay.centerOnEvent(modelData)
+                                    overlay.centerOnEvent(eventRecord)
                             }
                         }
                     }
@@ -566,11 +491,11 @@ Item {
 
         Text {
             objectName: "timelineEmptyText"
-            visible: overlay.filteredEvents.length === 0
+            visible: filteredRows.count === 0
             anchors.centerIn: eventList
             color: "#6f8eae"
             font.pixelSize: 11
-            text: overlay.allEvents.length === 0
+            text: overlay.eventCount === 0
                   ? "No recorded events yet."
                   : "No events of kind " + overlay.kindFilter + "."
         }

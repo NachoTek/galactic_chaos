@@ -62,6 +62,10 @@ public:
     QString path() const { return path_; }
     QString error() const { return error_; }
     QVariantList events() const { return events_; }
+    QVariantList eventsSince(qsizetype offset) const
+    {
+        return events_.sliced(std::clamp(offset, qsizetype{0}, events_.size()));
+    }
     QVariantList gaps() const { return gaps_; }
     int gapCount() const { return int(gaps_.size()); }
     quint64 revision() const { return revision_; }

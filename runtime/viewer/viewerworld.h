@@ -99,6 +99,7 @@ class ViewerWorld : public QObject
     Q_PROPERTY(quint64 bookmarkTick READ bookmarkTick NOTIFY bookmarkChanged)
     // Automatic per-run event log (#59). The file is JSON Lines; eventLog is
     // the ordered in-memory event records consumed by the #60 timeline.
+    Q_PROPERTY(quint64 eventLogRun READ eventLogRun NOTIFY eventLogChanged)
     Q_PROPERTY(QString eventLogPath READ eventLogPath NOTIFY eventLogChanged)
     Q_PROPERTY(QVariantList eventLog READ eventLog NOTIFY eventLogChanged)
     Q_PROPERTY(QVariantList eventLogGaps READ eventLogGaps NOTIFY eventLogChanged)
@@ -146,7 +147,10 @@ public:
     quint64 seekTargetTick() const;
     bool bookmarkSet() const;
     quint64 bookmarkTick() const;
+    quint64 eventLogRun() const;
     QString eventLogPath() const;
+    // Offset is a row count within this run, independent of stream gaps.
+    Q_INVOKABLE QVariantList eventLogSince(int offset) const;
     QVariantList eventLog() const;
     QVariantList eventLogGaps() const;
     int eventLogGapCount() const;
