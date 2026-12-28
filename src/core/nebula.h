@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <vector>
 
 namespace galactic {
 
@@ -66,6 +67,15 @@ struct DustConfig {
     double galaxyFormationRadiusFactor = 0.38;
 };
 
+// Where one horizon last met a Nebula, so a stationary overlap captures its
+// entering material once and a moving horizon captures only newly swept area.
+struct DustHorizonMemory {
+    std::uint64_t horizonId = 0;
+    Vec2 center;
+    double radius = 0.0;
+    double overlapArea = 0.0;
+};
+
 struct Nebula {
     std::uint64_t id = 0;
     Vec2 position;
@@ -73,6 +83,17 @@ struct Nebula {
     double dust = 0.0;        // remaining dust, always >= 0
     double initialDust = 0.0; // dust at World generation, > 0
     bool depletedReported = false;
+    // Cross-section already taken by horizon capture (#79). The remaining
+    // dust stays associated with the part of the cloud outside the horizon.
+    double capturedArea = 0.0;
+    std::vector<DustHorizonMemory> horizonMemory;
+    // Bounded deterministic subregion coverage (#79): a fixed 64x64 grid over
+    // the cloud's bounding square. Bits mark cells already taken by a horizon
+    // so retraced or overlapping strips are charged once. The grid is
+    // allocated lazily on first horizon contact and its cell weights are
+    // normalized so the sum of all cell areas equals the cloud disk area.
+    std::vector<std::uint64_t> dustCoverageBits;
+    double dustCoverageSampleScale = 0.0;
     // This nebula already condensed into a new galaxy (#27).
     bool galaxySeeded = false;
     // Absolute simulation times, both zero outside a Starburst.

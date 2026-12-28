@@ -92,15 +92,21 @@ jobs:
                    core-galaxy-anchors core-dust-cycle core-dust-endgame \
                    core-dust-pacing \
                    core-supernovae \
-                   core-black-holes core-black-hole-growth core-galaxy-collisions \
+                   core-stellar-mergers \
+                   core-black-holes core-event-horizon core-horizon-matter \
+                   core-black-hole-growth core-black-hole-coalescence \
+                   core-galaxy-collisions core-central-mass-collapse \
+                   core-tidal-stripping core-tidal-survey core-tidal-deformation \
                    core-speed-control worldservice-speed core-cycle-phases \
                    core-cycle-restart worldservice-lifecycle \
                    worldservice-lifecycle-live \
                    worldservice-topology-defer worldservice-activation installed-visual-smoke \
                    worldservice-owner-rejection runtime-harness-selftest \
                    worldservice-resume worldservice-viewer-parity \
-                   worldservice-dense-frame-parity \
+                   worldservice-dense-frame-parity worldservice-debris-transport \
+                   worldservice-deformation-transport \
                    viewer-arrangement-behavior viewer-arrangement-integration viewer-single-window \
+                   viewer-deformation-replay \
                    viewer-startup-chooser viewer-single-window-playback \
                    viewer-single-window-seek viewer-single-window-seek-ui \
                    viewer-single-window-events \

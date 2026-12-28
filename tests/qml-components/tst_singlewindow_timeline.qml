@@ -590,5 +590,66 @@ Item {
             if (inspector.open)
                 inspector.close()
         }
+
+        function test_09_timeline_handles_black_hole_coalescence() {
+            var events = [
+                {
+                    type: "event", sequence: 0, kind: "black-hole-formed",
+                    tick: 100, tickText: "100", elapsedSeconds: 100 / 120,
+                    hasObjectId: true, objectId: 4, objectIdText: "4",
+                    hasLocation: true, x: 400.5, y: 300.25,
+                    mass: 5000, radius: 2.5, details: {}
+                },
+                {
+                    type: "event", sequence: 1, kind: "black-hole-merged",
+                    tick: 120, tickText: "120", elapsedSeconds: 120 / 120,
+                    hasObjectId: true, objectId: 2, objectIdText: "2",
+                    hasLocation: true, x: 839.5, y: 451.53,
+                    mass: 22134.79, radius: 11.067, details: {}
+                }
+            ]
+            fakeWorld.eventLog = events
+            fakeWorld.seekRequests = []
+            fakeTimeline.open = true
+
+            compare(fakeTimeline.filteredEvents.length, 2)
+            verify(fakeTimeline.availableKinds.indexOf("black-hole-merged") >= 0,
+                   "coalescence appears as its own timeline kind")
+            verify(findChild(fakeTimeline, "timelineFilter_black-hole-merged") !== null,
+                   "coalescence has its own kind filter")
+            fakeTimeline.setKindFilter("black-hole-merged")
+            compare(fakeTimeline.filteredEvents.length, 1)
+            compare(fakeTimeline.filteredEvents[0].kind, "black-hole-merged")
+            compare(fakeTimeline.filteredEvents[0].objectIdText, "2")
+            compare(fakeTimeline.preEventTickText(fakeTimeline.filteredEvents[0]), "119")
+            verify(fakeTimeline.hasLocation(fakeTimeline.filteredEvents[0]),
+                   "coalescence carries its World location")
+            verify(fakeTimeline.seekToEvent(fakeTimeline.filteredEvents[0]))
+            compare(fakeWorld.seekRequests[fakeWorld.seekRequests.length - 1], "120")
+            verify(fakeTimeline.seekBeforeEvent(fakeTimeline.filteredEvents[0]))
+            compare(fakeWorld.seekRequests[fakeWorld.seekRequests.length - 1], "119")
+
+            verify(fakeTimeline.centerOnEvent(fakeTimeline.filteredEvents[0]))
+            fuzzyCompare(fakeHost.centerX, 839.5, 1e-9)
+            fuzzyCompare(fakeHost.centerY, 451.53, 1e-9)
+
+            fakeTimeline.setKindFilter("black-hole-formed")
+            compare(fakeTimeline.filteredEvents.length, 1)
+            compare(fakeTimeline.filteredEvents[0].kind, "black-hole-formed")
+            verify(fakeTimeline.formatEventLine(fakeTimeline.filteredEvents[0])
+                   .indexOf("black-hole-formed") >= 0)
+            fakeTimeline.setKindFilter("black-hole-merged")
+            var list = findChild(fakeTimeline, "timelineEventList")
+            tryVerify(function() {
+                return list.count === 1 && list.itemAtIndex(0) !== null
+            }, 1000)
+            var rowText = findChild(list.itemAtIndex(0), "timelineEventText")
+            verify(rowText !== null)
+            verify(rowText.text.indexOf("black-hole-merged") >= 0)
+            verify(rowText.text.indexOf("tick 120") >= 0)
+            verify(rowText.text.indexOf("839.5") >= 0)
+            fakeTimeline.setKindFilter("all")
+            fakeTimeline.close()
+        }
     }
 }

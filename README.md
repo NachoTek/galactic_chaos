@@ -51,12 +51,12 @@ window it renders into.
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build -j"$(nproc)"
-ctest --test-dir build --output-on-failure     # 47/47 on a Plasma host, 45/45 on Plasma-free CI
+ctest --test-dir build --output-on-failure     # 69/69 on a Plasma host, 67/67 on Plasma-free CI
 ```
 
-The host test count is 47 because `render-mainload` (package-root QML load, needs
+The host test count is 69 because `render-mainload` (package-root QML load, needs
 the Plasma QML module) and ECM's `appstreamtest` are registered only where Plasma
-and appstream are installed; CI registers 45. Neither count is meant to change
+and appstream are installed; CI registers 67. Neither count is meant to change
 silently: `ci.yml` guards the list.
 
 ## Install

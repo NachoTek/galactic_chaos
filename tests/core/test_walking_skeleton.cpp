@@ -131,19 +131,25 @@ int main()
     const RenderFrame whole = buildViewModel(world);
     CHECK(whole.tick == world.tick());
     CHECK_NEAR(whole.elapsedSeconds, world.elapsedSeconds(), 1e-12);
-    CHECK(whole.objects.size() == world.starCount() + world.centralMassCount());
+    CHECK(whole.objects.size()
+          == world.starCount() + world.centralMassCount() + world.blackHoleCount()
+                 + world.debrisCount());
     for (const RenderObject &o : whole.objects) {
         CHECK(std::isfinite(o.x) && std::isfinite(o.y));
         CHECK(o.radius > 0.0);
         CHECK(o.brightness > 0.0 && o.brightness <= 1.0);
     }
     std::size_t centralMasses = 0;
+    std::size_t renderedHoles = 0;
     for (const RenderObject &o : whole.objects) {
         if (o.kind == RenderKind::CentralMass) {
             ++centralMasses;
+        } else if (o.kind == RenderKind::BlackHole) {
+            ++renderedHoles;
         }
     }
-    CHECK(centralMasses == world.centralMassCount());
+    // A seeded central black hole renders as a BlackHole, not a dense core.
+    CHECK(centralMasses + renderedHoles == world.centralMassCount() + world.blackHoleCount());
 
     // The fake renderer consumes frames; the tick advances between frames.
     FakeRenderer renderer;

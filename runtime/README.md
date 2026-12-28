@@ -167,12 +167,15 @@ Evidence lands in `runtime/evidence/<UTC timestamp>/` (git-ignored):
   comparing at the same *local* pixel would be misleading because different
   objects can sit at the same local position in different views.
 - **real-body seam crossing** — the dual-1080p reference holds the live
-  seeded World at render tick 5386. Other geometries search live Frames for a
+  seeded World at render tick 6502 (central mass 16 near the seam at
+  `(1920.004, 454.020)`). Other geometries search live Frames for a
   central mass or black hole near the edge. The runner requires both Views to
   acknowledge painting the held tick and reads the same service render tick
   before and after capture. The pixel checker compares both edges against
-  the reported body position. The search is bounded in wall time. A missing
-  candidate is a skip, and unsuccessful capture attempts fail the check. See
+  the reported body position. The search is bounded in wall time: the seeded
+  reference hold has a 100 s budget for the 4x warmup and paint, while other
+  geometries keep the 65 s live-frame fallback search. A missing candidate is a
+  skip, and unsuccessful capture attempts fail the check. See
   [#43](https://code.nachotek.com/NachoTek/galactic-chaos/issues/43) for the
   remaining installed visual observations.
 - **startup speed (#22)** — the persisted `Speed` config is written through

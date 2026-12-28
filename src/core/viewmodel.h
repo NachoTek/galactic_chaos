@@ -19,6 +19,7 @@ enum class RenderKind : std::uint8_t {
     Nebula = 2,
     SupernovaRemnant = 3,
     BlackHole = 4,
+    Debris = 5,
 };
 
 // Optical light below the resolution of individual Stars. It shares the
@@ -44,7 +45,10 @@ struct RenderObject {
     RenderKind kind = RenderKind::Star;
     double x = 0.0;
     double y = 0.0;
-    double radius = 0.0;     // drawn radius in logical pixels
+    // Drawn radius in World (logical) units. For RenderKind::BlackHole this
+    // is the event horizon radius: the renderer's dark edge and the World's
+    // stellar capture boundary use this one value (#78).
+    double radius = 0.0;
     double brightness = 0.0; // 0..1
     // Colour character, linear-ish 0..1. Defaults to white.
     double red = 1.0;
@@ -54,6 +58,14 @@ struct RenderObject {
     std::array<double, 3> diffuseColor{1.0, 1.0, 1.0};
     bool textured = false;
     std::optional<GalaxyLight> galaxyLight;
+    // Visible tidal deformation (#82). A body near a black hole stretches
+    // toward it (stretch >= 1) and narrows across that direction (narrow <= 1).
+    // stretchAngle is the World-space direction of the long axis toward the
+    // attracting hole in radians. Undeformed bodies keep stretch = narrow = 1
+    // and angle 0.
+    double stretch = 1.0;
+    double narrow = 1.0;
+    double stretchAngle = 0.0;
 };
 
 // A complete frame of the World, unclipped. One frame serves every view:
@@ -72,6 +84,12 @@ struct RenderFrame {
     double initialDust = 0.0;
     double dustFraction = 0.0; // remaining / initial, 0 when there was no dust
 };
+
+// True when a render body carries a visible tidal deformation (#82).
+inline bool hasVisibleTidalDeformation(const RenderObject &object)
+{
+    return object.stretch > 1.0 + 1e-12 || object.narrow < 1.0 - 1e-12;
+}
 
 // Build a render frame for the whole World. Nothing is clipped here: the
 // core has no notion of a view's drawn extent, so clipping is the

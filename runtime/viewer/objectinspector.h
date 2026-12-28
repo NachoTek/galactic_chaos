@@ -109,10 +109,11 @@ private:
                 map.insert(QStringLiteral("color"),
                            QString::fromLatin1(galactic::galaxyColorName(galaxy.color)));
                 map.insert(QStringLiteral("anchor"), galaxy.anchor);
-                map.insert(QStringLiteral("centralCollapsed"), galaxy.centralCollapsed);
                 return finish(QStringLiteral("galaxy"), map);
             }
-            if (galaxy.central.id == numeric) {
+            if (galaxy.central.id == numeric
+                && galaxy.central.type != galactic::CentralMassType::Consumed
+                && galaxy.central.mass > 0.0) {
                 QVariantMap map = baseDetails(world, galaxy.central.id, "central",
                                               galaxy.central.position.x,
                                               galaxy.central.position.y);
@@ -135,7 +136,6 @@ private:
                 map.insert(QStringLiteral("color"),
                            QString::fromLatin1(galactic::galaxyColorName(galaxy.color)));
                 map.insert(QStringLiteral("anchor"), galaxy.anchor);
-                map.insert(QStringLiteral("centralCollapsed"), galaxy.centralCollapsed);
                 return finish(QStringLiteral("central"), map);
             }
             for (const galactic::Star &star : galaxy.stars) {
@@ -192,6 +192,9 @@ private:
                        QVariant::fromValue<qulonglong>(hole.consumedStars));
             map.insert(QStringLiteral("consumedGalaxies"),
                        QVariant::fromValue<qulonglong>(hole.consumedGalaxies));
+            map.insert(QStringLiteral("consumedCores"),
+                       QVariant::fromValue<qulonglong>(hole.consumedCores));
+            map.insert(QStringLiteral("consumedDust"), hole.consumedDust);
             map.insert(QStringLiteral("hostGalaxyId"), QString::number(hole.hostGalaxyId));
             map.insert(QStringLiteral("originGalaxyId"), QString::number(hole.originGalaxyId));
             map.insert(QStringLiteral("shrinking"),
@@ -200,6 +203,26 @@ private:
             map.insert(QStringLiteral("dissipating"),
                        hole.secondsSinceMeal >= world.config().blackHoleDissipateIdleSeconds);
             return finish(QStringLiteral("blackhole"), map);
+        }
+
+        for (const galactic::Debris &piece : world.debris()) {
+            if (piece.id != numeric)
+                continue;
+            QVariantMap map = baseDetails(world, piece.id, "debris",
+                                          piece.position.x, piece.position.y);
+            map.insert(QStringLiteral("hasVelocity"), true);
+            map.insert(QStringLiteral("vx"), piece.velocity.x);
+            map.insert(QStringLiteral("vy"), piece.velocity.y);
+            map.insert(QStringLiteral("speed"),
+                       std::hypot(piece.velocity.x, piece.velocity.y));
+            map.insert(QStringLiteral("hasMass"), true);
+            map.insert(QStringLiteral("mass"), piece.mass);
+            map.insert(QStringLiteral("massLabel"), QStringLiteral("Debris mass"));
+            map.insert(QStringLiteral("radius"), piece.radius);
+            map.insert(QStringLiteral("age"), piece.age);
+            map.insert(QStringLiteral("lifetime"), piece.lifetime);
+            map.insert(QStringLiteral("sourceId"), QString::number(piece.sourceId));
+            return finish(QStringLiteral("debris"), map);
         }
 
         for (const galactic::Nebula &nebula : world.nebulae()) {
@@ -298,7 +321,8 @@ inline bool ViewerObjectInspector::selectAt(double x, double y, double tolerance
         const double dx = x - object.x;
         const double dy = y - object.y;
         const double distance = dx * dx + dy * dy;
-        const double reach = std::max(std::max(0.0, tolerance), object.radius);
+        const double stretched = object.radius * std::max(1.0, object.stretch);
+        const double reach = std::max(std::max(0.0, tolerance), stretched);
         if (distance > reach * reach)
             return;
         if (distance < bestDistance

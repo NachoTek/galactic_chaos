@@ -19,6 +19,9 @@ enum class CentralMassType : std::uint8_t {
     DenseCore = 0,
     BlackHole = 1,
     NeutronRemnant = 2,
+    // The dense core crossed a black hole horizon and was consumed (#79).
+    // The Galaxy remains as a surviving, individually simulated swarm.
+    Consumed = 3,
 };
 
 const char *centralMassTypeName(CentralMassType type);
@@ -115,8 +118,6 @@ struct Galaxy {
     GalaxyColor color = GalaxyColor::White;
     // True when this galaxy was placed from the curated anchor catalog.
     bool anchor = false;
-    // A black-hole central mass already collapsed into a roaming hole (#9).
-    bool centralCollapsed = false;
     // Most recent tick at which this swarm was inside an encounter zone.
     std::uint64_t lastEncounterTick = 0;
     // Supernova dust clouds currently fading inside this galaxy.

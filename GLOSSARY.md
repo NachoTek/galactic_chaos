@@ -12,6 +12,9 @@ _Avoid_: Galaxy body, monolith
 One small luminous body in a galaxy swarm. Stars are the units that move and scatter in the scene.
 _Avoid_: Particle, sprite
 
+**Stellar merger**:
+The coalescence of two **Stars** into one body. The resulting body is a heavier **Star** or a **Black hole**.
+
 **Galaxy encounter**:
 A close passage in which two **Galaxies** disturb each other's **Stars**. Stars may be flung away or captured by the other **Galaxy**.
 
@@ -33,16 +36,31 @@ The solid grains in a nebula that star formation consumes. It is the reservoir t
 _Avoid_: Gas, debris
 
 **Central mass**:
-The massive object at a galaxy's center that keeps its star swarm bound. Its type varies, such as a black hole or a dense core.
+The massive body at a **Galaxy**'s center that keeps its star swarm bound. A **Dense core** or a **Black hole** can occupy this role.
 _Avoid_: Halo, bulge
+
+**Dense core**:
+A concentration of matter that acts as a **Galaxy**'s **Central mass** and can build mass through mergers.
 
 **Nebula**:
 A cloud of gas and dust that forms new stars and can lead to new galaxies. It depletes and fades over a long arc.
 _Avoid_: Cloud, dust cloud
 
 **Black hole**:
-A massive object that forms inside a galaxy, consumes stars and galaxies, grows when feeding, shrinks when idle, and drifts through the scene.
+A compact body that consumes matter crossing its **Event horizon**. It can be a **Central mass** or roam through the **World**.
 _Avoid_: Singularity, vortex
+
+**Black hole formation**:
+The birth of a **Black hole** at the location of a collapsing **Star** or **Dense core**, or at the center of mass of a collapsing stellar merger.
+
+**Event horizon**:
+The boundary around a **Black hole** where crossing bodies are consumed. Its visible edge marks that boundary in the **World**.
+
+**Tidal stripping**:
+The loss of outer material from a body when a nearby **Black hole** pulls that material away while the body survives.
+
+**Spaghettification**:
+The stretching and narrowing of matter as a **Black hole** pulls more strongly on its nearer side.
 
 **Cycle**:
 One full arc of the scene, from the **Big Bang** and dust-filled opening through **Star** and **Galaxy** formation to the final collapse.

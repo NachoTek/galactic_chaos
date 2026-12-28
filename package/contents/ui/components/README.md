@@ -71,7 +71,9 @@ integration test can assert counts without rendering.
   `painted()` signal.
 - `CentralMassLayer`: `voidColor` (must match the background for a convincing
   event horizon), `centralCount`, `blackHoleCount`, `detailedTreatment`,
-  `outerSkirt`.
+  `outerSkirt`. A black-hole object's `radius` is its World-unit event
+  horizon; its glow extends beyond that edge, and `horizonRadius(o)` /
+  `blackHoleExtent(o)` expose the same rule for tests.
 - `BackgroundLayer`: `topColor`, `bottomColor`, `voidColor`, `vignetteStrength`,
   `painted` (read-only), `paintCount`, `repainted()`.
 - `FrameMeter`: `running`, `autoQuality`, `qualityLevel`, `fps`,

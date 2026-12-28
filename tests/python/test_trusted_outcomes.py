@@ -255,12 +255,12 @@ def build_bundle(bundle: Path, *, head: str = HEAD, run_id: str = RUN_ID) -> Non
     )
     (nested / "topology.json").write_text(json.dumps(topology) + "\n", encoding="utf-8")
     seam_paints = [
-        "galacticchaos.pacing.paint: 3000 Virtual-0 5386 0",
-        "galacticchaos.pacing.paint: 3001 Virtual-1 5386 0",
+        "galacticchaos.pacing.paint: 3000 Virtual-0 6502 0",
+        "galacticchaos.pacing.paint: 3001 Virtual-1 6502 0",
     ]
     (nested / "real-seam.log").write_text(
         "id=sentinel-1, kind=central, x=1919.7, y=443.3, radius=12.0, "
-        "elapsedUsec=44883333, render ticks=5386/5386\n",
+        "elapsedUsec=54183333, render ticks=6502/6502\n",
         encoding="utf-8",
     )
     (nested / "real-seam-pixels.log").write_text(
@@ -448,7 +448,7 @@ class ValidatorTests(unittest.TestCase):
     def test_same_tick_seam_violation_is_rejected(self):
         seam = self.nested() / "real-seam.log"
         seam.write_text(
-            seam.read_text(encoding="utf-8").replace("render ticks=5386/5386", "render ticks=5386/5387"),
+            seam.read_text(encoding="utf-8").replace("render ticks=6502/6502", "render ticks=6502/6503"),
             encoding="utf-8",
         )
         self.assert_rejected("same-tick painted body proof")
@@ -456,7 +456,7 @@ class ValidatorTests(unittest.TestCase):
     def test_seam_paint_tick_mismatch_is_rejected(self):
         pixels = self.nested() / "real-seam-pixels.log"
         pixels.write_text(
-            pixels.read_text(encoding="utf-8").replace("Virtual-1 5386 0", "Virtual-1 5387 0"),
+            pixels.read_text(encoding="utf-8").replace("Virtual-1 6502 0", "Virtual-1 6503 0"),
             encoding="utf-8",
         )
         self.assert_rejected("same-tick painted body proof")

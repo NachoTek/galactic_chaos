@@ -63,6 +63,7 @@ WorldConfig encounterConfig()
     WorldConfig config;
     config.dust.dustPerLogicalPixelSquared = 0.0;
     config.enableBlackHoles = false; // isolate galaxy-galaxy physics
+    config.enableStarMergers = false;
     config.galaxyInitialSpeedMax = 40.0;
     config.galaxyMaxSpeed = 80.0;
     config.galaxyMergeRadiusFactor = 0.0; // pass through
@@ -345,6 +346,7 @@ int main()
         WorldConfig config;
         config.dust.dustPerLogicalPixelSquared = 0.0;
         config.enableBlackHoles = false;
+        config.enableStarMergers = false;
         config.galaxyInitialSpeedMax = 60.0;
         config.galaxyMaxSpeed = 120.0;
         config.galaxyMergeRadiusFactor = 0.8;

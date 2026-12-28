@@ -10,7 +10,8 @@ DenseFrame prepareDenseFrame(const galactic::RenderFrame &frame)
     DenseFrame prepared;
     prepared.starPoints.reserve(qsizetype(frame.objects.size() * sizeof(StarPoint)));
     for (const galactic::RenderObject &object : frame.objects) {
-        if (object.kind == galactic::RenderKind::Star) {
+        if (object.kind == galactic::RenderKind::Star
+            && !galactic::hasVisibleTidalDeformation(object)) {
             appendStarPoint(prepared.starPoints, object.x, object.y, object.brightness,
                             object.red, object.green, object.blue);
             if (object.diffuseRadius <= 0.0)

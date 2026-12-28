@@ -67,10 +67,13 @@ WorldConfig feedingConfig()
     config.dust.dustPerLogicalPixelSquared = 0.0;
     config.density.starsPerLogicalPixelSquared = 1.0 / 3000.0;
     config.blackHoleStarMassThreshold = 18.0;
-    config.blackHoleCaptureScale = 25.0;
+    config.blackHoleHorizonScale = 0.5;
     config.blackHoleInitialDriftSpeed = 20.0;
     config.blackHoleIdleSeconds = 1.0e9;
     config.blackHoleDissipateIdleSeconds = 1.0e9;
+    // One roaming hole isolates feeding from coalescence (#80) so the
+    // per-meal growth ceiling stays directly observable.
+    config.maxBlackHoles = 1;
     return config;
 }
 
@@ -82,6 +85,13 @@ int main()
     {
         const WorldConfig config = feedingConfig();
         World world = World::generate(oneDisplay(), 51, config);
+        // Isolate roaming-hole feeding from the already-seeded central black
+        // holes, whose horizons would absorb every formed hole under #80.
+        for (Galaxy &galaxy : world.galaxies()) {
+            if (galaxy.central.type == CentralMassType::BlackHole) {
+                galaxy.central.type = CentralMassType::DenseCore;
+            }
+        }
         CHECK(world.blackHoleCount() == 0);
         for (int i = 0; i < 3000; ++i) {
             world.step();
@@ -142,8 +152,7 @@ int main()
         config.massiveStarLifespan = 1.0;
         config.dust.dustPerLogicalPixelSquared = 0.0;
         config.blackHoleStarMassThreshold = 18.0;
-        config.blackHoleCaptureScale = 0.0; // no feeding at all
-        config.blackHoleCaptureRadiusMin = 0.0;
+        config.blackHoleHorizonScale = 0.0; // no feeding at all
         config.blackHoleInitialDriftSpeed = 0.0;
         config.blackHoleGalaxyPull = 0.0;
         config.blackHoleIdleSeconds = 0.5;
@@ -178,57 +187,69 @@ int main()
         CHECK(world.starsConsumed() == 0); // never fed: shrinkage only
     }
 
-    // --- A hole that reaches another galaxy's core consumes it ------------
+    // --- Crossing another galaxy's core consumes only the dense core ------
     {
         WorldConfig config;
         config.dust.dustPerLogicalPixelSquared = 0.0;
-        config.galaxyInitialSpeedMax = 60.0;
-        config.blackHoleCentralCollapseSeconds = 5.0;
-        config.blackHoleCentralCollapseRequiresBlackHoleType = false;
-        config.blackHoleInitialDriftSpeed = 120.0;
-        config.blackHoleGalaxyPull = 0.2;
-        config.blackHoleMaxSpeed = 400.0;
-        config.blackHoleGalaxySwallowFactor = 1.0;
+        config.enableGalaxyDynamics = false;
+        config.enableStarMergers = false;
+        config.massiveStarMassThreshold = 1.0e9;
+        config.blackHoleStarMassThreshold = 1.0e9;
+        config.blackHoleHorizonScale = 1.0;
+        config.blackHoleInitialDriftSpeed = 0.0;
+        config.blackHoleGalaxyPull = 0.0;
+        config.blackHoleMaxSpeed = 1.0e6;
+        config.blackHoleIdleSeconds = 1.0e9;
+        config.blackHoleDissipateIdleSeconds = 1.0e9;
         config.maxBlackHoles = 64;
 
         World world = World::generate(fourDisplays(), 71, config);
-        const std::size_t initialGalaxies = world.galaxies().size();
-        CHECK(initialGalaxies >= 4);
+        CHECK(world.galaxies().size() >= 4);
+        world.galaxies().resize(2);
+        Galaxy &a = world.galaxies()[0];
+        Galaxy &b = world.galaxies()[1];
+        a.stars.clear();
+        b.stars.clear();
+        a.center = {600.0, 500.0};
+        a.central.position = a.center;
+        a.central.type = CentralMassType::DenseCore;
+        a.central.mass = 100.0;
+        b.center = {900.0, 500.0};
+        b.central.position = b.center;
+        b.central.type = CentralMassType::DenseCore;
+        b.central.mass = 3000.0;
+        Star survivor;
+        survivor.id = 901;
+        survivor.mass = 2.0;
+        survivor.position = {900.0, 700.0};
+        survivor.velocity = {};
+        b.stars.push_back(survivor);
+        world.blackHoles().clear();
+        BlackHole hole;
+        hole.id = 71;
+        hole.mass = 5.0;
+        hole.position = {875.0, 500.0};
+        hole.velocity = {2400.0, 0.0};
+        hole.hostGalaxyId = b.id;
+        hole.originGalaxyId = b.id;
+        world.blackHoles().push_back(hole);
 
-        int ticks = 0;
-        while (world.galaxiesConsumed() == 0 && ticks < 12000) {
-            world.step();
-            ++ticks;
-        }
+        world.step();
 
-        CHECK(world.galaxiesConsumed() > 0);
-        CHECK(world.galaxiesConsumed() == countKind(world, EventKind::GalaxyConsumed));
-        CHECK(world.galaxies().size() < initialGalaxies);
-        CHECK(world.blackHoleCount() > 0);
-
-        // The swallowed galaxy is gone and some hole claims the meal.
-        std::uint64_t consumedId = 0;
-        for (const Event &event : world.events()) {
-            if (event.kind == EventKind::GalaxyConsumed) {
-                consumedId = event.objectId;
-                CHECK(event.mass > 0.0);
-                CHECK(event.radius > 0.0);
-                break;
-            }
-        }
-        CHECK(consumedId != 0);
-        bool gone = true;
-        for (const Galaxy &galaxy : world.galaxies()) {
-            gone = gone && galaxy.id != consumedId;
-        }
-        CHECK(gone);
-
-        bool someoneAte = false;
-        for (const BlackHole &hole : world.blackHoles()) {
-            someoneAte = someoneAte || hole.consumedGalaxies > 0;
-            CHECK(hole.mass <= config.blackHoleMaxMass);
-        }
-        CHECK(someoneAte);
+        CHECK(world.denseCoresConsumed() == 1);
+        CHECK(world.galaxiesConsumed() == 0);
+        CHECK(countKind(world, EventKind::DenseCoreConsumed) == 1);
+        CHECK(countKind(world, EventKind::GalaxyConsumed) == 0);
+        CHECK(world.galaxies().size() == 2);
+        CHECK(world.galaxies()[1].central.type == CentralMassType::Consumed);
+        CHECK(world.galaxies()[1].central.mass == 0.0);
+        CHECK(world.galaxies()[1].stars.size() == 1);
+        CHECK(world.galaxies()[1].stars.front().id == 901);
+        CHECK(world.blackHoleCount() == 1);
+        CHECK(world.blackHoles().front().consumedCores == 1);
+        CHECK(world.blackHoles().front().mass > 5.0);
+        CHECK(world.blackHoles().front().mass <= config.blackHoleMaxMass);
+        CHECK(world.blackHoles().front().consumedGalaxies == 0);
     }
 
     // --- Seeded runs grow, shrink, drift and consume identically ----------
@@ -236,10 +257,15 @@ int main()
         WorldConfig config;
         config.dust.dustPerLogicalPixelSquared = 0.0;
         config.galaxyInitialSpeedMax = 25.0;
-        config.blackHoleCentralCollapseSeconds = 4.0;
-        config.blackHoleCentralCollapseRequiresBlackHoleType = false;
-        config.blackHoleInitialDriftSpeed = 80.0;
+        config.enableStarMergers = false;
+        config.minStarMass = 30.0;
+        config.maxStarMass = 30.0;
+        config.massiveStarMassThreshold = 10.0;
+        config.massiveStarLifespan = 0.5;
+        config.blackHoleStarMassThreshold = 18.0;
+        config.blackHoleInitialDriftSpeed = 120.0;
         config.blackHoleGalaxyPull = 0.2;
+        config.blackHoleMaxSpeed = 400.0;
         config.blackHoleGalaxySwallowFactor = 1.0;
 
         World a = World::generate(fourDisplays(), 77, config);
@@ -251,7 +277,8 @@ int main()
         }
         CHECK(a.stateDigest() == b.stateDigest());
         CHECK(a.galaxiesConsumed() == b.galaxiesConsumed());
-        CHECK(a.galaxiesConsumed() > 0);
+        CHECK(a.galaxiesConsumed() == 0);
+        CHECK(a.denseCoresConsumed() == b.denseCoresConsumed());
         CHECK(a.blackHolesFormed() == b.blackHolesFormed());
         CHECK(a.starsConsumed() == b.starsConsumed());
         CHECK(sameEventSequence(a.events(), b.events()));

@@ -236,6 +236,74 @@ int main(int argc, char **argv)
         CHECK(inspector.details().value(QStringLiteral("cycle")).toULongLong() == 2);
     }
 
+    // --- Tidally stripped debris is inspectable and followable --------------
+    {
+        WorldConfig config;
+        config.density.starsPerLogicalPixelSquared = 1.0 / (1920.0 * 1080.0);
+        config.density.galaxiesPerLogicalPixelSquared = 1.0 / (1920.0 * 1080.0);
+        config.density.minStarsPerGalaxy = 1;
+        config.dust.dustPerLogicalPixelSquared = 0.0;
+        config.dust.starFormationMeanIntervalSeconds = 0.0;
+        config.enableGalaxyDynamics = false;
+        config.enableStarMergers = false;
+        config.massiveStarMassThreshold = 1.0e9;
+        config.blackHoleStarMassThreshold = 1.0e9;
+        config.blackHoleInitialDriftSpeed = 0.0;
+        config.blackHoleGalaxyPull = 0.0;
+        config.blackHoleGalaxySwallowFactor = 0.0;
+        config.blackHoleIdleSeconds = 1.0e9;
+        config.blackHoleDissipateIdleSeconds = 1.0e9;
+        World world = World::generate(singleWindowGeometry(), 813, config);
+        world.galaxies().resize(1);
+        Galaxy &galaxy = world.galaxies().front();
+        galaxy.stars.clear();
+        galaxy.remnants.clear();
+        galaxy.center = {100.0, 100.0};
+        galaxy.velocity = {};
+        galaxy.radius = 2000.0;
+        galaxy.central.position = galaxy.center;
+        galaxy.central.mass = 1.0e-9;
+        galaxy.central.type = CentralMassType::DenseCore;
+        world.blackHoles().clear();
+        Star star;
+        star.id = 904;
+        star.mass = 2.0;
+        star.position = {960.0, 540.0};
+        galaxy.stars.push_back(star);
+        BlackHole hole;
+        hole.id = 804;
+        hole.mass = 1000.0;
+        hole.position = {900.0, 541.5};
+        hole.velocity = {120.0, 0.0};
+        hole.originGalaxyId = galaxy.id;
+        world.blackHoles().push_back(hole);
+        for (int i = 0; i < 120; ++i) {
+            world.step();
+        }
+        CHECK(!world.debris().empty());
+        if (!world.debris().empty()) {
+            const std::uint64_t debrisId = world.debris().front().id;
+            CHECK(hasRenderedId(world, debrisId));
+            ViewerObjectInspector inspector;
+            inspector.sync(world, 21);
+            CHECK(inspector.selectObject(QString::number(debrisId)));
+            CHECK(inspector.selectedKind() == QStringLiteral("debris"));
+            QVariantMap details = inspector.details();
+            CHECK(details.value(QStringLiteral("hasMass")).toBool());
+            CHECK(details.value(QStringLiteral("mass")).toDouble() > 0.0);
+            CHECK(details.value(QStringLiteral("hasVelocity")).toBool());
+            CHECK(details.value(QStringLiteral("sourceId")).toString() == QStringLiteral("904"));
+            CHECK(inspector.toggleFollow());
+            CHECK(inspector.following());
+            world.step();
+            inspector.sync(world, 21);
+            CHECK(!inspector.gone());
+            CHECK(inspector.following());
+            details = inspector.details();
+            CHECK(details.value(QStringLiteral("age")).toDouble() > 0.0);
+        }
+    }
+
     // --- A new run clears the selection and follow -------------------------
     {
         const WorldConfig config;

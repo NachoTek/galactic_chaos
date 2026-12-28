@@ -131,8 +131,19 @@ int main(int argc, char **argv)
         remnant.blue = 0.4;
         remnant.textured = true;
 
+        RenderObject debris;
+        debris.id = 6;
+        debris.kind = RenderKind::Debris;
+        debris.x = 90.0;
+        debris.y = 100.0;
+        debris.radius = 0.9;
+        debris.brightness = 0.8;
+        debris.red = 1.0;
+        debris.green = 0.68;
+        debris.blue = 0.36;
+
         RenderFrame frame;
-        frame.objects = {pointOnly, central, diffuse};
+        frame.objects = {pointOnly, central, diffuse, debris};
         frame.clouds = {nebula, remnant};
 
         const gc::DenseFrame prepared = gc::prepareDenseFrame(frame);
@@ -215,12 +226,24 @@ int main(int argc, char **argv)
         expectedRemnant.insert(QStringLiteral("b"), 0.4);
         expectedRemnant.insert(QStringLiteral("textured"), true);
 
-        CHECK(prepared.canvasObjects.size() == 4);
-        if (prepared.canvasObjects.size() == 4) {
+        QVariantMap expectedDebris;
+        expectedDebris.insert(QStringLiteral("id"), QStringLiteral("6"));
+        expectedDebris.insert(QStringLiteral("kind"), QStringLiteral("debris"));
+        expectedDebris.insert(QStringLiteral("x"), 90.0);
+        expectedDebris.insert(QStringLiteral("y"), 100.0);
+        expectedDebris.insert(QStringLiteral("radius"), 0.9);
+        expectedDebris.insert(QStringLiteral("brightness"), 0.8);
+        expectedDebris.insert(QStringLiteral("r"), 1.0);
+        expectedDebris.insert(QStringLiteral("g"), 0.68);
+        expectedDebris.insert(QStringLiteral("b"), 0.36);
+
+        CHECK(prepared.canvasObjects.size() == 5);
+        if (prepared.canvasObjects.size() == 5) {
             CHECK(prepared.canvasObjects.at(0).toMap() == expectedCentral);
             CHECK(prepared.canvasObjects.at(1).toMap() == expectedDiffuse);
-            CHECK(prepared.canvasObjects.at(2).toMap() == expectedNebula);
-            CHECK(prepared.canvasObjects.at(3).toMap() == expectedRemnant);
+            CHECK(prepared.canvasObjects.at(2).toMap() == expectedDebris);
+            CHECK(prepared.canvasObjects.at(3).toMap() == expectedNebula);
+            CHECK(prepared.canvasObjects.at(4).toMap() == expectedRemnant);
         }
     }
 

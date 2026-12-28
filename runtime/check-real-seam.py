@@ -26,6 +26,11 @@ import sys
 PASSED = []
 FAILED = []
 
+# RGB24 quantization can make a dimmer edge pixel round to a luminance within
+# one unit of an off-edge pixel. Keep the edge peak bound to the strongest
+# whole-band pixel, but allow that bounded measurement noise near a tie.
+EDGE_PEAK_TOLERANCE = 1.0
+
 
 def record(ok, message):
     (PASSED if ok else FAILED).append(message)
@@ -67,30 +72,43 @@ class Image:
             values.append(0.2126 * r + 0.7152 * g + 0.0722 * b)
         return statistics.median(values)
 
-    def band(self, x0, x1, cy, half):
-        """Brightest pixel and the above-threshold blob in a seam window."""
+    def band(self, x0, x1, cy, half, edge_x0=None, edge_x1=None):
+        """Brightest pixel, edge sub-band and above-threshold blob in a band."""
         x0 = max(0, x0)
         x1 = min(self.width, x1)
+        edge_x0 = x0 if edge_x0 is None else max(x0, min(edge_x0, x1))
+        edge_x1 = x1 if edge_x1 is None else max(edge_x0, min(edge_x1, x1))
         y0 = max(0, int(cy) - half)
         y1 = min(self.height, int(cy) + half + 1)
         background = self.background()
         threshold = max(11.0, background + 7.0)
         pixels = []
         best = (-1.0, 0, 0)
+        edge_best = (-1.0, 0, 0)
+        edge_count = 0
         for y in range(y0, y1):
             for x in range(x0, x1):
                 lum = self.luminance(x, y)
                 if lum > best[0]:
                     best = (lum, x, y)
+                if edge_x0 <= x < edge_x1:
+                    if lum > edge_best[0]:
+                        edge_best = (lum, x, y)
+                    if lum >= threshold:
+                        edge_count += 1
                 if lum >= threshold:
                     pixels.append((x, y, lum))
         if not pixels:
             return {"threshold": threshold, "background": background, "count": 0,
                     "best": best[0], "best_x": best[1], "best_y": best[2],
+                    "edge_best": edge_best[0], "edge_best_x": edge_best[1],
+                    "edge_best_y": edge_best[2], "edge_count": edge_count,
                     "centroid_y": None}
         cy_sum = sum(p[1] for p in pixels) / len(pixels)
         return {"threshold": threshold, "background": background, "count": len(pixels),
                 "best": best[0], "best_x": best[1], "best_y": best[2],
+                "edge_best": edge_best[0], "edge_best_x": edge_best[1],
+                "edge_best_y": edge_best[2], "edge_count": edge_count,
                 "centroid_y": cy_sum}
 
 
@@ -116,13 +134,19 @@ def main(argv):
 
     # Left view: the body is at (or just past) the right edge of the canvas.
     lw = left.width
-    left_band = left.band(lw - args.window, lw, args.world_y, args.half)
+    edge_columns = args.window // 2 + 1
+    left_band = left.band(lw - args.window, lw, args.world_y, args.half,
+                          lw - edge_columns, lw)
     # Right view: the same body resumes at the left edge.
-    right_band = right.band(0, min(args.window, right.width), args.world_y, args.half)
+    right_band = right.band(0, min(args.window, right.width), args.world_y, args.half,
+                            0, edge_columns)
     for label, band in (("left", left_band), ("right", right_band)):
         print(f"{label} seam band: background={band['background']:.1f} "
               f"threshold={band['threshold']:.1f} count={band['count']} "
               f"best={band['best']:.1f} at ({band['best_x']},{band['best_y']}) "
+              f"edge_peak={band['edge_best']:.1f} at "
+              f"({band['edge_best_x']},{band['edge_best_y']}) "
+              f"edge_count={band['edge_count']} "
               f"centroid_y={band['centroid_y']}")
 
     record(left_band["count"] >= 2,
@@ -143,9 +167,18 @@ def main(argv):
                f"both slivers sit at the World y the service reported "
                f"({args.world_y:.1f})")
         # The body must be split by the seam, not duplicated inside one view:
-        # the right view's sliver must be close to its own left edge.
-        record(right_band["best_x"] <= args.window // 2,
-               f"the right sliver hugs the seam edge (x={right_band['best_x']})")
+        # the right view's sliver must have real above-threshold pixels in the
+        # edge sub-band, with a peak matching the strongest whole-band pixel up
+        # to bounded RGB quantization noise. A strong off-edge object cannot
+        # substitute for a missing edge sliver.
+        right_edge_hugs = (
+            right_band["edge_count"] >= 2
+            and right_band["edge_best"] >= right_band["best"] - EDGE_PEAK_TOLERANCE
+        )
+        record(right_edge_hugs,
+               f"the right sliver hugs the seam edge "
+               f"(edge peak {right_band['edge_best']:.1f} vs band peak "
+               f"{right_band['best']:.1f}, {right_band['edge_count']} px)")
     else:
         record(False, "one side is missing the body, so continuity cannot hold")
 

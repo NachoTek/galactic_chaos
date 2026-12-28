@@ -1,11 +1,11 @@
 // Black holes: the massive objects that form inside galaxies, feed on stars,
-// grow when feeding, shrink when idle, drift through the World and consume the
-// galaxies they reach (#8, #9).
+// grow when feeding, shrink when idle and drift through the World (#8, #9).
 //
 // A black hole is a World-level object, not a galaxy and not a visual cloud. It
 // remembers the galaxy that made it (its origin) and the galaxy whose swarm it
-// currently sits in (its host), so it never swallows the galaxy it was born in
-// but can capture and consume any other galaxy whose core it reaches.
+// currently sits in (its host). Capture is local: Stars, dense cores and Nebula
+// dust are consumed only where they cross its event horizon (#78, #79), so a
+// galaxy whose core is consumed leaves its surviving swarm behind.
 #pragma once
 
 #include "core/vec2.h"
@@ -28,6 +28,8 @@ struct BlackHole {
     double secondsSinceMeal = 0.0; // resets whenever the hole feeds
     std::uint64_t consumedStars = 0;
     std::uint64_t consumedGalaxies = 0;
+    std::uint64_t consumedCores = 0;
+    double consumedDust = 0.0;
 };
 
 } // namespace galactic

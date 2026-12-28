@@ -45,6 +45,19 @@ inline World makeVisualWorld(const WorldGeometry &geometry, std::uint64_t seed,
     config.density.maxStars = 84000;
     config.density.starsPerLogicalPixelSquared *= densityMultiplier;
     if (scene == VisualScene::Survey || !geometry.isValid()) {
+        // Survey's native density packs tens of thousands of stars into a few
+        // projected swarms. A visible sprite is a glow, not the collision
+        // radius of a star: at that density a pixel-scale contact radius would
+        // merge most of the field in the opening seconds. Calibrate the tiny
+        // physical contact radius against the reference density so collisions
+        // stay rare but real as density changes.
+        if (scene == VisualScene::Survey && densityMultiplier >= kNativeStarDensity) {
+            const double ratio = double(kDefaultVisualDensity)
+                / double(std::max(densityMultiplier, 1));
+            const double contact = 2.0e-5 * (ratio < 1.0 ? 1.0 : ratio);
+            config.starContactRadiusScale = contact;
+            config.starContactRadiusMin = contact;
+        }
         return World::generate(geometry, seed, config);
     }
 

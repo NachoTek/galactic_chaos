@@ -9,7 +9,10 @@ ulimit -c 0
 # not publish topology, so they explicitly opt in to the built-in fixture.
 # Exercise the native compatibility path with a replay window large enough
 # for a client to decode its Snapshot. Activation tests cover default density.
-"$WORLDSERVICE" --default-topology --density 64 --log-ticks 32 & svc=$!
+# Horizon capture is off here so the protocol's snapshot-id stability check is
+# not racing the dense scene's legitimate Star removals (#78).
+"$WORLDSERVICE" --default-topology --density 64 --log-ticks 32 \
+  --world-config black-hole-horizon-scale=0 & svc=$!
 # Wait for the service to own its bus name before anything calls it. A call to
 # a name nobody owns makes the bus start whatever the host has installed under
 # that name, and that copy then races this one for the name (#36). Asking the

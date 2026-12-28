@@ -49,6 +49,7 @@ int main()
     // count only grows while this block runs.
     WorldConfig config;
     config.enableStarMergers = false;
+    config.enableBlackHoles = false; // isolate dust/formation from horizon capture
     config.maxStarMass = 7.0;
     // No galaxy condensation here: this test isolates the star-formation dust
     // ledger (starter-swarm stars and the condensation cost are covered by

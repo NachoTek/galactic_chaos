@@ -27,6 +27,16 @@ enum class EventKind : std::uint8_t {
     GalaxyFormed = 16,      // a nebula condensed into a new galaxy (#27)
     StarMerged = 17,        // two massive stars merged and collapsed (#27)
     StarCaptured = 18,      // a star settled into a different surviving galaxy
+    // --- Added with local black-hole physics (#75). The 0-18 block above
+    // stays frozen; every later kind keeps its assigned number.
+    DenseCoreConsumed = 19, // a dense core crossed a black hole horizon (#79)
+    DustCaptured = 20,      // a horizon took part of a Nebula's dust (#79)
+    BlackHoleMerged = 21,   // two existing black holes coalesced on horizon contact (#80)
+    // --- Tidal stripping and debris (#81). ------------------------------
+    TidalStripped = 22,     // outer material became debris (source id)
+    TidalDisrupted = 23,    // tides destroyed the source outside the horizon
+    DebrisCaptured = 24,    // debris crossed a horizon and fed the hole
+    DebrisEscaped = 25,     // debris left the World or faded out
 };
 
 struct Event {
@@ -82,6 +92,20 @@ inline const char *eventKindName(EventKind kind)
         return "star-merged";
     case EventKind::StarCaptured:
         return "star-captured";
+    case EventKind::DenseCoreConsumed:
+        return "dense-core-consumed";
+    case EventKind::DustCaptured:
+        return "dust-captured";
+    case EventKind::BlackHoleMerged:
+        return "black-hole-merged";
+    case EventKind::TidalStripped:
+        return "tidal-stripped";
+    case EventKind::TidalDisrupted:
+        return "tidal-disrupted";
+    case EventKind::DebrisCaptured:
+        return "debris-captured";
+    case EventKind::DebrisEscaped:
+        return "debris-escaped";
     }
     return "unknown";
 }

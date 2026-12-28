@@ -56,6 +56,10 @@ WorldConfig collapseConfig()
     WorldConfig config;
     config.minStarMass = 40.0;
     config.maxStarMass = 40.0;
+    config.includeAnchors = false;
+    config.minCentralMass = 20.0;
+    config.maxCentralMass = 20.0;
+    config.blackHoleHorizonScale = 0.5;
     config.massiveStarMassThreshold = 10.0;
     config.massiveStarLifespan = 2.0;
     config.dust.dustPerLogicalPixelSquared = 0.0; // isolate the collapse
@@ -74,26 +78,21 @@ int main()
 {
     const Topology topology = oneDisplay();
 
-    // --- Capture radius scales with mass, sublinearly ---------------------
+    // --- The event horizon radius is proportional to mass -----------------
     {
         const WorldConfig config;
-        BlackHole small;
-        small.mass = 1.0;
-        BlackHole medium;
-        medium.mass = 8.0;
-        BlackHole large;
-        large.mass = 64.0;
-        BlackHole empty;
-        const double r1 = blackHoleCaptureRadius(small, config);
-        const double r8 = blackHoleCaptureRadius(medium, config);
-        const double r64 = blackHoleCaptureRadius(large, config);
+        const double r1 = blackHoleHorizonRadius(1.0, config);
+        const double r8 = blackHoleHorizonRadius(8.0, config);
+        const double r64 = blackHoleHorizonRadius(64.0, config);
         CHECK(r1 > 0.0);
-        CHECK(r1 >= config.blackHoleCaptureRadiusMin);
         CHECK(r8 > r1);
         CHECK(r64 > r8);
-        // Cube-root scaling: 64x the mass is 4x the reach, not 64x.
-        CHECK_NEAR(r64 / r8, 2.0, 1e-9);
-        CHECK(blackHoleCaptureRadius(empty, config) >= config.blackHoleCaptureRadiusMin);
+        // Linear scaling: 8x the mass is 8x the radius.
+        CHECK_NEAR(r8, r1 * 8.0, 1e-12);
+        CHECK_NEAR(r64, r8 * 8.0, 1e-12);
+        CHECK_NEAR(r1, config.blackHoleHorizonScale, 1e-15);
+        CHECK(blackHoleHorizonRadius(0.0, config) == 0.0);
+        CHECK(blackHoleHorizonRadius(-4.0, config) == 0.0);
     }
 
     // --- A default World (stars below the collapse threshold) makes none --
@@ -106,7 +105,9 @@ int main()
         CHECK(world.blackHoleCount() == 0);
         CHECK(world.blackHolesFormed() == 0);
         CHECK(countKind(world, EventKind::BlackHoleFormed) == 0);
-        CHECK(countKind(world, EventKind::StarConsumed) == 0);
+        // Seeded central black holes may consume a Star on their own horizon,
+        // but no roaming hole forms and every capture is accounted once.
+        CHECK(world.starsConsumed() == countKind(world, EventKind::StarConsumed));
     }
 
     // --- Black holes form inside galaxies and eat their stars -------------
@@ -156,24 +157,23 @@ int main()
         CHECK(world.starCount() < initialStars);
         CHECK(world.galaxies().size() == initialGalaxies);
 
-        // Formation happens inside a galaxy, and the hole knows its origin.
+        // Every hole knows a live origin Galaxy. Coalescence can free the
+        // roaming cap and drift products beyond their birth swarm (#80), so
+        // only origin ownership and valid geometry are invariants here.
         std::set<std::uint64_t> galaxyIds;
         for (const Galaxy &galaxy : world.galaxies()) {
             galaxyIds.insert(galaxy.id);
         }
-        bool everyHoleInsideGalaxy = true;
+        bool everyHoleHasValidOrigin = true;
         for (const BlackHole &hole : world.blackHoles()) {
             CHECK(hole.mass > 0.0);
             CHECK(hole.originGalaxyId != 0);
             CHECK(galaxyIds.count(hole.originGalaxyId) > 0);
             CHECK(std::isfinite(hole.position.x) && std::isfinite(hole.position.y));
-            bool inside = false;
-            for (const Galaxy &galaxy : world.galaxies()) {
-                inside = inside || (hole.position - galaxy.center).length() <= galaxy.radius * 2.0;
-            }
-            everyHoleInsideGalaxy = everyHoleInsideGalaxy && inside;
+            everyHoleHasValidOrigin = everyHoleHasValidOrigin
+                && galaxyIds.count(hole.originGalaxyId) > 0;
         }
-        CHECK(everyHoleInsideGalaxy);
+        CHECK(everyHoleHasValidOrigin);
 
         // A hole that ate reports the mass it took; the event carries it.
         bool everyConsumedMassPositive = true;

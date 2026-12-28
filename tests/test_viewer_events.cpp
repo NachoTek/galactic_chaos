@@ -255,7 +255,7 @@ int main(int argc, char **argv)
         CHECK(header.value(QStringLiteral("density")).toInt() == 0);
         CHECK(!header.value(QStringLiteral("buildRevision")).toString().isEmpty());
         CHECK(header.value(QStringLiteral("physicsVersion")).isDouble());
-        CHECK(header.value(QStringLiteral("physicsVersion")).toInt() == 1);
+        CHECK(header.value(QStringLiteral("physicsVersion")).toInt() == 3);
         CHECK(header.value(QStringLiteral("physicsVersion")).toInt()
               == galactic::kPhysicsVersion);
         const QJsonObject settings = header.value(QStringLiteral("settings")).toObject();
@@ -268,6 +268,12 @@ int main(int argc, char **argv)
         CHECK(settings.value(QStringLiteral("cycle")).toObject()
                   .value(QStringLiteral("cycleDurationSeconds")).toDouble()
               == config.cycle.cycleDurationSeconds);
+        CHECK(settings.value(QStringLiteral("enableStarMergers")).toBool()
+              == config.enableStarMergers);
+        CHECK(settings.value(QStringLiteral("starContactRadiusScale")).toDouble()
+              == config.starContactRadiusScale);
+        CHECK(settings.value(QStringLiteral("starContactRadiusMin")).toDouble()
+              == config.starContactRadiusMin);
 
         // Stepping records the new events in order and matches the seeded
         // uninterrupted reference run.
@@ -291,6 +297,63 @@ int main(int argc, char **argv)
                       && event.kind != galactic::EventKind::EndgameReached));
         }
         checkInMemoryMatchesFile(world);
+    }
+
+    // --- Effective tidal/debris/deformation settings are serialized --------
+    {
+        galactic::WorldConfig config = busyConfig();
+        config.enableTidalStripping = false;
+        config.tidalStrippingStrength = 1.25;
+        config.tidalSelfBinding = 2.5;
+        config.tidalStrippingThreshold = 7.5;
+        config.tidalDisruptionDose = 0.75;
+        config.tidalStrippingRate = 0.5;
+        config.tidalDebrisChunkFraction = 0.125;
+        config.tidalDebrisPieces = 3;
+        config.debrisLifetimeSeconds = 12.5;
+        config.maxDebris = 123;
+        config.debrisEscapeMargin = 75.0;
+        config.tidalDeformationStartRatio = 0.5;
+        config.tidalDeformationHalfRatio = 2.0;
+        config.tidalDeformationMaxStretch = 2.5;
+        config.tidalDeformationMinNarrow = 0.5;
+        ViewerWorld world(ViewerWorld::Mode::SingleWindow, config);
+        world.setSeed(4243);
+        world.setVisualScene(galactic::VisualScene::Survey, 0);
+        const QJsonObject header = readHeader(world.eventLogPath());
+        CHECK(header.value(QStringLiteral("physicsVersion")).toInt()
+              == galactic::kPhysicsVersion);
+        const QJsonObject settings = header.value(QStringLiteral("settings")).toObject();
+        CHECK(settings.value(QStringLiteral("enableTidalStripping")).toBool()
+              == config.enableTidalStripping);
+        CHECK(settings.value(QStringLiteral("tidalStrippingStrength")).toDouble()
+              == config.tidalStrippingStrength);
+        CHECK(settings.value(QStringLiteral("tidalSelfBinding")).toDouble()
+              == config.tidalSelfBinding);
+        CHECK(settings.value(QStringLiteral("tidalStrippingThreshold")).toDouble()
+              == config.tidalStrippingThreshold);
+        CHECK(settings.value(QStringLiteral("tidalDisruptionDose")).toDouble()
+              == config.tidalDisruptionDose);
+        CHECK(settings.value(QStringLiteral("tidalStrippingRate")).toDouble()
+              == config.tidalStrippingRate);
+        CHECK(settings.value(QStringLiteral("tidalDebrisChunkFraction")).toDouble()
+              == config.tidalDebrisChunkFraction);
+        CHECK(settings.value(QStringLiteral("tidalDebrisPieces")).toInteger()
+              == qint64(config.tidalDebrisPieces));
+        CHECK(settings.value(QStringLiteral("debrisLifetimeSeconds")).toDouble()
+              == config.debrisLifetimeSeconds);
+        CHECK(settings.value(QStringLiteral("maxDebris")).toInteger()
+              == qint64(config.maxDebris));
+        CHECK(settings.value(QStringLiteral("debrisEscapeMargin")).toDouble()
+              == config.debrisEscapeMargin);
+        CHECK(settings.value(QStringLiteral("tidalDeformationStartRatio")).toDouble()
+              == config.tidalDeformationStartRatio);
+        CHECK(settings.value(QStringLiteral("tidalDeformationHalfRatio")).toDouble()
+              == config.tidalDeformationHalfRatio);
+        CHECK(settings.value(QStringLiteral("tidalDeformationMaxStretch")).toDouble()
+              == config.tidalDeformationMaxStretch);
+        CHECK(settings.value(QStringLiteral("tidalDeformationMinNarrow")).toDouble()
+              == config.tidalDeformationMinNarrow);
     }
 
     // --- Seek records same-tick events in order through a Big Bang ---------
@@ -702,7 +765,7 @@ int main(int argc, char **argv)
         const QJsonObject header = readHeader(secondPath);
         CHECK(header.value(QStringLiteral("run")).toInt() == 2);
         CHECK(header.value(QStringLiteral("version")).toInt() == 1);
-        CHECK(header.value(QStringLiteral("physicsVersion")).toInt() == 1);
+        CHECK(header.value(QStringLiteral("physicsVersion")).toInt() == 3);
         CHECK(header.value(QStringLiteral("physicsVersion")).toInt()
               == galactic::kPhysicsVersion);
         CHECK(!header.value(QStringLiteral("buildRevision")).toString().isEmpty());

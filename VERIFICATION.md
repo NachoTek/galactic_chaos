@@ -38,12 +38,15 @@ separately using the [headless engine commands](README.md#headless-engine) with
 
 | Check ID | Lane and target | Input and expected outcome | Evidence |
 |---|---|---|---|
-| `native-suite` | `native`, Linux/Qt 6 offscreen | Run all registered CTests. Engine lifecycle, dust/cycle, topology, bridge, client recovery, Viewer startup chooser, controls, playback, exact seeking/Bookmark recall, per-run event logging, event timeline filtering/seeking, object inspection, counters, capture and Arrangement persistence must pass. Expect 58 tests on the reference Plasma host and 56 under the current Ubuntu CI image. | CTest transcript, `.verification/build/Testing/Temporary/` |
+| `native-suite` | `native`, Linux/Qt 6 offscreen | Run all registered CTests. Engine lifecycle, dust/cycle, topology, bridge, client recovery, Viewer startup chooser, controls, playback, exact seeking/Bookmark recall, per-run event logging, event timeline filtering/seeking, object inspection, counters, capture and Arrangement persistence must pass. Tidal deformation coverage includes seeded direct plunge, bound approach, near miss, dense-core/debris shapes, shared transport resets and exact Single-window replay; see the [tidal deformation replay record](docs/verification/tidal-deformation-replay.md). Expect 69 tests on the reference Plasma host and 67 under the current Plasma-free Ubuntu CI image. | CTest transcript, `.verification/build/Testing/Temporary/` |
 | `viewer-windows` | `viewer`, Xvfb at 1600×1000 | Launch the built Viewer in both modes at baseline density. Each must show one window. Single-window must start at 1280×800 and accept a resize to 1000×700. | Window count and geometry transcript |
 | `viewer-cli` | `cli`, Qt offscreen | Check help, mode conflict, malformed layout at a path with spaces, invalid seed and out-of-range density. Compare diagnostic and exit status. | Process transcript |
 | `viewer-seed-roundtrip` | `seed-roundtrip`, Qt offscreen | Start with fresh XDG state and seed `9007199254740993` or `18446744073709551615`, save a layout and reopen it in a fresh Viewer process. Also load and resave an existing numeric-seed version-1 layout. Saved, reopened and resaved seeds, Arrangement and speed must match the input exactly. | Expected and actual file values |
-| `render-contracts` | `visual`, Qt offscreen | Assert installed assets/imports, renderer composition, deterministic dense publisher parity and standalone seam continuity. | CTest transcript |
+| `render-contracts` | `visual`, Qt offscreen | Assert installed assets/imports, renderer composition, deterministic dense publisher parity and standalone seam continuity, including rotated/scaled tidal deformation sprites for Stars/debris and dense cores. | CTest transcript |
 | `nested-plasma-dual-1080p` | `nested`, Plasma Wayland, 2×1920×1080 at 1× | Load the staged wallpaper through Plasma, start the service by activation, verify output slices and motion, change speed in settings, restart, and check teardown. Review individual results and skips. | `runtime/evidence/<UTC-run>/summary.txt`, bus and QML logs, containment captures, painted ticks and matched World features |
+
+The tidal deformation reference inputs and exact replay ticks are recorded in
+[docs/verification/tidal-deformation-replay.md](docs/verification/tidal-deformation-replay.md).
 
 ## Target matrix and additional acceptance
 

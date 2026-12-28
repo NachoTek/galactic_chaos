@@ -143,6 +143,11 @@ Item {
         } else if (d.kind === "supernova-remnant") {
             lines.push("Age " + formatNumber(d.age) + " / "
                        + formatNumber(d.lifetime) + " s")
+        } else if (d.kind === "debris") {
+            lines.push("Age " + formatNumber(d.age) + " / "
+                       + formatNumber(d.lifetime) + " s")
+            if (d.sourceId)
+                lines.push("Stripped from #" + d.sourceId)
         } else if (d.kind === "galaxy") {
             if (d.centralType)
                 lines.push("Type " + d.centralType)

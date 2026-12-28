@@ -409,8 +409,10 @@ public:
             out.insert(QString::number(id), map);
         };
         for (const galactic::Galaxy &galaxy : world_.galaxies()) {
-            add(galaxy.central.id, "central", galaxy.central.position.x,
-                galaxy.central.position.y);
+            add(galaxy.central.id,
+                galaxy.central.type == galactic::CentralMassType::BlackHole
+                    ? "blackhole" : "central",
+                galaxy.central.position.x, galaxy.central.position.y);
             for (const galactic::Star &star : galaxy.stars) {
                 add(star.id, "star", star.position.x, star.position.y);
             }
@@ -425,6 +427,9 @@ public:
         }
         for (const galactic::Nebula &nebula : world_.nebulae()) {
             add(nebula.id, "nebula", nebula.position.x, nebula.position.y);
+        }
+        for (const galactic::Debris &piece : world_.debris()) {
+            add(piece.id, "debris", piece.position.x, piece.position.y);
         }
         return out;
     }

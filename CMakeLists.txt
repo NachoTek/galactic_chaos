@@ -400,8 +400,48 @@ target_link_libraries(worldservice-lifecycle PRIVATE galacticchaos-simhost)
 target_compile_features(worldservice-lifecycle PRIVATE cxx_std_17)
 add_test(NAME worldservice-lifecycle COMMAND worldservice-lifecycle)
 
+# Ticket #81: tidally stripped debris uses the ordinary object stream and
+# lifecycle tombstones through the shared publisher encoder.
+add_executable(worldservice-debris-transport tests/test_debris_transport.cpp)
+target_include_directories(worldservice-debris-transport PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/core)
+target_link_libraries(worldservice-debris-transport PRIVATE galacticchaos-simhost)
+target_compile_features(worldservice-debris-transport PRIVATE cxx_std_17)
+add_test(NAME worldservice-debris-transport COMMAND worldservice-debris-transport)
+
 # One mapping from the World to what is drawn: for one World and tick, the
 # object list the Viewer builds equals the publisher's.
+# Ticket #82: visible tidal deformation through the shared wire map and dense
+# Frame split, including explicit resets when a body returns to round.
+add_executable(worldservice-deformation-transport tests/test_deformation_transport.cpp)
+target_include_directories(worldservice-deformation-transport PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/core)
+target_link_libraries(worldservice-deformation-transport PRIVATE galacticchaos-simhost)
+target_compile_features(worldservice-deformation-transport PRIVATE cxx_std_17)
+add_test(NAME worldservice-deformation-transport COMMAND worldservice-deformation-transport)
+set_tests_properties(worldservice-deformation-transport PROPERTIES
+    TIMEOUT 120
+    ENVIRONMENT "DBUS_SESSION_BUS_ADDRESS=disabled:")
+
+# Ticket #82: exact Single-window Viewer replay of the seeded Survey
+# deformation ticks (seed 24301, 1920x1080, density 1200).
+add_executable(viewer-deformation-replay
+    tests/test_deformation_replay.cpp
+    runtime/viewer/arrangement.cpp
+    runtime/viewer/arrangement.h
+    runtime/viewer/eventlog.cpp
+    runtime/viewer/eventlog.h
+    runtime/viewer/viewerworld.cpp
+    runtime/viewer/viewerworld.h)
+target_include_directories(viewer-deformation-replay PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/runtime/viewer
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/core)
+target_link_libraries(viewer-deformation-replay PRIVATE
+    galacticchaos-simhost Qt6::Gui)
+target_compile_features(viewer-deformation-replay PRIVATE cxx_std_17)
+add_test(NAME viewer-deformation-replay COMMAND viewer-deformation-replay)
+set_tests_properties(viewer-deformation-replay PROPERTIES
+    TIMEOUT 120
+    ENVIRONMENT "DBUS_SESSION_BUS_ADDRESS=disabled:")
+
 add_executable(worldservice-viewer-parity tests/test_viewer_publisher_parity.cpp)
 target_include_directories(worldservice-viewer-parity PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/core)
 target_link_libraries(worldservice-viewer-parity PRIVATE galacticchaos-simhost)

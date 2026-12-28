@@ -28,7 +28,8 @@ class TopologySource;
 //
 // Lifecycle (#24): a Delta change dict may be a tombstone (`removed: true`),
 // in which case the object is dropped and objectsChanged() is emitted. Cloud
-// kinds (`nebula`, `supernova-remnant`) and `blackhole` are ordinary objects.
+// kinds (`nebula`, `supernova-remnant`) and `blackhole`/`debris` are ordinary
+// objects.
 class WorldServiceClient : public QObject
 {
     Q_OBJECT

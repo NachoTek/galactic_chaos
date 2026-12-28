@@ -28,7 +28,22 @@ inline void appendStarPoint(QByteArray &points, double x, double y, double brigh
     points.append(reinterpret_cast<const char *>(&point), sizeof(point));
 }
 
+// A wire map carries a visible tidal deformation when its shape fields put
+// the body off round (#82).
+inline bool objectHasVisibleDeformation(const QVariantMap &object)
+{
+    const double stretch = object.contains(QStringLiteral("stretch"))
+        ? object.value(QStringLiteral("stretch")).toDouble()
+        : 1.0;
+    const double narrow = object.contains(QStringLiteral("narrow"))
+        ? object.value(QStringLiteral("narrow")).toDouble()
+        : 1.0;
+    return stretch > 1.0 + 1e-12 || (narrow > 0.0 && narrow < 1.0 - 1e-12);
+}
+
 // Separate native points from the smaller set needed by the Canvas layers.
+// A deformed Star cannot be represented by a native point sprite, so it joins
+// the Canvas scene with its shape fields (as prepareDenseFrame does).
 inline void splitStarFrame(const QVariantList &objects, QByteArray &points, QVariantList &scene)
 {
     points.clear();
@@ -36,7 +51,8 @@ inline void splitStarFrame(const QVariantList &objects, QByteArray &points, QVar
     scene.clear();
     for (const QVariant &entry : objects) {
         const auto object = entry.toMap();
-        if (object.value(QStringLiteral("kind")) == QStringLiteral("star")) {
+        if (object.value(QStringLiteral("kind")) == QStringLiteral("star")
+            && !objectHasVisibleDeformation(object)) {
             appendStarPoint(points, object.value(QStringLiteral("x")).toDouble(),
                             object.value(QStringLiteral("y")).toDouble(),
                             object.value(QStringLiteral("brightness")).toDouble(),

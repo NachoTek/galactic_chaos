@@ -1,12 +1,14 @@
 import QtQuick
 import "ViewClip.js" as ViewClip
 
-// StarLayer — additive soft-glow sprites for RenderKind::Star objects.
+// StarLayer — additive soft-glow sprites for RenderKind::Star and
+// RenderKind::Debris objects.
 //
-// Ticket #15. Draws only `star` objects; central masses / black holes are the
-// CentralMassLayer's job and nebulae are the NebulaLayer's. Keeping the layers
-// separate lets each one pick the cheapest correct technique and lets the
-// topology agent compose them without touching this file.
+// Ticket #15. Central masses / black holes are the CentralMassLayer's job and
+// nebulae are the NebulaLayer's. Tidally stripped debris (#81) is small
+// luminous matter that follows the same glow/clip path as Stars. Keeping the
+// layers separate lets each one pick the cheapest correct technique and lets
+// the topology agent compose them without touching this file.
 //
 // Performance contract (see docs/render-performance.md):
 //  - one Canvas paint per published frame, never per animation tick;
@@ -63,7 +65,26 @@ Item {
     property int paintCount: 0
 
     function isStarLike(kind) {
-        return kind === undefined || kind === null || kind === "" || kind === "star"
+        return kind === undefined || kind === null || kind === ""
+            || kind === "star" || kind === "debris"
+    }
+
+    // Tidal deformation fields (#82): stretch >= 1 along stretchAngle,
+    // narrow <= 1 across it. Missing fields mean an undeformed round body.
+    function stretchOf(o) {
+        var s = o.stretch
+        return (s !== undefined && s !== null && s > 1) ? s : 1
+    }
+    function narrowOf(o) {
+        var n = o.narrow
+        return (n !== undefined && n !== null && n > 0 && n < 1) ? n : 1
+    }
+    function stretchAngleOf(o) {
+        var a = o.stretchAngle
+        return (a === undefined || a === null || !isFinite(a)) ? 0 : a
+    }
+    function isDeformed(o) {
+        return stretchOf(o) > 1.000000000001 || narrowOf(o) < 0.999999999999
     }
 
     function baseColor(o) {
@@ -89,8 +110,10 @@ Item {
 
     function clipExtent(o) {
         // This layer's drawn extent for the clip rule: the half-width of the
-        // square around a star's centre that must intersect the view.
-        return Math.max((o.radius !== undefined ? o.radius : 0.8) * 6, 2)
+        // square around a star's centre that must intersect the view. A
+        // stretched body uses its elongated half-axis (#82).
+        var r = (o.radius !== undefined ? o.radius : 0.8) * stretchOf(o)
+        return Math.max(r * 6, 2)
     }
 
     // The clip rule (ViewClip.js), with this layer's drawn extent. Counting
@@ -132,6 +155,45 @@ Item {
             canvas.requestPaint()
     }
 
+    // Paint one tidally deformed body (#82). Its long axis points along
+    // stretchAngle toward the black hole; narrow compresses the cross axis.
+    // The transform is local so all other stars keep the fast round path.
+    function paintDeformed(c, lx, ly, core, o, col, brightness, passes, stretch, narrow, angle) {
+        c.save()
+        c.translate(lx, ly)
+        c.rotate(angle)
+        c.scale(stretch, narrow)
+        if (o.textured) {
+            if (passes > 0 && brightness > 0.65) {
+                c.fillStyle = layer.tint(col.r, col.g, col.b, 0.15 * brightness)
+                c.beginPath()
+                c.arc(0, 0, core * 2.5, 0, Math.PI * 2)
+                c.fill()
+            }
+            c.fillStyle = layer.tint(col.r, col.g, col.b, brightness)
+            c.beginPath()
+            c.arc(0, 0, core * 0.92, 0, Math.PI * 2)
+            c.fill()
+            c.restore()
+            return
+        }
+        for (var p = passes; p >= 1; --p) {
+            var glowR = core * (2.2 + 1.6 * p)
+            c.globalAlpha = 1
+            c.fillStyle = layer.tint(col.r, col.g, col.b,
+                                     Math.min(0.5, 0.16 * brightness / p))
+            c.beginPath()
+            c.arc(0, 0, glowR, 0, Math.PI * 2)
+            c.fill()
+        }
+        c.fillStyle = layer.tint(col.r, col.g, col.b,
+                                 Math.min(1, 0.55 + 0.45 * brightness))
+        c.beginPath()
+        c.arc(0, 0, core, 0, Math.PI * 2)
+        c.fill()
+        c.restore()
+    }
+
     // Draw this layer's objects into `c`, the 2D context of whichever Canvas
     // owns the surface: this layer's own, or the composition's merged object
     // surface (#29). Draw order and the additive composite stay the layer's.
@@ -165,6 +227,13 @@ Item {
             var brightness = o.brightness !== undefined ? o.brightness : 1
             brightness = Math.max(o.textured ? 0 : 0.12, Math.min(1, brightness))
             var col = layer.baseColor(o)
+
+            if (layer.isDeformed(o)) {
+                layer.paintDeformed(c, lx, ly, core, o, col, brightness, passes,
+                                    layer.stretchOf(o), layer.narrowOf(o),
+                                    layer.stretchAngleOf(o))
+                continue
+            }
 
             if (o.textured) {
                 if (passes > 0 && brightness > 0.65) {

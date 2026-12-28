@@ -195,6 +195,8 @@ bool applyWorldConfig(const QString &spec, galactic::WorldConfig *config, QStrin
             config->maxStarMass = value;
         } else if (key == QLatin1String("blackhole-star-mass") && value > 0.0) {
             config->blackHoleStarMassThreshold = value;
+        } else if (key == QLatin1String("black-hole-horizon-scale") && value >= 0.0) {
+            config->blackHoleHorizonScale = value;
         } else if (key == QLatin1String("dust-per-pixel") && value >= 0.0) {
             config->dust.dustPerLogicalPixelSquared = value;
         } else if (key == QLatin1String("star-formation-interval") && value >= 0.0) {

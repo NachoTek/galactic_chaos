@@ -43,6 +43,12 @@ target_compile_features(core-dust-pacing PRIVATE cxx_std_17)
 add_test(NAME core-dust-pacing COMMAND core-dust-pacing)
 set_tests_properties(core-dust-pacing PROPERTIES TIMEOUT 900)
 
+# --- Ticket #77: bound Stars merge on contact ------------------------------
+add_executable(core-stellar-mergers test_stellar_mergers.cpp)
+target_link_libraries(core-stellar-mergers PRIVATE galactic-core)
+target_compile_features(core-stellar-mergers PRIVATE cxx_std_17)
+add_test(NAME core-stellar-mergers COMMAND core-stellar-mergers)
+
 # --- Ticket #7: supernovae and stellar evolution ---------------------------
 add_executable(core-supernovae test_supernovae.cpp)
 target_link_libraries(core-supernovae PRIVATE galactic-core)
@@ -55,6 +61,38 @@ target_link_libraries(core-black-holes PRIVATE galactic-core)
 target_compile_features(core-black-holes PRIVATE cxx_std_17)
 add_test(NAME core-black-holes COMMAND core-black-holes)
 
+# --- Ticket #78: mass-proportional event horizon and swept stellar capture --
+add_executable(core-event-horizon test_event_horizon.cpp)
+target_link_libraries(core-event-horizon PRIVATE galactic-core)
+target_compile_features(core-event-horizon PRIVATE cxx_std_17)
+add_test(NAME core-event-horizon COMMAND core-event-horizon)
+
+# --- Ticket #79: dense-core and partial Nebula capture at the horizon ------
+add_executable(core-horizon-matter test_horizon_matter.cpp)
+target_link_libraries(core-horizon-matter PRIVATE galactic-core)
+target_compile_features(core-horizon-matter PRIVATE cxx_std_17)
+add_test(NAME core-horizon-matter COMMAND core-horizon-matter)
+
+# --- Ticket #81: tidal stripping, debris accounting and debris Frames ------
+add_executable(core-tidal-stripping test_tidal_stripping.cpp)
+target_link_libraries(core-tidal-stripping PRIVATE galactic-core)
+target_compile_features(core-tidal-stripping PRIVATE cxx_std_17)
+add_test(NAME core-tidal-stripping COMMAND core-tidal-stripping)
+
+# #81 seeded Survey replay reference (seed 24301, 1920x1080, density 1200).
+add_executable(core-tidal-survey test_tidal_survey.cpp)
+target_link_libraries(core-tidal-survey PRIVATE galactic-core)
+target_compile_features(core-tidal-survey PRIVATE cxx_std_17)
+add_test(NAME core-tidal-survey COMMAND core-tidal-survey)
+set_tests_properties(core-tidal-survey PROPERTIES TIMEOUT 120)
+
+# --- Ticket #82: visible spaghettification during black hole infall --------
+add_executable(core-tidal-deformation test_tidal_deformation.cpp)
+target_link_libraries(core-tidal-deformation PRIVATE galactic-core)
+target_compile_features(core-tidal-deformation PRIVATE cxx_std_17)
+add_test(NAME core-tidal-deformation COMMAND core-tidal-deformation)
+set_tests_properties(core-tidal-deformation PROPERTIES TIMEOUT 120)
+
 # --- Ticket #9: growth, shrinkage, drift and galaxy consumption ------------
 add_executable(core-black-hole-growth test_black_hole_growth.cpp)
 target_link_libraries(core-black-hole-growth PRIVATE galactic-core)
@@ -66,6 +104,18 @@ add_executable(core-galaxy-collisions test_galaxy_collisions.cpp)
 target_link_libraries(core-galaxy-collisions PRIVATE galactic-core)
 target_compile_features(core-galaxy-collisions PRIVATE cxx_std_17)
 add_test(NAME core-galaxy-collisions COMMAND core-galaxy-collisions)
+
+# --- Ticket #76: dense-core growth and local collapse during mergers -------
+add_executable(core-central-mass-collapse test_central_mass_collapse.cpp)
+target_link_libraries(core-central-mass-collapse PRIVATE galactic-core)
+target_compile_features(core-central-mass-collapse PRIVATE cxx_std_17)
+add_test(NAME core-central-mass-collapse COMMAND core-central-mass-collapse)
+
+# --- Ticket #80: black holes coalesce when their horizons touch ------------
+add_executable(core-black-hole-coalescence test_black_hole_coalescence.cpp)
+target_link_libraries(core-black-hole-coalescence PRIVATE galactic-core)
+target_compile_features(core-black-hole-coalescence PRIVATE cxx_std_17)
+add_test(NAME core-black-hole-coalescence COMMAND core-black-hole-coalescence)
 # --- Ticket #11: runtime debug speed control -------------------------------
 add_executable(core-speed-control test_speed.cpp)
 target_link_libraries(core-speed-control PRIVATE galactic-core)

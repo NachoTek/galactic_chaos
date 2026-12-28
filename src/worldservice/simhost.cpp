@@ -46,7 +46,8 @@ bool sameState(const galactic::RenderObject &a, const galactic::RenderObject &b)
         && a.brightness == b.brightness && a.red == b.red && a.green == b.green
         && a.blue == b.blue && a.diffuseRadius == b.diffuseRadius
         && a.diffuseColor == b.diffuseColor && a.textured == b.textured
-        && a.galaxyLight == b.galaxyLight;
+        && a.galaxyLight == b.galaxyLight && a.stretch == b.stretch
+        && a.narrow == b.narrow && a.stretchAngle == b.stretchAngle;
 }
 
 } // namespace
@@ -64,6 +65,8 @@ const char *kindName(galactic::RenderKind kind)
         return "supernova-remnant";
     case galactic::RenderKind::BlackHole:
         return "blackhole";
+    case galactic::RenderKind::Debris:
+        return "debris";
     }
     return "star";
 }
@@ -97,6 +100,11 @@ QVariantMap objectToMap(const galactic::RenderObject &object)
         map.insert(QStringLiteral("lightOrientation"), light.orientation);
         map.insert(QStringLiteral("lightAxisRatio"), light.axisRatio);
         map.insert(QStringLiteral("lightSpin"), light.spin);
+    }
+    if (galactic::hasVisibleTidalDeformation(object)) {
+        map.insert(QStringLiteral("stretch"), object.stretch);
+        map.insert(QStringLiteral("narrow"), object.narrow);
+        map.insert(QStringLiteral("stretchAngle"), object.stretchAngle);
     }
     return map;
 }
@@ -219,7 +227,9 @@ void SimulationHost::collect(std::vector<galactic::RenderObject> &out) const
     auto object = frame.objects.begin();
     auto cloud = frame.clouds.begin();
     for (const auto &galaxy : world_.galaxies()) {
-        const auto end = object + 1 + galaxy.stars.size();
+        const bool centralPresent = galaxy.central.type != galactic::CentralMassType::Consumed
+            && galaxy.central.mass > 0.0;
+        const auto end = object + (centralPresent ? 1 : 0) + galaxy.stars.size();
         out.insert(out.end(), std::make_move_iterator(object), std::make_move_iterator(end));
         object = end;
         for (const auto &remnant : galaxy.remnants) {
@@ -278,11 +288,26 @@ PublishFrame SimulationHost::encode(PublishInput input)
 
     for (const galactic::RenderObject &object : current) {
         const auto it = lastPublished_.find(object.id);
-        QVariantMap map = objectToMap(object);
-        if (it == lastPublished_.end() || !sameState(it->second, object))
-            frame.changed.push_back(map);
+        const bool wasDeformed = it != lastPublished_.end()
+            && galactic::hasVisibleTidalDeformation(it->second);
+        const bool isDeformed = galactic::hasVisibleTidalDeformation(object);
+        QVariantMap canonical = objectToMap(object);
+        if (it == lastPublished_.end() || !sameState(it->second, object)) {
+            QVariantMap delta = canonical;
+            // Deltas are merged into the client's previous map. When a body
+            // returns to round, publish explicit defaults so stale shape keys
+            // are cleared over the wire (#82). Only the delta carries these;
+            // the authoritative snapshot stays canonical so it matches the
+            // Viewer projection at the same tick.
+            if (wasDeformed && !isDeformed) {
+                delta.insert(QStringLiteral("stretch"), 1.0);
+                delta.insert(QStringLiteral("narrow"), 1.0);
+                delta.insert(QStringLiteral("stretchAngle"), 0.0);
+            }
+            frame.changed.push_back(std::move(delta));
+        }
         lastPublished_[object.id] = object;
-        frame.all.push_back(std::move(map));
+        frame.all.push_back(std::move(canonical));
     }
 
     return frame;

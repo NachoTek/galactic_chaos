@@ -334,12 +334,19 @@ int main()
 
         double beforeRestart = atEndgame;
         double previous = atEndgame;
+        std::uint64_t consumed = world.starsConsumed();
         for (int i = 0; i < 2400 && recorder.count(EventKind::BigBang) == 0; ++i) {
             world.step();
             recorder.pump(world);
             if (recorder.count(EventKind::BigBang) == 0) {
                 const double distance = meanStarDistanceToBlackHole(world);
-                CHECK(distance <= previous + 1e-9); // never moves outward
+                // Horizon capture removes the nearest Stars, which can raise
+                // the mean distance of those that remain; on ticks without a
+                // removal, collapse still pulls every Star inward.
+                if (world.starsConsumed() == consumed) {
+                    CHECK(distance <= previous + 1e-9);
+                }
+                consumed = world.starsConsumed();
                 previous = distance;
                 beforeRestart = distance;
             }

@@ -15,9 +15,14 @@ BUS = "org.nachotek.GalacticChaos.WorldService"
 WORLD = "/org/nachotek/GalacticChaos/World"
 IFACE = "org.nachotek.GalacticChaos.World1"
 
-# Seed 24301, survey density 1200, adjacent 1920x1080 Views. The earlier
-# live search measured central mass 16 near (1919.7, 443.3) at this tick.
-REFERENCE_TICK = 5386
+# Seed 24301, survey density 1200, adjacent 1920x1080 Views. A headless sweep
+# of the repaired two-output Survey World measured central mass 16 near
+# (1920.004, 454.020), radius 3.753, at this tick.
+REFERENCE_TICK = 6502
+# The 4x reference hold reaches this tick after ~90s in the nested two-output
+# Plasma session; other geometries keep the original 65s live search budget.
+REFERENCE_SEARCH_SECONDS = 100.0
+FALLBACK_SEARCH_SECONDS = 65.0
 
 
 def bodies(frame, layout):
@@ -86,7 +91,8 @@ def main():
     world = dbus.Interface(bus.get_object(BUS, WORLD), IFACE)
     plasma = dbus.Interface(bus.get_object("org.kde.plasmashell", "/PlasmaShell"),
                            "org.kde.PlasmaShell")
-    deadline = time.monotonic() + 65
+    deadline = time.monotonic() + (REFERENCE_SEARCH_SECONDS if reference
+                                   else FALLBACK_SEARCH_SECONDS)
     attempted = False
     try:
         world.SetSpeed(4.0)

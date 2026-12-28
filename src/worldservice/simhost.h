@@ -27,7 +27,9 @@ namespace gc {
 
 // One published tick: the object states that changed since the previous
 // publish, any removal tombstones, and the full current object set (for
-// snapshots). `changed` holds tombstones first, then changed/added objects.
+// snapshots). `changed` holds tombstones first, then changed/added objects;
+// it may carry a partial reset (e.g. tidal shape defaults) that `all` must
+// omit so authoritative snapshots stay canonical.
 struct PublishInput {
     std::uint64_t tick;
     qulonglong elapsedUsec;
@@ -42,7 +44,7 @@ struct PublishFrame {
 };
 
 // Wire name of a render kind: "star", "central", "nebula",
-// "supernova-remnant", "blackhole".
+// "supernova-remnant", "blackhole", "debris".
 const char *kindName(galactic::RenderKind kind);
 
 // Renders a RenderObject to the v1 object dict: id + x + y (required) plus

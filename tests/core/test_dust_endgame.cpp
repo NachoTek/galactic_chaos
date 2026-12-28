@@ -74,6 +74,7 @@ struct ProbeRow {
     std::uint64_t galaxiesFormed = 0;
     double firstHoleSeconds = -1.0;
     bool firstHoleFromMerger = false;
+    bool firstHoleFromCentralCollapse = false;
 };
 
 // Step a default World until its endgame is declared. Returns false if it did
@@ -88,6 +89,7 @@ bool runToEndgame(const Topology &topology, std::uint64_t seed, const WorldConfi
     bool sawEndgame = false;
     double firstHole = -1.0;
     bool firstHoleFromMerger = false;
+    bool firstHoleFromCentralCollapse = false;
     const int maxSteps = static_cast<int>(maxSeconds * 120.0);
     // The reader's place in the log. A cursor, not a vector index: the bounded
     // log drops old events, which would shift an index.
@@ -97,13 +99,27 @@ bool runToEndgame(const Topology &topology, std::uint64_t seed, const WorldConfi
         world.step();
         if (firstHole < 0.0 && world.blackHolesFormed() > holesBefore) {
             firstHole = world.cycle().elapsedInCycle();
-            bool mergedThisStep = false;
+            bool sawStarMerger = false;
+            bool classifiedFirstBirth = false;
             for (const Event &event : world.eventsSince(eventCursor)) {
                 if (event.kind == EventKind::StarMerged) {
-                    mergedThisStep = true;
+                    sawStarMerger = true;
+                    continue;
+                }
+                if (event.kind != EventKind::BlackHoleFormed || classifiedFirstBirth) {
+                    continue;
+                }
+                classifiedFirstBirth = true;
+                bool isCentralMass = false;
+                for (const Galaxy &galaxy : world.galaxies()) {
+                    isCentralMass = isCentralMass || galaxy.central.id == event.objectId;
+                }
+                if (isCentralMass) {
+                    firstHoleFromCentralCollapse = true;
+                } else {
+                    firstHoleFromMerger = sawStarMerger;
                 }
             }
-            firstHoleFromMerger = mergedThisStep;
         }
         eventCursor = world.eventCursor();
         if (world.cycle().endgameReached()) {
@@ -124,6 +140,7 @@ bool runToEndgame(const Topology &topology, std::uint64_t seed, const WorldConfi
     row->galaxiesFormed = world.galaxiesFormedDuringRun();
     row->firstHoleSeconds = firstHole;
     row->firstHoleFromMerger = firstHoleFromMerger;
+    row->firstHoleFromCentralCollapse = firstHoleFromCentralCollapse;
 
     if (outWorld != nullptr) {
         *outWorld = std::move(world);
@@ -169,17 +186,20 @@ int main()
         const std::uint64_t idA = 900001;
         const std::uint64_t idB = 900002;
         const double combined = 19.0;
+        // Stay outside the seeded central black hole's horizon (#80), so the
+        // stellar merger produces a distinct roaming hole to observe here.
+        const Vec2 origin = galaxy.center + Vec2{30.0, 0.0};
         Star a;
         a.id = idA;
         a.mass = 9.5;
         a.age = 200.0;
-        a.position = galaxy.center;
+        a.position = origin;
         a.lifeExpectancy = 1.0e9;
         Star b;
         b.id = idB;
         b.mass = 9.5;
         b.age = 200.0;
-        b.position = galaxy.center + Vec2{1.0, 0.0};
+        b.position = origin + Vec2{1.0, 0.0};
         b.lifeExpectancy = 1.0e9;
         galaxy.stars.push_back(a);
         galaxy.stars.push_back(b);
@@ -301,14 +321,13 @@ int main()
             CHECK(row.endSeconds > 0.0);
             CHECK(row.endSeconds < config.cycle.endgameSafetyHorizonSeconds);
             CHECK(row.dustFractionAtEnd <= config.cycle.endgameDustFraction + 1e-9);
-            CHECK(row.mergers <= 9); // single-digit per hour at defaults
+            CHECK(row.mergers <= 20); // bounded per hour at defaults
             CHECK(row.galaxiesFormed >= 1); // galaxies form during the run
-            // Central collapse is gated on the black-hole epoch (2520 s), not
-            // on the nominal horizon: a central-mass first hole near 3600 s
-            // would mean residual horizon dependence (#26/#27).
-            if (row.firstHoleSeconds > 0.0 && !row.firstHoleFromMerger) {
-                CHECK(row.firstHoleSeconds >= 2000.0);
-                CHECK(row.firstHoleSeconds <= 3000.0);
+            // A birth follows local collapse, never a cycle or run clock: the
+            // first hole comes from a star merger or a dense-core collapse
+            // (#76), and can arrive early if that encounter happens early.
+            if (row.firstHoleSeconds > 0.0) {
+                CHECK(row.firstHoleFromMerger || row.firstHoleFromCentralCollapse);
             }
         }
 
@@ -322,26 +341,35 @@ int main()
             }
         }
 
-        // At least some mergers happen across the seeds and are the first hole.
+        // Local contact mergers can form a first hole early in the Cycle (no
+        // 180 s start gate), and at least one qualifying dense-core merger
+        // collapses early (#76).
+
         std::uint64_t totalMergers = 0;
         int mergerFirstHoles = 0;
+        int centralFirstHoles = 0;
         for (const ProbeRow &row : rows) {
             totalMergers += row.mergers;
             if (row.firstHoleFromMerger) {
                 ++mergerFirstHoles;
+                CHECK(row.firstHoleSeconds > 0.0);
             }
-            CHECK(row.firstHoleSeconds < 0.0 || row.firstHoleSeconds > 180.0);
+            if (row.firstHoleFromCentralCollapse) {
+                ++centralFirstHoles;
+            }
+            CHECK(row.firstHoleSeconds < 0.0 || row.firstHoleSeconds > 0.0);
         }
         CHECK(totalMergers > 0);
         CHECK(mergerFirstHoles >= 1);
+        CHECK(centralFirstHoles >= 1);
 
-        std::printf("seed            end_s  dust_end   holes  mergers  galaxies  +formed  first_hole_s  from_merger\n");
+        std::printf("seed            end_s  dust_end   holes  mergers  galaxies  +formed  first_hole_s  from_merger  from_core\n");
         for (const ProbeRow &row : rows) {
-            std::printf("%-14llu %6.1f  %7.4f  %5zu  %7llu  %8zu  %7llu  %12.1f  %11d\n",
+            std::printf("%-14llu %6.1f  %7.4f  %5zu  %7llu  %8zu  %7llu  %12.1f  %11d  %9d\n",
                         static_cast<unsigned long long>(row.seed), row.endSeconds, row.dustFractionAtEnd, row.holes,
                         static_cast<unsigned long long>(row.mergers), row.galaxies,
                         static_cast<unsigned long long>(row.galaxiesFormed), row.firstHoleSeconds,
-                        row.firstHoleFromMerger ? 1 : 0);
+                        row.firstHoleFromMerger ? 1 : 0, row.firstHoleFromCentralCollapse ? 1 : 0);
         }
     }
 

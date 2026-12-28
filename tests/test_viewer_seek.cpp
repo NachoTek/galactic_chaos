@@ -17,6 +17,7 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QFile>
 #include <QTemporaryDir>
 
 #include <cmath>
@@ -431,7 +432,7 @@ int main(int argc, char **argv)
             reference.step();
         checkCountersMatchWorld(world, reference);
         const QVariantMap afterForward = world.counters();
-        CHECK(afterForward.value(QStringLiteral("starCount")).toULongLong() == 36);
+        CHECK(afterForward.value(QStringLiteral("starCount")).toULongLong() == 33);
         CHECK(afterForward != initial);
 
         // Backward seek refreshes the counters to the earlier Frame.
@@ -445,7 +446,7 @@ int main(int argc, char **argv)
             earlier.step();
         checkCountersMatchWorld(world, earlier);
         CHECK(world.counters() != afterForward);
-        CHECK(world.counters().value(QStringLiteral("starCount")).toULongLong() == 35);
+        CHECK(world.counters().value(QStringLiteral("starCount")).toULongLong() == 33);
 
         // A forward replay refreshes them back to the later Frame.
         CHECK(world.seekToTick(9700));
@@ -517,6 +518,132 @@ int main(int argc, char **argv)
             CHECK(world.tick() == replayReferee.tick());
             CHECK(world.objects() == coreObjects(replayReferee));
         }
+    }
+
+    // --- Exact replay shows pre-contact and contact black-hole Frames ------
+    // Canonical Survey seed 24301, 1920x1080, density 0: the two central
+    // black holes reach horizon contact and coalesce at tick 425547. Seeking to the tick before contact
+    // shows both visible horizons; the contact tick shows one combined hole
+    // whose Frame radius is the World horizon for the event's combined mass.
+    {
+        const quint64 seed = 24301;
+        const quint64 preContactTick = 425546;
+        const quint64 contactTick = 425547;
+        ViewerWorld world(ViewerWorld::Mode::SingleWindow);
+        world.setSeed(seed);
+        world.setVisualScene(galactic::VisualScene::Survey, 0);
+
+        CHECK(world.seekToTick(preContactTick));
+        CHECK(waitForSeek(world));
+        CHECK(world.tick() == preContactTick);
+        CHECK(world.paused());
+        galactic::World reference = galactic::World::generate(
+            galactic::WorldGeometry::rectangle(1920, 1080), seed);
+        while (reference.tick() < preContactTick)
+            reference.step();
+        CHECK(world.objects() == coreObjects(reference));
+
+        const auto holeObjects = [](const QVariantList &objects) {
+            QVariantList holes;
+            for (const QVariant &entry : objects) {
+                const QVariantMap map = entry.toMap();
+                if (map.value(QStringLiteral("kind")).toString()
+                    == QStringLiteral("blackhole")) {
+                    holes.push_back(map);
+                }
+            }
+            return holes;
+        };
+        const auto mergedEvents = [](const QVariantList &log) {
+            QVariantList merged;
+            for (const QVariant &entry : log) {
+                const QVariantMap map = entry.toMap();
+                if (map.value(QStringLiteral("kind")).toString()
+                    == QStringLiteral("black-hole-merged")) {
+                    merged.push_back(map);
+                }
+            }
+            return merged;
+        };
+        const QVariantList preContactObjects = world.objects();
+        const QVariantList beforeHoles = holeObjects(preContactObjects);
+        CHECK(beforeHoles.size() == 2);
+        CHECK(mergedEvents(world.eventLog()).isEmpty());
+
+        CHECK(world.seekToTick(contactTick));
+        CHECK(waitForSeek(world));
+        CHECK(world.tick() == contactTick);
+        CHECK(world.paused());
+        reference.step();
+        CHECK(world.objects() == coreObjects(reference));
+
+        const QVariantList contactHoles = holeObjects(world.objects());
+        CHECK(contactHoles.size() == 1);
+        const QVariantList merged = mergedEvents(world.eventLog());
+        CHECK(merged.size() == 1);
+        if (contactHoles.size() == 1 && merged.size() == 1) {
+            const QVariantMap hole = contactHoles.front().toMap();
+            const QVariantMap event = merged.front().toMap();
+            CHECK(hole.value(QStringLiteral("id")).toString() == QStringLiteral("2"));
+            CHECK(event.value(QStringLiteral("objectIdText")).toString()
+                  == QStringLiteral("2"));
+            CHECK(event.value(QStringLiteral("tickText")).toString()
+                  == QString::number(contactTick));
+            CHECK(event.value(QStringLiteral("hasObjectId")).toBool());
+            CHECK(event.value(QStringLiteral("hasLocation")).toBool());
+            CHECK(event.value(QStringLiteral("mass")).toDouble() > 19000.0);
+            CHECK_NEAR(event.value(QStringLiteral("radius")).toDouble(),
+                       event.value(QStringLiteral("mass")).toDouble()
+                           * reference.config().blackHoleHorizonScale,
+                       1e-12);
+            // The same tick's enlarged horizon also consumes a Star, so the
+            // final Frame hole is fractionally heavier than the merger event.
+            CHECK(hole.value(QStringLiteral("radius")).toDouble()
+                  >= event.value(QStringLiteral("radius")).toDouble() - 1e-12);
+            CHECK_NEAR(event.value(QStringLiteral("radius")).toDouble(),
+                       hole.value(QStringLiteral("radius")).toDouble(), 1e-3);
+            CHECK_NEAR(event.value(QStringLiteral("mass")).toDouble()
+                           * reference.config().blackHoleHorizonScale,
+                       hole.value(QStringLiteral("radius")).toDouble(), 1e-3);
+            CHECK_NEAR(event.value(QStringLiteral("x")).toDouble(),
+                       hole.value(QStringLiteral("x")).toDouble(), 0.01);
+            CHECK_NEAR(event.value(QStringLiteral("y")).toDouble(),
+                       hole.value(QStringLiteral("y")).toDouble(), 0.01);
+            const QVariantMap details =
+                event.value(QStringLiteral("details")).toMap();
+            CHECK_NEAR(details.value(QStringLiteral("mass")).toDouble(),
+                       event.value(QStringLiteral("mass")).toDouble(), 1e-9);
+            CHECK_NEAR(details.value(QStringLiteral("radius")).toDouble(),
+                       event.value(QStringLiteral("radius")).toDouble(), 1e-9);
+        }
+        const QString path = world.eventLogPath();
+        QFile file(path);
+        CHECK(file.open(QIODevice::ReadOnly));
+        const QByteArray bytes = file.readAll();
+        CHECK(bytes.contains("\"kind\":\"black-hole-merged\""));
+        // Other seeded objects can form black holes earlier in the Cycle; the
+        // contact tick itself must emit only the coalescence, never a birth.
+        bool formedAtContact = false;
+        for (const QVariant &entry : world.eventLog()) {
+            const QVariantMap record = entry.toMap();
+            if (record.value(QStringLiteral("tickText")).toString()
+                    == QString::number(contactTick)
+                && record.value(QStringLiteral("kind")).toString()
+                    == QStringLiteral("black-hole-formed")) {
+                formedAtContact = true;
+            }
+        }
+        CHECK(!formedAtContact);
+
+        // Backward replay to the pre-contact Frame restores both holes exactly.
+        CHECK(world.seekToTick(preContactTick));
+        CHECK(waitForSeek(world));
+        CHECK(world.tick() == preContactTick);
+        CHECK(world.paused());
+        CHECK(world.objects() == preContactObjects);
+        const QVariantList replayHoles = holeObjects(world.objects());
+        CHECK(replayHoles.size() == 2);
+        CHECK(replayHoles == beforeHoles);
     }
 
     return gctest::report("viewer-single-window-seek");

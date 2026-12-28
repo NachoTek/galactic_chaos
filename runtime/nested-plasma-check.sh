@@ -1026,7 +1026,7 @@ if [ "$SCREEN_COUNT" -ne 2 ]; then
     record_skip "real seam crossing needs two outputs (got $SCREEN_COUNT)"
 else
     phase "real seam crossing: a simulated body spans both views"
-    timeout 80s python3 "$HARNESS/real-seam-crossing.py" \
+    timeout 120s python3 "$HARNESS/real-seam-crossing.py" \
         --layout "$EV/probe-layout.json" --evidence "$EV" > "$EV/real-seam.log" 2>&1
     seam_status=$?
     cat "$EV/real-seam.log"

@@ -155,10 +155,8 @@ QJsonObject worldConfigToJson(const galactic::WorldConfig &config)
                     config.blackHoleStarMassThreshold);
     settings.insert(QStringLiteral("blackHoleSeedMassFactor"),
                     config.blackHoleSeedMassFactor);
-    settings.insert(QStringLiteral("blackHoleCaptureScale"),
-                    config.blackHoleCaptureScale);
-    settings.insert(QStringLiteral("blackHoleCaptureRadiusMin"),
-                    config.blackHoleCaptureRadiusMin);
+    settings.insert(QStringLiteral("blackHoleHorizonScale"),
+                    config.blackHoleHorizonScale);
     settings.insert(QStringLiteral("blackHoleFeedGain"), config.blackHoleFeedGain);
     settings.insert(QStringLiteral("blackHoleMaxGainPerMeal"),
                     config.blackHoleMaxGainPerMeal);
@@ -179,12 +177,8 @@ QJsonObject worldConfigToJson(const galactic::WorldConfig &config)
                     config.blackHoleGalaxySwallowFactor);
     settings.insert(QStringLiteral("maxBlackHoles"),
                     static_cast<qint64>(config.maxBlackHoles));
-    settings.insert(QStringLiteral("blackHoleCentralCollapseSeconds"),
-                    config.blackHoleCentralCollapseSeconds);
-    settings.insert(QStringLiteral("blackHoleCentralCollapseMassFraction"),
-                    config.blackHoleCentralCollapseMassFraction);
-    settings.insert(QStringLiteral("blackHoleCentralCollapseRequiresBlackHoleType"),
-                    config.blackHoleCentralCollapseRequiresBlackHoleType);
+    settings.insert(QStringLiteral("denseCoreCollapseMassThreshold"),
+                    config.denseCoreCollapseMassThreshold);
 
     settings.insert(QStringLiteral("enableGalaxyDynamics"), config.enableGalaxyDynamics);
     settings.insert(QStringLiteral("galaxyInitialSpeedMax"),
@@ -220,6 +214,9 @@ QJsonObject worldConfigToJson(const galactic::WorldConfig &config)
     settings.insert(QStringLiteral("cycle"), cycle);
 
     settings.insert(QStringLiteral("enableStarMergers"), config.enableStarMergers);
+    settings.insert(QStringLiteral("starContactRadiusScale"),
+                    config.starContactRadiusScale);
+    settings.insert(QStringLiteral("starContactRadiusMin"), config.starContactRadiusMin);
     settings.insert(QStringLiteral("starMergerMinMass"), config.starMergerMinMass);
     settings.insert(QStringLiteral("starMergerRadiusFactor"),
                     config.starMergerRadiusFactor);
@@ -232,6 +229,30 @@ QJsonObject worldConfigToJson(const galactic::WorldConfig &config)
                     config.starMergerMinAgeSeconds);
     settings.insert(QStringLiteral("starMergerStartSeconds"),
                     config.starMergerStartSeconds);
+
+    settings.insert(QStringLiteral("enableTidalStripping"), config.enableTidalStripping);
+    settings.insert(QStringLiteral("tidalStrippingStrength"), config.tidalStrippingStrength);
+    settings.insert(QStringLiteral("tidalSelfBinding"), config.tidalSelfBinding);
+    settings.insert(QStringLiteral("tidalStrippingThreshold"),
+                    config.tidalStrippingThreshold);
+    settings.insert(QStringLiteral("tidalDisruptionDose"), config.tidalDisruptionDose);
+    settings.insert(QStringLiteral("tidalStrippingRate"), config.tidalStrippingRate);
+    settings.insert(QStringLiteral("tidalDebrisChunkFraction"),
+                    config.tidalDebrisChunkFraction);
+    settings.insert(QStringLiteral("tidalDebrisPieces"),
+                    static_cast<qint64>(config.tidalDebrisPieces));
+    settings.insert(QStringLiteral("debrisLifetimeSeconds"), config.debrisLifetimeSeconds);
+    settings.insert(QStringLiteral("maxDebris"),
+                    static_cast<qint64>(config.maxDebris));
+    settings.insert(QStringLiteral("debrisEscapeMargin"), config.debrisEscapeMargin);
+    settings.insert(QStringLiteral("tidalDeformationStartRatio"),
+                    config.tidalDeformationStartRatio);
+    settings.insert(QStringLiteral("tidalDeformationHalfRatio"),
+                    config.tidalDeformationHalfRatio);
+    settings.insert(QStringLiteral("tidalDeformationMaxStretch"),
+                    config.tidalDeformationMaxStretch);
+    settings.insert(QStringLiteral("tidalDeformationMinNarrow"),
+                    config.tidalDeformationMinNarrow);
     return settings;
 }
 

@@ -7,6 +7,98 @@ namespace galactic {
 
 namespace {
 
+struct HoleTarget {
+    Vec2 position;
+    double mass = 0.0;
+};
+
+std::vector<HoleTarget> blackHoleTargets(const World &world)
+{
+    std::vector<HoleTarget> targets;
+    for (const Galaxy &galaxy : world.galaxies()) {
+        if (galaxy.central.type != CentralMassType::BlackHole || !(galaxy.central.mass > 0.0)) {
+            continue;
+        }
+        if (!(blackHoleHorizonRadius(galaxy.central.mass, world.config()) > 0.0)) {
+            continue;
+        }
+        targets.push_back(HoleTarget{galaxy.central.position, galaxy.central.mass});
+    }
+    for (const BlackHole &hole : world.blackHoles()) {
+        if (!(hole.mass > 0.0)
+            || !(blackHoleHorizonRadius(hole.mass, world.config()) > 0.0)) {
+            continue;
+        }
+        targets.push_back(HoleTarget{hole.position, hole.mass});
+    }
+    return targets;
+}
+
+// #82: project the local tidal field onto the drawn body. The physical
+// ratio uses the same body size and self-binding as tidal stripping (#81);
+// the long axis points from the drawn position toward the attracting hole,
+// and both stretch and narrowing increase monotonically with the ratio.
+void applyTidalDeformation(RenderObject &body, const World &world,
+                           const std::vector<HoleTarget> &targets,
+                           const Vec2 &physicalPosition, double mass,
+                           double physicalRadius)
+{
+    if (targets.empty() || !(mass > 1e-12) || !(physicalRadius > 0.0)) {
+        return;
+    }
+    const WorldConfig &config = world.config();
+    const double strength = std::max(config.tidalStrippingStrength, 0.0);
+    const double binding = std::max(config.tidalSelfBinding, 1e-9);
+    if (!(strength > 0.0)) {
+        return;
+    }
+    const double start = std::max(config.tidalDeformationStartRatio, 0.0);
+    const double half = std::max(config.tidalDeformationHalfRatio, 1e-9);
+    const double maxStretch = std::max(config.tidalDeformationMaxStretch, 1.0);
+    const double minNarrow = std::clamp(config.tidalDeformationMinNarrow, 0.05, 1.0);
+    if (!(maxStretch > 1.0) && !(minNarrow < 1.0)) {
+        return;
+    }
+
+    const double bodyFactor =
+        strength * physicalRadius * physicalRadius * physicalRadius / (mass * binding);
+    const HoleTarget *best = nullptr;
+    double bestRatio = start;
+    for (const HoleTarget &target : targets) {
+        if (!(target.mass > 0.0)) {
+            continue;
+        }
+        const double distance = (target.position - physicalPosition).length();
+        const double clamped = std::max(distance, 1e-9);
+        const double ratio = bodyFactor * target.mass / (clamped * clamped * clamped);
+        if (!(ratio > bestRatio) || !std::isfinite(ratio)) {
+            continue;
+        }
+        bestRatio = ratio;
+        best = &target;
+    }
+    if (best == nullptr) {
+        return;
+    }
+    const double excess = bestRatio - start;
+    const double response = excess > 0.0 ? excess / (excess + half) : 0.0;
+    const double stretch = 1.0 + (maxStretch - 1.0) * response;
+    const double narrow = 1.0 - (1.0 - minNarrow) * response;
+    if (!(stretch > 1.0 + 1e-12) && !(narrow < 1.0 - 1e-12)) {
+        return;
+    }
+    Vec2 axis = best->position - Vec2{body.x, body.y};
+    if (!(axis.lengthSquared() > 1e-18)) {
+        axis = best->position - physicalPosition;
+    }
+    if (!(axis.lengthSquared() > 1e-18)) {
+        axis = Vec2{1.0, 0.0};
+    }
+    body.stretch = stretch;
+    body.narrow = narrow;
+    body.stretchAngle = std::atan2(axis.y, axis.x);
+}
+
 double inclinationStrength(const World &world, const Galaxy &galaxy)
 {
     const double settle = galaxy.lastEncounterTick == 0
@@ -81,7 +173,7 @@ std::array<double, 3> glowAccent(GalaxyMorphology morphology)
 }
 
 void appendGalaxy(RenderFrame &frame, const World &world, const Galaxy &galaxy,
-                  double opening)
+                  const std::vector<HoleTarget> &targets, double opening)
 {
     double cr = 1.0;
     double cg = 1.0;
@@ -100,39 +192,51 @@ void appendGalaxy(RenderFrame &frame, const World &world, const Galaxy &galaxy,
     }
     const double flattening = inclination * strength;
 
-    RenderObject body;
-    body.id = galaxy.central.id;
-    body.kind = RenderKind::CentralMass;
-    body.x = galaxy.central.position.x;
-    body.y = galaxy.central.position.y;
-    body.radius = 1.5 + std::log10(std::max(galaxy.central.mass, 1.0)) * 0.6;
-    body.brightness = 1.0;
-    // The central mass reads a little hotter than its galaxy's stars.
-    body.red = std::min(cr + 0.15, 1.0);
-    body.green = std::min(cg + 0.15, 1.0);
-    body.blue = std::min(cb + 0.15, 1.0);
-    if (prototype) {
-        body.textured = true;
-        body.brightness = opening;
-        if (!galaxy.stars.empty() && strength > 0.0) {
-            const double abundance = std::min(1.0, double(galaxy.stars.size()) / 70.0);
-            const bool rotates = galaxy.morphology == GalaxyMorphology::Spiral
-                || galaxy.morphology == GalaxyMorphology::BarredSpiral;
-            const double spin = rotates ? frame.elapsedSeconds * 0.095 - angle : 0.0;
-            body.galaxyLight = GalaxyLight{galaxy.morphology, galaxy.radius * 1.29,
-                opening * strength * abundance * 0.90, angle, 1.0 - flattening, spin};
+    const bool centralBlackHole = galaxy.central.type == CentralMassType::BlackHole;
+    // A dense core consumed at a horizon (#79) or fully disrupted by tides
+    // (#81) keeps its public central record but no longer draws a light source.
+    const bool centralPresent = galaxy.central.type != CentralMassType::Consumed
+        && galaxy.central.mass > 0.0;
+    if (centralPresent) {
+        RenderObject body;
+        body.id = galaxy.central.id;
+        body.kind = centralBlackHole ? RenderKind::BlackHole : RenderKind::CentralMass;
+        body.x = galaxy.central.position.x;
+        body.y = galaxy.central.position.y;
+        body.radius = centralBlackHole
+            ? blackHoleHorizonRadius(galaxy.central.mass, world.config())
+            : 1.5 + std::log10(std::max(galaxy.central.mass, 1.0)) * 0.6;
+        if (!centralBlackHole) {
+            applyTidalDeformation(body, world, targets, galaxy.central.position,
+                                  galaxy.central.mass,
+                                  tidalDenseCoreRadius(galaxy.central.mass));
         }
-        body.red = 1.0;
-        body.green = 0.89;
-        body.blue = 0.72;
-        if (galaxy.central.type == CentralMassType::BlackHole) {
-            body.kind = RenderKind::BlackHole;
-            body.radius *= 0.75;
-            body.green = 0.80;
-            body.blue = 0.59;
+        body.brightness = 1.0;
+        // The central mass reads a little hotter than its galaxy's stars.
+        body.red = std::min(cr + 0.15, 1.0);
+        body.green = std::min(cg + 0.15, 1.0);
+        body.blue = std::min(cb + 0.15, 1.0);
+        if (prototype) {
+            body.textured = true;
+            body.brightness = opening;
+            if (!galaxy.stars.empty() && strength > 0.0) {
+                const double abundance = std::min(1.0, double(galaxy.stars.size()) / 70.0);
+                const bool rotates = galaxy.morphology == GalaxyMorphology::Spiral
+                    || galaxy.morphology == GalaxyMorphology::BarredSpiral;
+                const double spin = rotates ? frame.elapsedSeconds * 0.095 - angle : 0.0;
+                body.galaxyLight = GalaxyLight{galaxy.morphology, galaxy.radius * 1.29,
+                    opening * strength * abundance * 0.90, angle, 1.0 - flattening, spin};
+            }
+            body.red = 1.0;
+            body.green = 0.89;
+            body.blue = 0.72;
+            if (centralBlackHole) {
+                body.green = 0.80;
+                body.blue = 0.59;
+            }
         }
+        frame.objects.push_back(body);
     }
-    frame.objects.push_back(body);
 
     const double warmth = prototype ? populationWarmth(galaxy.color, galaxy.morphology) : 0.0;
     for (const Star &star : galaxy.stars) {
@@ -142,10 +246,35 @@ void appendGalaxy(RenderFrame &frame, const World &world, const Galaxy &galaxy,
         const Vec2 offset = star.position - galaxy.center;
         const double radialFraction = offset.length() / galaxy.radius;
         const double outerFade = std::clamp(2.0 - radialFraction, 0.0, 1.0);
-        const Vec2 projected = star.position - minorAxis * (offset.dot(minorAxis) * flattening * outerFade);
+        Vec2 projected = star.position
+            - minorAxis * (offset.dot(minorAxis) * flattening * outerFade);
+        // A galaxy's inclination projection must never pull a Star inside a
+        // black hole's visible horizon before physics consumes it at the same
+        // World radius. Keep the projected direction but hold at least the
+        // physical radial distance from any horizon that the projection would
+        // otherwise cover.
+        for (const HoleTarget &target : targets) {
+            const double horizon = blackHoleHorizonRadius(target.mass, world.config());
+            if (!(horizon > 0.0)) {
+                continue;
+            }
+            const Vec2 drawDelta = projected - target.position;
+            const Vec2 physicalDelta = star.position - target.position;
+            const double drawDistance = drawDelta.length();
+            const double physicalDistance = physicalDelta.length();
+            if (drawDistance < horizon && drawDistance < physicalDistance
+                && physicalDistance > 1e-12) {
+                const Vec2 direction = drawDistance > 1e-12
+                    ? drawDelta / drawDistance
+                    : physicalDelta / physicalDistance;
+                projected = target.position + direction * physicalDistance;
+            }
+        }
         body.x = projected.x;
         body.y = projected.y;
         body.radius = 0.4 + std::sqrt(std::max(star.mass, 0.0)) * 0.18;
+        applyTidalDeformation(body, world, targets, star.position, star.mass,
+                              tidalStarRadius(star.mass));
         // Cooler, dimmer as a star ages relative to its lifespan.
         body.brightness = std::clamp(1.0 - star.age / 1800.0, 0.15, 1.0);
         body.red = cr;
@@ -224,12 +353,41 @@ void appendBlackHoles(RenderFrame &frame, const World &world)
         body.kind = RenderKind::BlackHole;
         body.x = hole.position.x;
         body.y = hole.position.y;
-        body.radius = 1.8 + std::cbrt(std::max(hole.mass, 0.0)) * 1.6;
+        body.radius = blackHoleHorizonRadius(hole.mass, world.config());
         body.brightness = 1.0;
         // Violet rim so a hole reads as an absence of light, not a star.
         body.red = 0.55;
         body.green = 0.35;
         body.blue = 0.95;
+        frame.objects.push_back(body);
+    }
+}
+
+// Tidally stripped matter (#81): warm glowing fragments that follow the
+// simulated debris stream and fade only at the end of their lifetime.
+void appendDebris(RenderFrame &frame, const World &world,
+                  const std::vector<HoleTarget> &targets)
+{
+    for (const Debris &piece : world.debris()) {
+        RenderObject body;
+        body.id = piece.id;
+        body.kind = RenderKind::Debris;
+        body.x = piece.position.x;
+        body.y = piece.position.y;
+        body.radius = piece.radius;
+        applyTidalDeformation(body, world, targets, piece.position, piece.mass,
+                              piece.radius);
+        double fade = 1.0;
+        if (piece.lifetime > 0.0) {
+            const double remaining = 1.0 - piece.age / piece.lifetime;
+            fade = std::clamp(remaining, 0.0, 1.0);
+            fade = fade * fade * (3.0 - 2.0 * fade);
+        }
+        body.brightness = std::clamp(0.25 + 0.75 * fade, 0.0, 1.0);
+        body.red = 1.0;
+        body.green = 0.68;
+        body.blue = 0.36;
+        body.textured = world.config().visualPrototype;
         frame.objects.push_back(body);
     }
 }
@@ -286,14 +444,19 @@ RenderFrame buildViewModel(const World &world)
     const double opening = !world.config().visualPrototype || world.initialDust() <= 0.0
         ? 1.0
         : age * age * (3.0 - 2.0 * age);
-    std::size_t objectCount = world.blackHoles().size();
-    for (const Galaxy &galaxy : world.galaxies())
-        objectCount += 1 + galaxy.stars.size();
-    frame.objects.reserve(objectCount);
+    std::size_t objectCount = world.blackHoles().size() + world.debrisCount();
     for (const Galaxy &galaxy : world.galaxies()) {
-        appendGalaxy(frame, world, galaxy, opening);
+        const bool centralPresent = galaxy.central.type != CentralMassType::Consumed
+            && galaxy.central.mass > 0.0;
+        objectCount += (centralPresent ? 1 : 0) + galaxy.stars.size();
+    }
+    frame.objects.reserve(objectCount);
+    const std::vector<HoleTarget> targets = blackHoleTargets(world);
+    for (const Galaxy &galaxy : world.galaxies()) {
+        appendGalaxy(frame, world, galaxy, targets, opening);
     }
     appendBlackHoles(frame, world);
+    appendDebris(frame, world, targets);
     appendNebulae(frame, world, opening);
     appendDustBudget(frame, world);
     return frame;

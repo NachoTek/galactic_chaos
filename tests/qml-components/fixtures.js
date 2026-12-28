@@ -18,6 +18,11 @@ function blackHole(id, x, y, radius) {
              brightness: 1.0, r: 0.55, g: 0.35, b: 0.95 }
 }
 
+function debris(id, x, y, radius, brightness) {
+    return { id: String(id), kind: "debris", x: x, y: y, radius: radius,
+             brightness: brightness, r: 1.0, g: 0.68, b: 0.36 }
+}
+
 function nebula(id, x, y, radius, brightness) {
     return { id: String(id), kind: "nebula", x: x, y: y, radius: radius,
              brightness: brightness, r: 0.55, g: 0.45, b: 0.85 }

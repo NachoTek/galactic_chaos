@@ -52,17 +52,56 @@ Item {
     function isCentral(kind) { return kind === "central" || kind === "central-mass" }
     function isHole(kind) { return kind === "blackhole" || kind === "black-hole" }
 
+    // Tidal deformation fields (#82) for dense cores; black holes themselves
+    // keep their horizon shape and horizon-contact behaviour.
+    function stretchOf(o) {
+        var s = o.stretch
+        return (s !== undefined && s !== null && s > 1) ? s : 1
+    }
+    function narrowOf(o) {
+        var n = o.narrow
+        return (n !== undefined && n !== null && n > 0 && n < 1) ? n : 1
+    }
+    function stretchAngleOf(o) {
+        var a = o.stretchAngle
+        return (a === undefined || a === null || !isFinite(a)) ? 0 : a
+    }
+    function isDeformed(o) {
+        return stretchOf(o) > 1.000000000001 || narrowOf(o) < 0.999999999999
+    }
+
     function colorOf(o, fallback) {
         if (o.r !== undefined && o.g !== undefined && o.b !== undefined)
             return { r: o.r, g: o.g, b: o.b }
         return fallback
     }
 
+    // The World-unit radius of a black hole's event horizon. The same value
+    // is the dark edge painted here and the capture boundary in the World.
+    function horizonRadius(o) {
+        var r = (o && o.radius !== undefined) ? o.radius : 0
+        return r > 0 ? r : 0
+    }
+
+    // Glow/rim may extend beyond the horizon, but the dark edge never grows
+    // with quality or sprite scale. Keep the clip extent covering the glow.
+    function blackHoleGlowRadius(horizon, level) {
+        var factor = level === 0 ? 2.0 : (level === 1 ? 1.75 : 1.25)
+        var pad = level === 2 ? 1.5 : 2.0
+        return Math.max(horizon * factor, horizon + pad)
+    }
+
+    function blackHoleExtent(o) {
+        return blackHoleGlowRadius(horizonRadius(o), 0)
+    }
+
     function clipExtent(o) {
         // This layer's drawn extent for the clip rule: the half-width of the
         // square around a mass's centre that must intersect the view.
+        if (isHole(o.kind))
+            return blackHoleExtent(o)
         var scale = o.textured ? layer.spriteScale * 5.5 : 2
-        var r = (o.radius !== undefined ? o.radius : 1) * scale
+        var r = (o.radius !== undefined ? o.radius : 1) * scale * stretchOf(o)
         return r < 2 ? 2 : r
     }
 
@@ -136,11 +175,14 @@ Item {
         }
     }
 
-    function paintBlackHole(c, lx, ly, radius, col, level) {
-        var rim = radius * (level === 0 ? 1.9 : 1.5)
-        // Violet rim glow.
+    function paintBlackHole(c, lx, ly, horizon, col, level) {
+        if (!(horizon > 0))
+            return
+        var rim = blackHoleGlowRadius(horizon, level)
+        // Violet glow outside the horizon; it may extend well past the dark
+        // edge, which is what makes a small horizon visible.
         if (level <= 1) {
-            var g = c.createRadialGradient(lx, ly, radius * 0.5, lx, ly, rim)
+            var g = c.createRadialGradient(lx, ly, horizon * 0.5, lx, ly, rim)
             g.addColorStop(0, Qt.rgba(col.r, col.g, col.b, 0.0))
             g.addColorStop(0.55, Qt.rgba(col.r, col.g, col.b, 0.55))
             g.addColorStop(1, Qt.rgba(col.r, col.g, col.b, 0))
@@ -148,30 +190,36 @@ Item {
             c.fillRect(lx - rim, ly - rim, rim * 2, rim * 2)
         } else {
             c.strokeStyle = Qt.rgba(col.r, col.g, col.b, 0.6)
-            c.lineWidth = Math.max(1, radius * 0.35)
+            c.lineWidth = Math.max(1, horizon * 0.35)
             c.beginPath()
-            c.arc(lx, ly, radius, 0, Math.PI * 2)
+            c.arc(lx, ly, horizon + Math.max(1, (rim - horizon) * 0.5), 0, Math.PI * 2)
             c.stroke()
         }
-        // Gravitational darkening: dim violet rings from rim to horizon.
-        for (var k = 0; k < 3; ++k) {
-            var f = 0.9 - k * 0.25
-            c.fillStyle = Qt.rgba(col.r * 0.5, col.g * 0.4, col.b, 0.10 * f)
-            c.beginPath()
-            c.arc(lx, ly, radius * (0.55 + k * 0.22), 0, Math.PI * 2)
-            c.fill()
+        // Gravitational darkening: dim violet rings from rim toward horizon.
+        if (level <= 1) {
+            for (var k = 0; k < 3; ++k) {
+                var f = 0.9 - k * 0.25
+                var span = rim - horizon
+                var ring = horizon + span * (0.25 + 0.25 * k)
+                c.fillStyle = Qt.rgba(col.r * 0.5, col.g * 0.4, col.b, 0.10 * f)
+                c.beginPath()
+                c.arc(lx, ly, ring, 0, Math.PI * 2)
+                c.fill()
+            }
         }
-        // Event horizon: punch out to the void colour.
+        // Event horizon: punch out to the void colour at exactly the World
+        // radius published in the Frame.
         c.fillStyle = layer.voidColor
         c.beginPath()
-        c.arc(lx, ly, radius * 0.52, 0, Math.PI * 2)
+        c.arc(lx, ly, horizon, 0, Math.PI * 2)
         c.fill()
-        // Thin photon ring at the horizon edge.
+        // Thin photon ring just outside the horizon edge.
         if (level === 0) {
             c.strokeStyle = Qt.rgba(0.85, 0.75, 1.0, 0.75)
             c.lineWidth = 1
             c.beginPath()
-            c.arc(lx, ly, radius * 0.56, 0, Math.PI * 2)
+            c.arc(lx, ly, horizon + Math.min(1.0, Math.max(0.25, horizon * 0.05)),
+                  0, Math.PI * 2)
             c.stroke()
         }
     }
@@ -199,24 +247,32 @@ Item {
             if (!layer.drawsIn(o, lx, ly, viewW, viewH))
                 continue
 
-            var radius = (o.radius !== undefined ? o.radius : 2) * layer.spriteScale
-            if (radius < 2)
-                radius = 2
-
             if (o.textured)
                 c.globalAlpha = o.brightness
             if (hole) {
                 // Rims composite normally; the horizon punch needs
-                // source-over to actually darken.
+                // source-over to actually darken. The horizon radius is a
+                // World-unit length: context zoom scales it with the View.
                 c.globalCompositeOperation = "source-over"
-                layer.paintBlackHole(c, lx, ly, radius,
+                layer.paintBlackHole(c, lx, ly, layer.horizonRadius(o),
                                      layer.colorOf(o, { r: 0.55, g: 0.35, b: 0.95 }),
                                      level)
                 c.globalCompositeOperation = "lighter"
             } else {
-                layer.paintCentral(c, lx, ly, radius,
-                                   layer.colorOf(o, { r: 1.0, g: 0.84, b: 0.42 }),
-                                   level, o.textured === true)
+                var radius = (o.radius !== undefined ? o.radius : 2) * layer.spriteScale
+                if (radius < 2)
+                    radius = 2
+                var col = layer.colorOf(o, { r: 1.0, g: 0.84, b: 0.42 })
+                if (layer.isDeformed(o)) {
+                    c.save()
+                    c.translate(lx, ly)
+                    c.rotate(layer.stretchAngleOf(o))
+                    c.scale(layer.stretchOf(o), layer.narrowOf(o))
+                    layer.paintCentral(c, 0, 0, radius, col, level, o.textured === true)
+                    c.restore()
+                } else {
+                    layer.paintCentral(c, lx, ly, radius, col, level, o.textured === true)
+                }
             }
             c.globalAlpha = 1
         }

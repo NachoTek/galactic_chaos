@@ -95,6 +95,7 @@ int main()
     // --- A low-mass star never goes supernova ------------------------------
     {
         WorldConfig lowMass;
+        lowMass.enableBlackHoles = false;
         lowMass.minStarMass = 1.0;
         lowMass.maxStarMass = 1.0;
         lowMass.massiveStarMassThreshold = 8.0;
@@ -122,6 +123,7 @@ int main()
     // --- Massive but young stars do not explode yet -----------------------
     {
         WorldConfig young;
+        young.enableBlackHoles = false;
         young.minStarMass = 12.0;
         young.maxStarMass = 12.0;
         young.massiveStarMassThreshold = 8.0;
@@ -146,6 +148,7 @@ int main()
     // --- Massive stars transition to a remnant and emit a dust cloud ------
     {
         WorldConfig massive;
+        massive.enableBlackHoles = false;
         massive.minStarMass = 12.0;
         massive.maxStarMass = 12.0;
         massive.massiveStarMassThreshold = 8.0;
@@ -201,6 +204,7 @@ int main()
     // --- Only massive stars: mixed masses ---------------------------------
     {
         WorldConfig mixed;
+        mixed.enableBlackHoles = false;
         mixed.minStarMass = 0.2;
         mixed.maxStarMass = 12.0;
         mixed.massiveStarMassThreshold = 8.0;
@@ -252,6 +256,7 @@ int main()
     // --- The blast blows nearby stars away --------------------------------
     {
         WorldConfig blast;
+        blast.enableBlackHoles = false;
         blast.minStarMass = 12.0;
         blast.maxStarMass = 12.0;
         blast.massiveStarMassThreshold = 8.0;
@@ -299,6 +304,7 @@ int main()
     // --- A supernova never refills the dust budget ------------------------
     {
         WorldConfig budget;
+        budget.enableBlackHoles = false;
         budget.minStarMass = 12.0;
         budget.maxStarMass = 12.0;
         budget.massiveStarMassThreshold = 8.0;
@@ -326,6 +332,7 @@ int main()
     // --- Seeded runs produce identical event sequences --------------------
     {
         WorldConfig deterministic;
+        deterministic.enableBlackHoles = false;
         deterministic.minStarMass = 0.2;
         deterministic.maxStarMass = 12.0;
         deterministic.massiveStarMassThreshold = 8.0;
