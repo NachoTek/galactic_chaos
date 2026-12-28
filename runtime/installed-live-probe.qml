@@ -40,6 +40,16 @@ Item {
             tryVerify(() => canvas.paintRevision > paintedRevision && nebula.texturedDrawCount > 0,
                       10000, "live scene draws loaded textures on the shared Canvas")
 
+            // Installed Q1 must retain the procedural Nebula textures and the
+            // same shared opacity/scale path, not fall back to a flat disc.
+            root.qualityPin = 1
+            const q1Revision = canvas.paintRevision
+            tryVerify(() => scene.activeQuality === 1
+                        && canvas.paintRevision > q1Revision
+                        && nebula.texturedDrawCount > 0,
+                      10000, "installed Q1 draws procedural Nebula textures")
+            root.qualityPin = 0
+
             // Let the Big Bang opening finish before freezing the Star batch
             // for a pixel comparison. The earliest Stars can quantize to zero
             // alpha while the already loaded textures are drawing.

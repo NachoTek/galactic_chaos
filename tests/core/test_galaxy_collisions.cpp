@@ -5,6 +5,7 @@
 // that misses another passes straight through it. Everything stays
 // deterministic.
 #include "core/visualscene.h"
+#include "scripted_scene_fixture.h"
 #include "test_support.h"
 
 #include <algorithm>
@@ -146,7 +147,8 @@ int main()
     {
         const Topology seam({DisplayRect{"A", 0, 0, 1920, 1080, 1},
                              DisplayRect{"B", 1920, 0, 1920, 1080, 1}});
-        World world = makeVisualWorld(seam, 24301, 12, VisualScene::Passage);
+        World world = gc_fixture::makeScriptedWorld(
+            seam, 24301, 12, gc_fixture::ScriptedScene::Passage);
         std::map<std::uint64_t, std::uint64_t> originalHosts;
         for (const Galaxy &galaxy : world.galaxies()) {
             for (const Star &star : galaxy.stars) {
@@ -309,7 +311,8 @@ int main()
     // Both cores have to spiral into contact before relabelling the system.
     // The final mass includes both central masses and every retained Star.
     {
-        World world = makeVisualWorld(oneDisplay(), 24301, 1200, VisualScene::Merger);
+        World world = gc_fixture::makeScriptedWorld(
+            oneDisplay(), 24301, 1200, gc_fixture::ScriptedScene::Merger);
         const auto totalMass = [](const World &state) {
             double total = 0.0;
             for (const Galaxy &galaxy : state.galaxies()) {

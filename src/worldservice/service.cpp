@@ -351,6 +351,9 @@ QVariantMap WorldService::Snapshot()
     map.insert(QStringLiteral("tick"), tick());
     map.insert(QStringLiteral("elapsedUsec"), elapsedUsec());
     map.insert(QStringLiteral("revision"), m_sim ? uint(m_sim->revision()) : uint(0));
+    const std::uint64_t currentSeed = m_sim ? m_sim->world().seed() : m_seed;
+    map.insert(QStringLiteral("seed"), static_cast<qulonglong>(currentSeed));
+    map.insert(QStringLiteral("seedText"), QString::number(static_cast<qulonglong>(currentSeed)));
     map.insert(QStringLiteral("objects"), m_sim ? m_sim->publishedObjects() : QVariantList{});
     // Configured topology, so a client can clip to the same view set the
     // simulation was sized from. Empty until a topology is configured.

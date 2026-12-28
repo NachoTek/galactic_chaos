@@ -51,6 +51,22 @@ struct Event {
 };
 
 // Stable, human-readable name for an EventKind (used by logs and timelines).
+// Routine individual Star lifecycle events. A World's recording policy may
+// omit these at the append site; simulation, statistics and orbits are never
+// affected.
+inline bool isRoutineStarEventKind(EventKind kind)
+{
+    switch (kind) {
+    case EventKind::StarFormed:
+    case EventKind::StarCaptured:
+    case EventKind::StarFlung:
+    case EventKind::StarConsumed:
+        return true;
+    default:
+        return false;
+    }
+}
+
 inline const char *eventKindName(EventKind kind)
 {
     switch (kind) {

@@ -89,7 +89,8 @@ jobs:
                    worldservice-qml-bridge worldservice-benchmark \
                    worldservice-benchmark-3600 worldservice-seam \
                    core-walking-skeleton core-world-sizing core-galaxy-swarm \
-                   core-galaxy-anchors core-dust-cycle core-dust-endgame \
+                   core-galaxy-anchors core-dust-cycle core-nebula-appearance \
+                   core-dust-endgame \
                    core-dust-pacing \
                    core-supernovae \
                    core-stellar-mergers \
@@ -115,7 +116,8 @@ jobs:
                    viewer-single-window-capture viewer-object-inspector viewer-single-window-inspector \
                    render-viewerload \
                    render-starlayer render-nebulalayer render-centralmasslayer \
-                   render-backgroundlayer render-framemeter render-composition \
+                   render-backgroundlayer render-nebula-texture \
+                   render-nebula-procedural render-framemeter render-composition \
                    render-composedrenderer render-worldview; do
             if ! grep -qE "Test +#[0-9]+: ${t}\$" /tmp/tests.txt; then
               echo "MISSING TEST: $t"

@@ -239,6 +239,7 @@ int main(int argc, char **argv)
     {
         const galactic::WorldConfig config = busyConfig();
         ViewerWorld world(ViewerWorld::Mode::SingleWindow, config);
+        world.setRecordRoutineStarEvents(true);
         world.setSeed(4242);
         world.setVisualScene(galactic::VisualScene::Survey, 0);
 
@@ -255,9 +256,10 @@ int main(int argc, char **argv)
         CHECK(header.value(QStringLiteral("density")).toInt() == 0);
         CHECK(!header.value(QStringLiteral("buildRevision")).toString().isEmpty());
         CHECK(header.value(QStringLiteral("physicsVersion")).isDouble());
-        CHECK(header.value(QStringLiteral("physicsVersion")).toInt() == 3);
+        CHECK(header.value(QStringLiteral("physicsVersion")).toInt() == 4);
         CHECK(header.value(QStringLiteral("physicsVersion")).toInt()
               == galactic::kPhysicsVersion);
+        CHECK(header.value(QStringLiteral("recordRoutineStarEvents")).toBool());
         const QJsonObject settings = header.value(QStringLiteral("settings")).toObject();
         CHECK(settings.value(QStringLiteral("dust")).toObject()
                   .value(QStringLiteral("starFormationMeanIntervalSeconds")).toDouble()
@@ -299,6 +301,209 @@ int main(int argc, char **argv)
         checkInMemoryMatchesFile(world);
     }
 
+    // --- Recording policy changes events only, never physics or state ------
+    {
+        const galactic::WorldGeometry geometry =
+            galactic::WorldGeometry::rectangle(1920, 1080);
+        galactic::World full = galactic::makeVisualWorld(
+            geometry, 8, 1200, galactic::VisualScene::Survey);
+        CHECK(full.recordRoutineStarEvents());
+        galactic::World quiet = full;
+        quiet.setRecordRoutineStarEvents(false);
+        CHECK(!quiet.recordRoutineStarEvents());
+
+        for (int i = 0; i < 1800; ++i) {
+            full.step();
+            quiet.step();
+        }
+        CHECK(full.tick() == 1800);
+        CHECK(quiet.tick() == 1800);
+        // The policy only skips event appends: state, statistics, orbits and
+        // therefore the deterministic digest stay identical.
+        CHECK(full.stateDigest() == quiet.stateDigest());
+        CHECK(full.starCount() == quiet.starCount());
+        CHECK(full.starsFormed() == quiet.starsFormed());
+        CHECK(full.starsConsumed() == quiet.starsConsumed());
+        CHECK(full.supernovaCount() == quiet.supernovaCount());
+        CHECK(full.galaxyMerges() == quiet.galaxyMerges());
+        CHECK(full.starMergers() == quiet.starMergers());
+        CHECK(full.tidalStripCount() == quiet.tidalStripCount());
+        CHECK(full.tidalDisruptionCount() == quiet.tidalDisruptionCount());
+        CHECK(full.debrisCapturedCount() == quiet.debrisCapturedCount());
+        CHECK(full.debrisEscapedCount() == quiet.debrisEscapedCount());
+        CHECK(full.blackHolesFormed() == quiet.blackHolesFormed());
+        CHECK(full.blackHoleMergers() == quiet.blackHoleMergers());
+        CHECK(full.denseCoresConsumed() == quiet.denseCoresConsumed());
+
+        CHECK(full.eventCursor() == 2157);
+        CHECK(quiet.eventCursor() == 48);
+        CHECK(full.events().size() == 2157);
+        CHECK(quiet.events().size() == 48);
+
+        auto sameEvent = [](const galactic::Event &a, const galactic::Event &b) {
+            return a.kind == b.kind && a.tick == b.tick && a.objectId == b.objectId
+                && a.x == b.x && a.y == b.y && a.mass == b.mass
+                && a.radius == b.radius;
+        };
+        bool sawFormed = false;
+        bool sawCaptured = false;
+        bool sawFlung = false;
+        bool sawConsumed = false;
+        std::vector<galactic::Event> fullNonRoutine;
+        for (const galactic::Event &event : full.events()) {
+            switch (event.kind) {
+            case galactic::EventKind::StarFormed:
+                sawFormed = true;
+                break;
+            case galactic::EventKind::StarCaptured:
+                sawCaptured = true;
+                break;
+            case galactic::EventKind::StarFlung:
+                sawFlung = true;
+                break;
+            case galactic::EventKind::StarConsumed:
+                sawConsumed = true;
+                break;
+            default:
+                fullNonRoutine.push_back(event);
+                break;
+            }
+        }
+        CHECK(sawFormed);
+        CHECK(sawCaptured);
+        CHECK(sawFlung);
+        CHECK(sawConsumed);
+        CHECK(fullNonRoutine.size() == quiet.events().size());
+        bool sameNonRoutineOrder = fullNonRoutine.size() == quiet.events().size();
+        for (std::size_t i = 0;
+             sameNonRoutineOrder && i < fullNonRoutine.size(); ++i) {
+            sameNonRoutineOrder = sameEvent(fullNonRoutine[i], quiet.events()[i]);
+        }
+        CHECK(sameNonRoutineOrder);
+        for (const galactic::Event &event : quiet.events())
+            CHECK(!galactic::isRoutineStarEventKind(event.kind));
+
+        // The policy also persists across a Cycle restart.
+        galactic::WorldConfig cycleConfig;
+        cycleConfig.dust.starFormationMeanIntervalSeconds =
+            galactic::kFixedTimestepSeconds;
+        cycleConfig.dust.starFormationReferenceArea = 1920.0 * 1080.0;
+        cycleConfig.dust.dustPerLogicalPixelSquared = 0.5;
+        cycleConfig.cycle.endgameDustFraction = 1.0;
+        cycleConfig.cycle.collapseDurationSeconds = galactic::kFixedTimestepSeconds;
+        cycleConfig.enableBlackHoles = false;
+        cycleConfig.enableGalaxyDynamics = false;
+        cycleConfig.enableStarMergers = false;
+        cycleConfig.minStarMass = 12.0;
+        cycleConfig.maxStarMass = 12.0;
+        galactic::World cycleFull =
+            galactic::World::generate(geometry, 5150, cycleConfig);
+        cycleFull.setRecordRoutineStarEvents(true);
+        galactic::World cycleQuiet = cycleFull;
+        cycleQuiet.setRecordRoutineStarEvents(false);
+        for (int i = 0; i < 6; ++i) {
+            cycleFull.step();
+            cycleQuiet.step();
+        }
+        CHECK(cycleFull.stateDigest() == cycleQuiet.stateDigest());
+        CHECK(cycleFull.recordRoutineStarEvents());
+        CHECK(!cycleQuiet.recordRoutineStarEvents());
+        int fullBigBang = 0;
+        int quietBigBang = 0;
+        int fullFormed = 0;
+        int quietRoutine = 0;
+        for (const galactic::Event &event : cycleFull.events()) {
+            fullBigBang += event.kind == galactic::EventKind::BigBang;
+            fullFormed += event.kind == galactic::EventKind::StarFormed;
+        }
+        for (const galactic::Event &event : cycleQuiet.events()) {
+            quietBigBang += event.kind == galactic::EventKind::BigBang;
+            quietRoutine += galactic::isRoutineStarEventKind(event.kind);
+        }
+        CHECK(fullBigBang > 0);
+        CHECK(quietBigBang == fullBigBang);
+        CHECK(fullFormed > 0);
+        CHECK(quietRoutine == 0);
+    }
+
+    // --- Viewer default omits routine events; opt-in records full history --
+    {
+        ViewerWorld quiet(ViewerWorld::Mode::SingleWindow);
+        CHECK(!quiet.recordRoutineStarEvents());
+        quiet.setSeed(8);
+        quiet.setVisualScene(galactic::VisualScene::Survey, 1200);
+        CHECK(quiet.seekToTick(1800));
+        CHECK(waitForSeek(quiet, 120000));
+        CHECK(quiet.tick() == 1800);
+        CHECK(quiet.paused());
+        const QList<QJsonObject> quietRows = readEvents(quiet.eventLogPath());
+        CHECK(quietRows.size() == 48);
+        CHECK(quiet.eventLog().size() == 48);
+        CHECK(!readHeader(quiet.eventLogPath())
+                   .value(QStringLiteral("recordRoutineStarEvents")).toBool());
+        CHECK(quiet.eventLogGapCount() == 0);
+        CHECK(readGaps(quiet.eventLogPath()).isEmpty());
+        for (int i = 0; i < quietRows.size(); ++i) {
+            CHECK(quietRows[i].value(QStringLiteral("sequence")).toInteger() == i);
+            CHECK(!galactic::isRoutineStarEventKind(
+                static_cast<galactic::EventKind>(
+                    quietRows[i].value(QStringLiteral("kindId")).toInt())));
+        }
+
+        ViewerWorld full(ViewerWorld::Mode::SingleWindow);
+        full.setRecordRoutineStarEvents(true);
+        CHECK(full.recordRoutineStarEvents());
+        full.setVisualScene(galactic::VisualScene::Survey, 1200);
+        // Re-seeding keeps the session policy.
+        full.setSeed(8);
+        CHECK(full.recordRoutineStarEvents());
+        CHECK(full.seekToTick(1800));
+        CHECK(waitForSeek(full, 120000));
+        CHECK(full.tick() == 1800);
+        CHECK(full.paused());
+        const QList<QJsonObject> fullRows = readEvents(full.eventLogPath());
+        CHECK(fullRows.size() == 2157);
+        CHECK(full.eventLog().size() == 2157);
+        CHECK(readHeader(full.eventLogPath())
+                  .value(QStringLiteral("recordRoutineStarEvents")).toBool());
+        CHECK(full.eventLogGapCount() == 0);
+        CHECK(readGaps(full.eventLogPath()).isEmpty());
+        QSet<QString> routineKinds;
+        QList<QJsonObject> fullNonRoutine;
+        for (int i = 0; i < fullRows.size(); ++i) {
+            CHECK(fullRows[i].value(QStringLiteral("sequence")).toInteger() == i);
+            const QString kind = fullRows[i].value(QStringLiteral("kind")).toString();
+            if (kind == QStringLiteral("star-formed")
+                || kind == QStringLiteral("star-captured")
+                || kind == QStringLiteral("star-flung")
+                || kind == QStringLiteral("star-consumed")) {
+                routineKinds.insert(kind);
+            } else {
+                fullNonRoutine.push_back(fullRows[i]);
+            }
+        }
+        CHECK(routineKinds.size() == 4);
+        CHECK(fullNonRoutine.size() == quietRows.size());
+        bool sameNonRoutineOrder = fullNonRoutine.size() == quietRows.size();
+        for (int i = 0; sameNonRoutineOrder && i < quietRows.size(); ++i) {
+            const QJsonObject &a = fullNonRoutine[i];
+            const QJsonObject &b = quietRows[i];
+            sameNonRoutineOrder =
+                a.value(QStringLiteral("kind")) == b.value(QStringLiteral("kind"))
+                && a.value(QStringLiteral("tick")) == b.value(QStringLiteral("tick"))
+                && a.value(QStringLiteral("objectId")) == b.value(QStringLiteral("objectId"))
+                && a.value(QStringLiteral("elapsedSeconds"))
+                    == b.value(QStringLiteral("elapsedSeconds"))
+                && a.value(QStringLiteral("x")) == b.value(QStringLiteral("x"))
+                && a.value(QStringLiteral("y")) == b.value(QStringLiteral("y"))
+                && a.value(QStringLiteral("mass")) == b.value(QStringLiteral("mass"))
+                && a.value(QStringLiteral("radius")) == b.value(QStringLiteral("radius"));
+        }
+        CHECK(sameNonRoutineOrder);
+        checkInMemoryMatchesFile(quiet);
+        checkInMemoryMatchesFile(full);
+    }
+
     // --- Effective tidal/debris/deformation settings are serialized --------
     {
         galactic::WorldConfig config = busyConfig();
@@ -323,6 +528,7 @@ int main(int argc, char **argv)
         const QJsonObject header = readHeader(world.eventLogPath());
         CHECK(header.value(QStringLiteral("physicsVersion")).toInt()
               == galactic::kPhysicsVersion);
+        CHECK(!header.value(QStringLiteral("recordRoutineStarEvents")).toBool());
         const QJsonObject settings = header.value(QStringLiteral("settings")).toObject();
         CHECK(settings.value(QStringLiteral("enableTidalStripping")).toBool()
               == config.enableTidalStripping);
@@ -360,6 +566,7 @@ int main(int argc, char **argv)
     {
         const galactic::WorldConfig config = fastCycleConfig();
         ViewerWorld world(ViewerWorld::Mode::SingleWindow, config);
+        world.setRecordRoutineStarEvents(true);
         world.setSeed(5150);
         world.setVisualScene(galactic::VisualScene::Survey, 0);
 
@@ -421,6 +628,7 @@ int main(int argc, char **argv)
     {
         const galactic::WorldConfig config = busyConfig();
         ViewerWorld world(ViewerWorld::Mode::SingleWindow, config);
+        world.setRecordRoutineStarEvents(true);
         world.setSeed(5151);
         world.setVisualScene(galactic::VisualScene::Survey, 0);
 
@@ -483,6 +691,7 @@ int main(int argc, char **argv)
     {
         const galactic::WorldConfig config = busyConfig();
         ViewerWorld world(ViewerWorld::Mode::SingleWindow, config);
+        world.setRecordRoutineStarEvents(true);
         world.setSeed(31337);
         world.setVisualScene(galactic::VisualScene::Survey, 0);
 
@@ -511,6 +720,7 @@ int main(int argc, char **argv)
     {
         const galactic::WorldConfig config = realisticBurstConfig();
         ViewerWorld world(ViewerWorld::Mode::SingleWindow, config);
+        world.setRecordRoutineStarEvents(true);
         world.setSeed(2026);
         world.setVisualScene(galactic::VisualScene::Survey, 0);
         CHECK(world.seekToTick(1900));
@@ -531,6 +741,7 @@ int main(int argc, char **argv)
         // Cancelling a burst seek keeps the previous Frame and log intact;
         // the next step appends in order without a gap.
         ViewerWorld cancelWorld(ViewerWorld::Mode::SingleWindow, config);
+        cancelWorld.setRecordRoutineStarEvents(true);
         cancelWorld.setSeed(2027);
         cancelWorld.setVisualScene(galactic::VisualScene::Survey, 0);
         CHECK(cancelWorld.stepOnce());
@@ -562,6 +773,7 @@ int main(int argc, char **argv)
     {
         const galactic::WorldConfig config = fastCycleConfig();
         ViewerWorld world(ViewerWorld::Mode::SingleWindow, config);
+        world.setRecordRoutineStarEvents(true);
         world.setSeed(777);
         world.setVisualScene(galactic::VisualScene::Survey, 0);
         CHECK(world.stepOnce());
@@ -646,6 +858,7 @@ int main(int argc, char **argv)
     {
         const galactic::WorldConfig config = gapStepConfig();
         ViewerWorld world(ViewerWorld::Mode::SingleWindow, config);
+        world.setRecordRoutineStarEvents(true);
         world.setSeed(2468);
         world.setVisualScene(galactic::VisualScene::Survey, 0);
         CHECK(world.stepOnce());
@@ -683,6 +896,7 @@ int main(int argc, char **argv)
     {
         const galactic::WorldConfig config = gapStepConfig();
         ViewerWorld world(ViewerWorld::Mode::SingleWindow, config);
+        world.setRecordRoutineStarEvents(true);
         world.setSeed(2468);
         world.setVisualScene(galactic::VisualScene::Survey, 0);
         CHECK(world.stepOnce());
@@ -741,6 +955,7 @@ int main(int argc, char **argv)
     {
         const galactic::WorldConfig config = busyConfig();
         ViewerWorld world(ViewerWorld::Mode::SingleWindow, config);
+        world.setRecordRoutineStarEvents(true);
         world.setSeed(101);
         world.setVisualScene(galactic::VisualScene::Survey, 0);
         const QString firstPath = world.eventLogPath();
@@ -752,6 +967,7 @@ int main(int argc, char **argv)
         CHECK(!world.eventLog().isEmpty());
 
         world.setSeed(9007199254740993ULL);
+        CHECK(world.recordRoutineStarEvents());
         CHECK(world.seed() == 9007199254740993ULL);
         CHECK(world.tick() == 0);
         CHECK(world.paused());
@@ -765,9 +981,10 @@ int main(int argc, char **argv)
         const QJsonObject header = readHeader(secondPath);
         CHECK(header.value(QStringLiteral("run")).toInt() == 2);
         CHECK(header.value(QStringLiteral("version")).toInt() == 1);
-        CHECK(header.value(QStringLiteral("physicsVersion")).toInt() == 3);
+        CHECK(header.value(QStringLiteral("physicsVersion")).toInt() == 4);
         CHECK(header.value(QStringLiteral("physicsVersion")).toInt()
               == galactic::kPhysicsVersion);
+        CHECK(header.value(QStringLiteral("recordRoutineStarEvents")).toBool());
         CHECK(!header.value(QStringLiteral("buildRevision")).toString().isEmpty());
         CHECK(header.value(QStringLiteral("seed")).toString()
               == QStringLiteral("9007199254740993"));
@@ -789,22 +1006,25 @@ int main(int argc, char **argv)
 
         // Reseeding keeps the current scene and density in the new log.
         ViewerWorld configured(ViewerWorld::Mode::SingleWindow);
-        configured.setVisualScene(galactic::VisualScene::Passage, 12);
-        const QString passageFirst = configured.eventLogPath();
-        CHECK(readHeader(passageFirst).value(QStringLiteral("scene")).toString()
-              == QStringLiteral("passage"));
-        CHECK(readHeader(passageFirst).value(QStringLiteral("density")).toInt() == 12);
-        const QByteArray passageBytes = fileBytes(passageFirst);
+        configured.setRecordRoutineStarEvents(true);
+        configured.setVisualScene(galactic::VisualScene::Survey, 12);
+        const QString configuredFirst = configured.eventLogPath();
+        CHECK(readHeader(configuredFirst).value(QStringLiteral("scene")).toString()
+              == QStringLiteral("survey"));
+        CHECK(readHeader(configuredFirst).value(QStringLiteral("density")).toInt() == 12);
+        const QByteArray configuredBytes = fileBytes(configuredFirst);
         CHECK(configured.setSeedFromText(QStringLiteral("2026")));
         CHECK(configured.seed() == 2026);
         CHECK(configured.tick() == 0);
-        const QString passageSecond = configured.eventLogPath();
-        CHECK(passageSecond != passageFirst);
-        CHECK(fileBytes(passageFirst) == passageBytes);
-        const QJsonObject secondHeader = readHeader(passageSecond);
+        const QString configuredSecond = configured.eventLogPath();
+        CHECK(configuredSecond != configuredFirst);
+        CHECK(fileBytes(configuredFirst) == configuredBytes);
+        const QJsonObject secondHeader = readHeader(configuredSecond);
+        CHECK(configured.recordRoutineStarEvents());
+        CHECK(secondHeader.value(QStringLiteral("recordRoutineStarEvents")).toBool());
         CHECK(secondHeader.value(QStringLiteral("seed")).toInteger() == 2026);
         CHECK(secondHeader.value(QStringLiteral("scene")).toString()
-              == QStringLiteral("passage"));
+              == QStringLiteral("survey"));
         CHECK(secondHeader.value(QStringLiteral("density")).toInt() == 12);
         CHECK(secondHeader.value(QStringLiteral("run")).toInt() == 2);
         CHECK(secondHeader.value(QStringLiteral("physicsVersion")).toInt()
@@ -929,6 +1149,7 @@ int main(int argc, char **argv)
         CHECK(qputenv("XDG_STATE_HOME", badStateDir.path().toUtf8()));
 
         ViewerWorld world(ViewerWorld::Mode::SingleWindow, busyConfig());
+        world.setRecordRoutineStarEvents(true);
         world.setSeed(31);
         world.setVisualScene(galactic::VisualScene::Survey, 0);
         CHECK(world.eventLogPath().isEmpty());
@@ -941,6 +1162,7 @@ int main(int argc, char **argv)
 
         CHECK(qputenv("XDG_STATE_HOME", savedStateHome));
         ViewerWorld recovered(ViewerWorld::Mode::SingleWindow, busyConfig());
+        recovered.setRecordRoutineStarEvents(true);
         recovered.setSeed(32);
         recovered.setVisualScene(galactic::VisualScene::Survey, 0);
         CHECK(!recovered.eventLogPath().isEmpty());

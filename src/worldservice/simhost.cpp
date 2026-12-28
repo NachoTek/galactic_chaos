@@ -46,6 +46,8 @@ bool sameState(const galactic::RenderObject &a, const galactic::RenderObject &b)
         && a.brightness == b.brightness && a.red == b.red && a.green == b.green
         && a.blue == b.blue && a.diffuseRadius == b.diffuseRadius
         && a.diffuseColor == b.diffuseColor && a.textured == b.textured
+        && a.nebulaType == b.nebulaType && a.nebulaSeed == b.nebulaSeed
+        && a.nebulaRotation == b.nebulaRotation
         && a.galaxyLight == b.galaxyLight && a.stretch == b.stretch
         && a.narrow == b.narrow && a.stretchAngle == b.stretchAngle;
 }
@@ -91,6 +93,12 @@ QVariantMap objectToMap(const galactic::RenderObject &object)
     }
     if (object.textured) {
         map.insert(QStringLiteral("textured"), true);
+    }
+    if (object.kind == galactic::RenderKind::Nebula) {
+        map.insert(QStringLiteral("nebulaType"), object.nebulaType);
+        map.insert(QStringLiteral("nebulaSeed"),
+                   QString::number(static_cast<qulonglong>(object.nebulaSeed)));
+        map.insert(QStringLiteral("nebulaRotation"), object.nebulaRotation);
     }
     if (object.galaxyLight) {
         const galactic::GalaxyLight &light = *object.galaxyLight;

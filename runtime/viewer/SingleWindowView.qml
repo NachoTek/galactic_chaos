@@ -46,7 +46,7 @@ Item {
         ? "Bookmark: tick " + world.bookmarkTick
         : "Bookmark: not set"
     readonly property string legendText:
-        "P pause · R resume · Space toggle · . step · -/+ speed · S seed · G seek"
+        "P pause · R resume · Space toggle · . step · -/+ speed · S/N seed · G seek"
         + " · B bookmark · Shift+B recall · Esc cancel seek"
         + " · I inspector · F follow · C counters · F12 capture"
         + " · T timeline · Shift/Ctrl+wheel zoom · Middle-drag pan · Right-click reset\n"
@@ -56,7 +56,7 @@ Item {
     property bool countersVisible: false
     property bool bookmarkSeekInFlight: false
 
-    // Seed entry opens with S, prefilled with the current run seed.
+    // Seed entry opens with S or its N alias, prefilled with the current run seed.
     property bool seedEntryOpen: false
     property string seedEntryError: ""
     // Seek entry opens with G; its panel lives in SeekOverlay.
@@ -132,7 +132,7 @@ Item {
             if (world)
                 world.stepOnce()
             event.accepted = true
-        } else if (event.key === Qt.Key_S) {
+        } else if (event.key === Qt.Key_S || event.key === Qt.Key_N) {
             openSeedEntry()
             event.accepted = true
         } else if (event.key === Qt.Key_G) {
@@ -404,7 +404,7 @@ Item {
         frameCounters: view.world ? view.world.counters : null
     }
 
-    // Seed entry overlay (S). Enter applies through ViewerWorld's exact
+    // Seed entry overlay (S/N). Enter applies through ViewerWorld's exact
     // decimal parser; Escape returns to the View unchanged.
     Rectangle {
         id: seedEntryPanel

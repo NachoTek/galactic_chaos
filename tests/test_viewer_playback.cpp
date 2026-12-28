@@ -107,7 +107,7 @@ int main(int argc, char **argv)
     world.setSpeed(1.0);
     ViewerWorld configured(ViewerWorld::Mode::SingleWindow);
     configured.setSeed(777);
-    configured.setVisualScene(galactic::VisualScene::Passage, 12);
+    configured.setVisualScene(galactic::VisualScene::Survey, 12);
     configured.resume();
     CHECK(waitUntil([&]() { return configured.tick() >= 4; }, 2000));
     const quint64 runningTick = configured.tick();
@@ -122,7 +122,7 @@ int main(int argc, char **argv)
 
     ViewerWorld fresh(ViewerWorld::Mode::SingleWindow);
     fresh.setSeed(9007199254740993ULL);
-    fresh.setVisualScene(galactic::VisualScene::Passage, 12);
+    fresh.setVisualScene(galactic::VisualScene::Survey, 12);
     CHECK(fresh.paused());
     CHECK(fresh.tick() == 0);
     CHECK(configured.objects() == fresh.objects());

@@ -105,6 +105,10 @@ class ViewerWorld : public QObject
     Q_PROPERTY(QVariantList eventLogGaps READ eventLogGaps NOTIFY eventLogChanged)
     Q_PROPERTY(int eventLogGapCount READ eventLogGapCount NOTIFY eventLogChanged)
     Q_PROPERTY(QString eventLogError READ eventLogError NOTIFY eventLogChanged)
+    // Viewer-owned Worlds suppress routine individual Star events by default;
+    // --record-routine-star-events opts in for the session.
+    Q_PROPERTY(bool recordRoutineStarEvents READ recordRoutineStarEvents
+               NOTIFY recordRoutineStarEventsChanged)
     // Effective run settings and clock for capture metadata (#63).
     Q_PROPERTY(QString sceneName READ sceneName NOTIFY statusChanged)
     Q_PROPERTY(int density READ density NOTIFY statusChanged)
@@ -155,6 +159,8 @@ public:
     QVariantList eventLogGaps() const;
     int eventLogGapCount() const;
     QString eventLogError() const;
+    bool recordRoutineStarEvents() const;
+    Q_INVOKABLE void setRecordRoutineStarEvents(bool enabled);
     QString sceneName() const;
     int physicsVersion() const;
     int density() const;
@@ -250,6 +256,7 @@ signals:
     void seekFinished(bool completed);
     void bookmarkChanged();
     void eventLogChanged();
+    void recordRoutineStarEventsChanged();
     void inspectorChanged();
     void layoutsChanged();
 
@@ -281,6 +288,7 @@ private:
     std::uint64_t worldDrainCursor_ = 0;
     double speed_ = 1.0;
     quint64 seed_ = 24301; // the repo's canonical demo seed
+    bool recordRoutineStarEvents_ = false;
     galactic::VisualScene visualScene_{};
     int densityMultiplier_ = 0;
     double targetSeconds_ = 0.0;

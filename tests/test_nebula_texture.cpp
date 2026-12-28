@@ -1,0 +1,217 @@
+// Procedural Nebula textures: deterministic full-width seeding, distinct
+// silhouettes, transparent borders and one-time cached provider reuse.
+#include "render/nebulatexture.h"
+#include "test_support.h"
+
+#include <QCoreApplication>
+#include <QImage>
+#include <QSize>
+
+#include <algorithm>
+#include <cstdint>
+#include <limits>
+#include <vector>
+
+using namespace galactic;
+
+namespace {
+
+int differingPixels(const QImage &a, const QImage &b)
+{
+    if (a.size() != b.size()) {
+        return -1;
+    }
+    const QImage left = a.convertToFormat(QImage::Format_RGBA8888);
+    const QImage right = b.convertToFormat(QImage::Format_RGBA8888);
+    int count = 0;
+    for (int y = 0; y < left.height(); ++y) {
+        const uchar *l = left.constScanLine(y);
+        const uchar *r = right.constScanLine(y);
+        for (int x = 0; x < left.width(); ++x) {
+            if (l[x * 4] != r[x * 4] || l[x * 4 + 1] != r[x * 4 + 1]
+                || l[x * 4 + 2] != r[x * 4 + 2] || l[x * 4 + 3] != r[x * 4 + 3]) {
+                ++count;
+            }
+        }
+    }
+    return count;
+}
+
+int maxAlpha(const QImage &image)
+{
+    int maximum = 0;
+    const QImage rgba = image.convertToFormat(QImage::Format_RGBA8888);
+    for (int y = 0; y < rgba.height(); ++y) {
+        const uchar *line = rgba.constScanLine(y);
+        for (int x = 0; x < rgba.width(); ++x) {
+            maximum = std::max(maximum, int(line[x * 4 + 3]));
+        }
+    }
+    return maximum;
+}
+
+int visiblePixels(const QImage &image)
+{
+    int count = 0;
+    const QImage rgba = image.convertToFormat(QImage::Format_RGBA8888);
+    for (int y = 0; y < rgba.height(); ++y) {
+        const uchar *line = rgba.constScanLine(y);
+        for (int x = 0; x < rgba.width(); ++x) {
+            if (line[x * 4 + 3] > 24) {
+                ++count;
+            }
+        }
+    }
+    return count;
+}
+
+// Intersection-over-union of the solid silhouette mask (ignoring colour), so
+// turning or recolouring a repeated ring cannot pass as a new structure.
+double silhouetteIoU(const QImage &leftImage, const QImage &rightImage, int threshold = 128)
+{
+    const QImage left = leftImage.convertToFormat(QImage::Format_RGBA8888);
+    const QImage right = rightImage.convertToFormat(QImage::Format_RGBA8888);
+    if (left.size() != right.size()) {
+        return 0.0;
+    }
+    int intersection = 0;
+    int unionCount = 0;
+    for (int y = 0; y < left.height(); ++y) {
+        const uchar *l = left.constScanLine(y);
+        const uchar *r = right.constScanLine(y);
+        for (int x = 0; x < left.width(); ++x) {
+            const bool inLeft = l[x * 4 + 3] > threshold;
+            const bool inRight = r[x * 4 + 3] > threshold;
+            if (inLeft && inRight) {
+                ++intersection;
+            }
+            if (inLeft || inRight) {
+                ++unionCount;
+            }
+        }
+    }
+    return unionCount > 0 ? double(intersection) / double(unionCount) : 0.0;
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    constexpr int kSize = 160; // fast checks of the same generator
+
+    QImage emission = gc::generateNebulaTexture(0x0123456789abcdefULL,
+                                                NebulaType::EmissionFront, kSize);
+    QImage emissionRepeat = gc::generateNebulaTexture(0x0123456789abcdefULL,
+                                                      NebulaType::EmissionFront, kSize);
+    CHECK(!emission.isNull());
+    CHECK(emission.size() == QSize(kSize, kSize));
+    CHECK(emission.format() == QImage::Format_RGBA8888);
+    CHECK(differingPixels(emission, emissionRepeat) == 0);
+
+    // Deterministic pixel data and smooth transparent edges (no square block).
+    const int visible = visiblePixels(emission);
+    CHECK(visible > kSize * kSize / 20);
+    CHECK(visible < kSize * kSize * 9 / 10);
+    CHECK(maxAlpha(emission) > 200);
+    const QImage rgba = emission.convertToFormat(QImage::Format_RGBA8888);
+    for (int i = 0; i < kSize; ++i) {
+        CHECK(rgba.pixelColor(i, 0).alpha() <= 1);
+        CHECK(rgba.pixelColor(i, kSize - 1).alpha() <= 1);
+        CHECK(rgba.pixelColor(0, i).alpha() <= 1);
+        CHECK(rgba.pixelColor(kSize - 1, i).alpha() <= 1);
+    }
+
+    // The full 64-bit seed affects the generated texture, including its top bit.
+    const std::uint64_t highSeed = 0x8123456789abcdefULL;
+    QImage emissionHigh = gc::generateNebulaTexture(highSeed, NebulaType::EmissionFront, kSize);
+    CHECK(differingPixels(emission, emissionHigh) > kSize * kSize / 20);
+
+    // Each type has its own silhouette and palette, all seeds selectable.
+    QImage reflection = gc::generateNebulaTexture(0x0123456789abcdefULL,
+                                                  NebulaType::ReflectionSheet, kSize);
+    QImage bipolar = gc::generateNebulaTexture(0x0123456789abcdefULL,
+                                               NebulaType::BipolarShell, kSize);
+    CHECK(!reflection.isNull());
+    CHECK(!bipolar.isNull());
+    CHECK(differingPixels(emission, reflection) > kSize * kSize / 10);
+    CHECK(differingPixels(emission, bipolar) > kSize * kSize / 10);
+    CHECK(differingPixels(reflection, bipolar) > kSize * kSize / 10);
+    CHECK(maxAlpha(reflection) > 200);
+    CHECK(maxAlpha(bipolar) > 200);
+
+    // Within each family, seeds must change the spatial structure itself, not
+    // merely rotate or recolour one repeated shape. Compare the solid
+    // silhouette masks of several seeds and require genuinely different
+    // compositions.
+    for (int typeIndex = 0; typeIndex < 3; ++typeIndex) {
+        std::vector<QImage> samples;
+        for (std::uint64_t seedOffset = 1; seedOffset <= 6; ++seedOffset) {
+            const QImage image = gc::generateNebulaTexture(
+                0x1000000000000000ULL + seedOffset,
+                static_cast<NebulaType>(typeIndex), kSize);
+            CHECK(!image.isNull());
+            CHECK(visiblePixels(image) > kSize * kSize / 40);
+            CHECK(maxAlpha(image) > 200);
+            samples.push_back(image);
+        }
+        double sumIoU = 0.0;
+        double maxIoU = 0.0;
+        int pairs = 0;
+        for (std::size_t i = 0; i < samples.size(); ++i) {
+            for (std::size_t j = i + 1; j < samples.size(); ++j) {
+                const double iou = silhouetteIoU(samples[i], samples[j]);
+                sumIoU += iou;
+                maxIoU = std::max(maxIoU, iou);
+                ++pairs;
+            }
+        }
+        CHECK(pairs > 0);
+        CHECK(sumIoU / double(pairs) < 0.55);
+        CHECK(maxIoU < 0.75);
+    }
+
+    // Provider: URL carries the full decimal seed, request parses it, and the
+    // generated image is cached and reused rather than regenerated per frame.
+    gc::NebulaTextureProvider provider(2);
+    const std::uint64_t maxSeed = std::numeric_limits<std::uint64_t>::max();
+    const QString url = gc::NebulaTextureProvider::imageUrl(maxSeed, NebulaType::BipolarShell);
+    CHECK(url == QStringLiteral("image://galacticchaos-nebula/2/18446744073709551615"));
+
+    std::uint64_t parsedSeed = 0;
+    NebulaType parsedType = NebulaType::EmissionFront;
+    CHECK(gc::NebulaTextureProvider::parseUrlId(QStringLiteral("2/18446744073709551615"),
+                                                &parsedSeed, &parsedType));
+    CHECK(parsedSeed == maxSeed);
+    CHECK(parsedType == NebulaType::BipolarShell);
+
+    QSize reported;
+    const QImage first = provider.requestImage(QStringLiteral("2/18446744073709551615"),
+                                               &reported, QSize());
+    CHECK(!first.isNull());
+    CHECK(reported == first.size());
+    CHECK(provider.generatedCount() == 1);
+    CHECK(provider.cachedCount() == 1);
+    const QImage second = provider.requestImage(QStringLiteral("2/18446744073709551615"),
+                                                &reported, QSize());
+    CHECK(differingPixels(first, second) == 0);
+    CHECK(provider.generatedCount() == 1);
+    CHECK(provider.cachedCount() == 1);
+
+    const QImage otherSeed = provider.requestImage(
+        QStringLiteral("0/18446744073709551614"), &reported, QSize());
+    CHECK(!otherSeed.isNull());
+    CHECK(provider.generatedCount() == 2);
+    const QImage otherType = provider.requestImage(
+        QStringLiteral("1/18446744073709551615"), &reported, QSize());
+    CHECK(!otherType.isNull());
+    CHECK(provider.generatedCount() == 3);
+    CHECK(provider.cachedCount() == 2); // bounded cache evicted the oldest
+
+    const QImage invalid = provider.requestImage(QStringLiteral("9/not-a-seed"),
+                                                 &reported, QSize());
+    CHECK(invalid.isNull());
+    CHECK(provider.generatedCount() == 3);
+
+    return gctest::report("render-nebula-texture");
+}

@@ -36,6 +36,7 @@
 #include <QJsonParseError>
 #include <QJsonValue>
 #include <QObject>
+#include <QRandomGenerator>
 #include <QString>
 #include <QTimer>
 #include <QVariantList>
@@ -296,6 +297,7 @@ int main(int argc, char **argv)
     QString topologySource = QStringLiteral("deferred to first client (SetTopology)");
     QString error;
     std::uint64_t seed = 0x5EEDULL;
+    bool explicitSeed = false;
     double publishInterval = 0.0;
     std::size_t logLimit = 0;
     double speed = 1.0;
@@ -342,6 +344,7 @@ int main(int argc, char **argv)
             topologySource = QStringLiteral("built-in default (--default-topology)");
         } else if (arg == QLatin1String("--seed") && next(&value)) {
             seed = value.toULongLong();
+            explicitSeed = true;
         } else if (arg == QLatin1String("--publish-hz") && next(&value)) {
             const double hz = value.toDouble();
             if (hz > 0.0) {
@@ -400,6 +403,7 @@ int main(int argc, char **argv)
     }
     if (qEnvironmentVariableIsSet("GALACTIC_CHAOS_SEED")) {
         seed = qEnvironmentVariable("GALACTIC_CHAOS_SEED").toULongLong();
+        explicitSeed = true;
     }
     if (qEnvironmentVariableIsSet("GALACTIC_CHAOS_SPEED")) {
         const double parsed = qEnvironmentVariable("GALACTIC_CHAOS_SPEED").toDouble();
@@ -414,6 +418,18 @@ int main(int argc, char **argv)
             std::fprintf(stderr, "worldservice: %s\n", error.toLocal8Bit().constData());
             return 6;
         }
+    }
+
+    // A normally launched WorldService without an explicit seed selects a
+    // fresh OS-random seed for this lifetime and logs it. Explicit --seed and
+    // GALACTIC_CHAOS_SEED values are preserved exactly (including the Viewer's
+    // fixed default when supplied). Benchmarks keep the historical deterministic
+    // default because they are a test harness, not a wallpaper Run.
+    if (!explicitSeed && benchmarkSteps == 0) {
+        seed = QRandomGenerator::system()->generate64();
+        std::fprintf(stderr,
+                     "worldservice: selected fresh seed=%llu (no explicit seed supplied)\n",
+                     static_cast<unsigned long long>(seed));
     }
 
     if (!galactic::parseVisualScene(sceneName.toStdString(), visual.scene)

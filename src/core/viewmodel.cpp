@@ -392,33 +392,68 @@ void appendDebris(RenderFrame &frame, const World &world,
     }
 }
 
-void appendNebulae(RenderFrame &frame, const World &world, double opening)
+double nebulaRotationForSeed(std::uint64_t seed)
 {
+    std::uint64_t x = seed + 0x9e3779b97f4a7c15ULL;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+    x ^= x >> 31;
+    return double(x >> 11) * (1.0 / 9007199254740992.0) * 6.28318530717958647692;
+}
+
+// Per-Nebula opening: the first Nebula begins at the opening Tick, the others
+// begin at their distinct seeded delays within ~0.35 s, and every Nebula
+// reaches its developed footprint by kNebulaEntranceDurationSeconds. Each
+// entrance is a continuous eased fade from zero opacity with a modest eased
+// expansion; after opening the footprint is steady. Consumption only dims the
+// cloud very lightly and never changes its size. Positions stay fixed at the
+// seeded World location throughout.
+void appendNebulae(RenderFrame &frame, const World &world)
+{
+    const double cycleElapsed = world.cycle().elapsedInCycle();
+    const bool dustBearing = world.initialDust() > 0.0;
     for (const Nebula &nebula : world.nebulae()) {
         RenderObject cloud;
         cloud.id = nebula.id;
         cloud.kind = RenderKind::Nebula;
         cloud.x = nebula.position.x;
         cloud.y = nebula.position.y;
-        const double fraction = nebula.brightness();
-        cloud.radius = nebula.radius * (0.65 + 0.35 * fraction);
-        // Fade with the reservoir, but keep a whisper of glow so depleted
-        // nebulae still read as spent clouds.
-        cloud.brightness = std::clamp(0.08 + 0.92 * fraction, 0.0, 1.0);
+        cloud.nebulaType = static_cast<int>(nebula.appearanceType);
+        cloud.nebulaSeed = nebula.appearanceSeed;
+        cloud.nebulaRotation = nebulaRotationForSeed(nebula.appearanceSeed);
+        const double fraction = std::clamp(nebula.brightness(), 0.0, 1.0);
+
+        // The pre-delay footprint matches the beginning of the entrance so no
+        // size step can occur at the seeded stagger.
+        double entranceOpacity = 1.0;
+        double entranceScale = 1.0;
+        if (dustBearing) {
+            if (cycleElapsed < nebula.entranceDelay) {
+                entranceOpacity = 0.0;
+                entranceScale = 0.92;
+            } else {
+                const double span = std::max(
+                    kNebulaEntranceDurationSeconds - nebula.entranceDelay, 1e-6);
+                const double t = std::clamp((cycleElapsed - nebula.entranceDelay) / span,
+                                            0.0, 1.0);
+                const double eased = t * t * (3.0 - 2.0 * t);
+                entranceOpacity = eased;
+                entranceScale = 0.92 + 0.08 * eased;
+            }
+        }
+
+        // Very light dimming with consumption: 8% at most, eased flat at both
+        // ends so a single formation event barely moves the rendered opacity.
+        const double depletionDim = 0.92 + 0.08 * (fraction * fraction * (3.0 - 2.0 * fraction));
+        cloud.radius = nebula.radius * entranceScale;
+        if (world.config().visualPrototype) {
+            cloud.textured = true;
+            cloud.radius *= 2.4;
+        }
+        cloud.brightness = std::clamp(depletionDim * entranceOpacity, 0.0, 1.0);
         cloud.red = 0.55;
         cloud.green = 0.45;
         cloud.blue = 0.85;
-        if (world.config().visualPrototype) {
-            cloud.textured = true;
-            const Vec2 midpoint{(frame.worldBounds.minX + frame.worldBounds.maxX) * 0.5,
-                                (frame.worldBounds.minY + frame.worldBounds.maxY) * 0.5};
-            cloud.x = midpoint.x + (cloud.x - midpoint.x) * opening;
-            cloud.y = midpoint.y + (cloud.y - midpoint.y) * opening;
-            const double screenSpan = std::min(frame.worldBounds.width(), frame.worldBounds.height());
-            cloud.radius = std::max(cloud.radius * 2.8, screenSpan * 0.38)
-                * (0.35 + 0.65 * fraction) * (0.22 + 0.78 * opening);
-            cloud.brightness *= 1.0 - 0.65 * (1.0 - opening);
-        }
         frame.clouds.push_back(cloud);
     }
 }
@@ -457,7 +492,7 @@ RenderFrame buildViewModel(const World &world)
     }
     appendBlackHoles(frame, world);
     appendDebris(frame, world, targets);
-    appendNebulae(frame, world, opening);
+    appendNebulae(frame, world);
     appendDustBudget(frame, world);
     return frame;
 }

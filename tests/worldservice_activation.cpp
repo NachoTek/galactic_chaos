@@ -245,7 +245,8 @@ bool snapshotMatchesViewerSurvey(const QVariantMap &snapshot, const QVariantList
                             v.value(QStringLiteral("height")).toDouble(),
                             v.value(QStringLiteral("dpr")).toDouble()});
     }
-    auto world = galactic::makeVisualWorld(galactic::Topology(displays), 24301, 1200,
+    const std::uint64_t seed = snapshot.value(QStringLiteral("seed")).toULongLong();
+    auto world = galactic::makeVisualWorld(galactic::Topology(displays), seed, 1200,
                                            galactic::VisualScene::Survey);
     const auto tick = snapshot.value(QStringLiteral("tick")).toULongLong();
     while (world.tick() < tick)
@@ -308,8 +309,14 @@ int main(int argc, char **argv)
     check(client.nativeStars() && !client.starPoints().isEmpty()
               && client.sceneObjects().size() < client.objects().size(),
           "the default activated World supplies a native Star batch and diffuse objects");
+    const qulonglong firstSeed = snap.value(QStringLiteral("seed")).toULongLong();
+    check(snap.contains(QStringLiteral("seed"))
+              && snap.value(QStringLiteral("seedText")).toString()
+                  == QString::number(firstSeed)
+              && firstSeed != 0,
+          "unseeded activation reports its chosen fresh 64-bit seed");
     check(snapshotMatchesViewerSurvey(snap, topologyInput),
-          "activated Snapshot matches the Viewer survey at the same seed, topology and tick");
+          "activated Snapshot matches the Viewer survey at its reported seed, topology and tick");
 
     {
         V1Subscriber legacy;
@@ -365,6 +372,11 @@ int main(int argc, char **argv)
     check(snap2.value(QStringLiteral("topologyConfigured")).toBool(),
           "replacement owner reports a configured topology");
     check(viewsMatchClient(views2), "topology was re-sent to the replacement owner");
+    const qulonglong secondSeed = snap2.value(QStringLiteral("seed")).toULongLong();
+    check(secondSeed != firstSeed,
+          "a fresh unseeded activation selects a new seed for the replacement owner");
+    check(snapshotMatchesViewerSurvey(snap2, topologyInput),
+          "replacement Snapshot matches its fresh reported seed");
     check(waitUntil([&]() { return qAbs(serviceSpeed() - 4.0) < 1e-6; }, 5000),
           "persisted pace was re-applied to the replacement owner (4x, not 1x)");
 

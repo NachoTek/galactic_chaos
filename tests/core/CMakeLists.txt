@@ -25,6 +25,13 @@ target_link_libraries(core-dust-cycle PRIVATE galactic-core)
 target_compile_features(core-dust-cycle PRIVATE cxx_std_17)
 add_test(NAME core-dust-cycle COMMAND core-dust-cycle)
 
+# Seed Nebula count (equiprobable 1/2/3), explicit fixture counts, procedural
+# appearance identity and per-Nebula entrance timing at every Big Bang.
+add_executable(core-nebula-appearance test_nebula_appearance.cpp)
+target_link_libraries(core-nebula-appearance PRIVATE galactic-core)
+target_compile_features(core-nebula-appearance PRIVATE cxx_std_17)
+add_test(NAME core-nebula-appearance COMMAND core-nebula-appearance)
+
 # #26/#27: dust-triggered endgame distribution (five seeds), run-time galaxy
 # formation and massive-star mergers. The five-seed probe steps ~an hour of
 # simulation per seed, so give it a generous timeout.

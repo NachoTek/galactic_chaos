@@ -6,7 +6,12 @@ import QtQuick
 // from ViewerWorld's per-run event log (#59), filters them by event kind
 // without touching the underlying log, seeks to an event or shortly before
 // it through the exact-seek path (#58), and centers the View on an event's
-// recorded location when its kind carries one.
+// recorded location when its kind carries one. Viewer Worlds omit routine
+// individual Star formation, capture, fling and consumption from the event
+// log by default; --record-routine-star-events opts in for the session. When
+// routine rows are present (or recording was requested at startup) the
+// timeline offers its "Show routine Star events" visibility filter, and a run
+// launched with the flag shows those rows by default.
 Item {
     id: overlay
 
@@ -19,6 +24,9 @@ Item {
     property bool open: false
     property bool keyboardEnabled: true
     property string kindFilter: "all"
+    property bool showRoutineStarEvents: world && world.recordRoutineStarEvents === true
+    readonly property bool routineRecordingRequested:
+        world && world.recordRoutineStarEvents === true
     property int preEventLeadTicks: 1
 
     readonly property bool seedEntryOpen: viewHost ? viewHost.seedEntryOpen === true : false
@@ -35,6 +43,15 @@ Item {
     readonly property var filterOptions: ["all"].concat(availableKinds)
     property var historyEvents: []
     property int eventCount: 0
+    property int routineEventCount: 0
+    readonly property bool showRoutineControls:
+        routineEventCount > 0 || routineRecordingRequested
+    readonly property int hiddenRoutineEventCount:
+        !showRoutineStarEvents && kindFilter === "all" ? routineEventCount : 0
+    readonly property string hintText:
+        "T or Esc close · filter by kind"
+        + (showRoutineControls ? " · toggle routine Star events" : "")
+        + " · event actions seek paused"
     property var historyRun: undefined
     property bool initialized: false
 
@@ -57,6 +74,7 @@ Item {
         }
     }
     onKindFilterChanged: if (initialized) rebuildFiltered()
+    onShowRoutineStarEventsChanged: if (initialized) rebuildFiltered()
 
     Connections {
         target: overlay.open ? overlay.world : null
@@ -71,11 +89,43 @@ Item {
         historyRun = undefined
         availableKinds = []
         eventCount = 0
+        routineEventCount = 0
+    }
+
+    function isRoutineStarKind(kind) {
+        var value = String(kind || "")
+        return value === "star-formed" || value === "star-captured"
+                || value === "star-flung" || value === "star-consumed"
+    }
+
+    function matchesFilter(event) {
+        if (!event)
+            return false
+        var kind = String(event.kind || "")
+        if (kindFilter !== "all")
+            return kind === kindFilter
+        return showRoutineStarEvents || !isRoutineStarKind(kind)
     }
 
     function appendIfMatching(event) {
-        if (kindFilter === "all" || String(event.kind) === kindFilter)
+        if (matchesFilter(event))
             filteredRows.append({eventRecord: event})
+    }
+
+    function toggleRoutineStarEvents() {
+        showRoutineStarEvents = !showRoutineStarEvents
+    }
+
+    function routineStatusText() {
+        if (showRoutineStarEvents)
+            return "Routine Star events shown (formation, capture, fling, consumption)."
+        if (kindFilter !== "all" && isRoutineStarKind(kindFilter))
+            return "Showing explicit kind filter " + kindFilter
+                    + " despite the default hide."
+        if (hiddenRoutineEventCount > 0)
+            return hiddenRoutineEventCount
+                    + " routine Star events hidden (formation, capture, fling, consumption)."
+        return "Routine Star events hidden (formation, capture, fling, consumption)."
     }
 
     function rebuildFiltered() {
@@ -104,6 +154,8 @@ Item {
             const kind = String(event.kind)
             if (kinds.indexOf(kind) < 0)
                 kinds.push(kind)
+            if (isRoutineStarKind(kind))
+                routineEventCount += 1
             historyEvents.push(event)
             appendIfMatching(event)
         }
@@ -334,7 +386,54 @@ Item {
                 wrapMode: Text.WordWrap
                 color: "#5f7d9c"
                 font.pixelSize: 10
-                text: "T or Esc close · filter by kind · event actions seek paused"
+                text: overlay.hintText
+            }
+
+            Row {
+                id: routineRow
+                objectName: "timelineRoutineRow"
+                visible: overlay.showRoutineControls
+                width: parent.width
+                spacing: 8
+
+                Rectangle {
+                    id: routineToggle
+                    objectName: "timelineRoutineStarToggle"
+                    property bool checked: overlay.showRoutineStarEvents
+                    width: routineToggleLabel.implicitWidth + 16
+                    height: 22
+                    radius: 3
+                    color: checked ? "#1c3b5c" : "#12233a"
+                    border.color: checked ? "#5f9bd0" : "#2b4a6f"
+
+                    Text {
+                        id: routineToggleLabel
+                        objectName: "timelineRoutineStarToggleText"
+                        anchors.centerIn: parent
+                        text: (routineToggle.checked ? "☑ " : "☐ ")
+                              + "Show routine Star events"
+                        color: "#d5e6ff"
+                        font.pixelSize: 10
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: overlay.toggleRoutineStarEvents()
+                    }
+                }
+
+                Text {
+                    objectName: "timelineRoutineStatus"
+                    visible: overlay.showRoutineControls
+                             && (overlay.showRoutineStarEvents
+                                 || overlay.routineEventCount > 0)
+                    width: parent.width - routineToggle.width - parent.spacing
+                    wrapMode: Text.WordWrap
+                    color: "#7f9fbe"
+                    font.pixelSize: 10
+                    text: overlay.routineStatusText()
+                }
             }
 
             Text {
@@ -495,9 +594,16 @@ Item {
             anchors.centerIn: eventList
             color: "#6f8eae"
             font.pixelSize: 11
-            text: overlay.eventCount === 0
-                  ? "No recorded events yet."
-                  : "No events of kind " + overlay.kindFilter + "."
+            text: {
+                if (overlay.eventCount === 0)
+                    return "No recorded events yet."
+                if (overlay.kindFilter === "all")
+                    return "No non-routine events. "
+                            + overlay.hiddenRoutineEventCount
+                            + " routine Star events hidden — enable"
+                            + " Show routine Star events to see them."
+                return "No events of kind " + overlay.kindFilter + "."
+            }
         }
     }
 }

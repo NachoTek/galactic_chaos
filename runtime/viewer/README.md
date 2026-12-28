@@ -33,29 +33,31 @@ launches directly. `--qml` remains a developer/test override that loads the
 Arrangement root directly. With none of those flags, the Viewer opens a chooser
 window with **Arrangement** selected by default. Any supplied `--seed`,
 `--scene`, `--density` and `--quality` values are validated and prefilled in
-the chooser. Survey is the default Single-window scene (and the default scene
-in both modes); the chooser exposes the seed, scene and density settings and
-starts the selected mode once. `--layout` and `--single-window` still cannot
-be combined (exit 2).
+the chooser. Survey is the only scene (the retired scripted Passage, Merger,
+Starburst and Starburst-poor presets are rejected); `--scene survey` remains
+accepted for compatibility. The chooser exposes the seed, density and fixed
+Survey scene, and starts the selected mode once. `--record-routine-star-events`
+applies to chooser launches as well as the direct mode flags below.
+`--layout` and `--single-window` still cannot be combined (exit 2).
 
 ### Single-window mode
 
 ```bash
 ./build/galactic-chaos-viewer --single-window
-./build/galactic-chaos-viewer --single-window --seed 24301 --scene passage --density 1200 --quality 0
+./build/galactic-chaos-viewer --single-window --seed 8 --scene survey --density 1200 --quality 0
 ```
 
 `--single-window` starts a restored 1280×800 window (or the screen's work
 area if smaller; native maximize/restore), hosts the shipped `WorldView.qml`
 once and has no Arrangement panel or Virtual output UI. `--layout` is rejected
-with `--single-window` (exit 2); `--seed`, `--scene`, `--density`, `--quality`
-and `--qml` still apply.
+with `--single-window` (exit 2); `--seed`, `--scene`, `--density`, `--quality`,
+`--record-routine-star-events` and `--qml` still apply.
 
 The World is generated once at launch from a fixed 1920×1080 reference area
-using the requested seed, scene, and density. Single-window mode opens paused
-at tick zero with that starting Frame displayed. Resuming advances the same
-World; a different seed starts a fresh run paused at tick zero with the
-current scene and density. Panning, zooming, resizing, maximizing, restoring,
+using the requested seed and density with the Survey scene. Single-window mode
+opens paused at tick zero with that starting Frame displayed. Resuming advances
+the same World; a different seed starts a fresh run paused at tick zero with
+the same scene and density. Panning, zooming, resizing, maximizing, restoring,
 and moving the window between screens change the View while the same World
 keeps running or stays paused (ADR-0007). The View starts centred on the World
 at 1× zoom; resizing preserves the centre and zoom. At the current scale a
@@ -64,8 +66,9 @@ real deep-field starfield/background and any bodies that travel there are
 drawn.
 
 The compact shortcut legend is always visible at the bottom of the View. Seed
-entry (`S`) opens a field prefilled with the current seed; `Enter` applies it
-and `Esc` cancels. Invalid seed text leaves the current run untouched.
+entry (`S` or `N`) opens a field prefilled with the current seed; `Enter`
+applies it and `Esc` cancels. Invalid seed text leaves the current run
+untouched.
 Pressing `C` shows or hides the optional counters overlay: Cycle phase, Star
 count, Galaxy count and remaining Cosmic dust for the published Frame. Its
 values update during playback and on a single step, refresh when another
@@ -84,7 +87,7 @@ selection and follow.
 | --- | --- |
 | `P` / `R` / `Space` | Pause / resume / toggle pause and resume |
 | `.` | Advance exactly one physics tick and stay paused |
-| `S` | Open seed entry prefilled with the current seed; `Enter` starts a fresh paused tick-zero run with the current scene and density, `Esc` cancels |
+| `S` / `N` | Open seed entry prefilled with the current seed; `Enter` starts a fresh paused tick-zero run with the current scene and density, `Esc` cancels |
 | `G` | Open seek entry pre-filled with the displayed tick; enter an exact tick (for example `1200`) or elapsed simulation seconds (for example `2.5s`), then `Enter` jumps and stays paused; `Esc` cancels entry |
 | `B` / `Shift+B` | Save or replace the run's one Bookmark at the displayed tick / recall it repeatedly; recall uses the same seek path, stays paused on the Bookmark and keeps the current View centre and zoom |
 | `Esc` (while seeking) | Cancel a long seek and restore the previous Frame; the progress panel also has a Cancel button |
@@ -112,29 +115,55 @@ seed run clears the Bookmark.
 Every Single-window run — including a reseed — automatically writes one
 append-only JSON Lines event log under
 `~/.local/state/galactic-chaos-viewer/events/` (or `$XDG_STATE_HOME`). The
-first line records the build revision, physics version, seed, scene, density
-and effective simulation settings; each following line records an ordered
-event with its sequence, kind, elapsed simulation time, exact tick, object
-identity where available and event-specific details. During long seeks the bounded core event
-buffer is drained between chunks; if events were dropped before they could be
-read, a gap line marks the missing sequence range. Replaying an earlier interval
-or stepping through already logged ticks never duplicates an event, while newly
-reached ticks append in order. A cancelled or failed seek discards pending
-records together with its candidate Frame. `ViewerWorld` exposes the current
-file path, ordered event records, gaps and any I/O error for the #60 timeline.
+first line records the build revision, physics version, seed, scene, density,
+the `recordRoutineStarEvents` recording policy and effective simulation
+settings; each following line records an ordered event with its sequence,
+kind, elapsed simulation time, exact tick, object identity where available and
+event-specific details. Viewer-owned Worlds do not produce routine individual
+Star formation, capture, fling or consumption
+(`star-formed`, `star-captured`, `star-flung`, `star-consumed`) by default;
+the World's explicit recording policy skips those appends before they enter the
+event stream. Launch with `--record-routine-star-events` to record them for
+every run in the session (chooser launches, direct Single-window and
+Arrangement as applicable). The policy persists across reseeding,
+backward/forward seeking and Cycle restarts, and changing it alters only event
+recording: physics, statistics, orbits, deterministic state and the physics
+version are identical either way. Core, WorldService and FrameProbe callers
+keep the default full event history.
+
+During long seeks the bounded core event buffer is drained between chunks; if
+recorded events were dropped before they could be read, a gap line marks the
+missing sequence range. Omitted routine events never create invented gaps or
+sequence holes. Replaying an earlier interval or stepping through already
+logged ticks never duplicates an event, while newly reached ticks append in
+order. A cancelled or failed seek discards pending records together with its
+candidate Frame. `ViewerWorld` exposes the current file path, ordered event
+records, gaps, policy and any I/O error for the #60 timeline.
 
 The event timeline opens on demand with `T` (it is listed in the legend) and
 lives outside the captured scene surface. Each row shows the event kind, its
 elapsed simulation time and exact tick, plus object identity and recorded
-location when the event kind carries them. Kind filter controls narrow the
-ordered rows without changing the underlying `eventLog` or the run file; any
-log I/O error and each dropped-event gap are shown alongside the retained
-events. Each event offers separate actions to seek to its exact tick, seek to
-shortly before it (one fixed tick earlier, clamped at tick zero), and center
-the View on its recorded location. Event and pre-event actions use the exact
-seek path, land paused, and leave the current zoom unchanged; centering is
-available only for events with a recorded location (`hasLocation`) and only
-moves the View centre. Filtering, event actions and centering never append to
+location when the event kind carries them. The timeline offers its optional
+`Show routine Star events` visibility filter only when the run contains
+recorded routine rows or the Viewer was launched with
+`--record-routine-star-events`; a default run that omits those events shows no
+misleading control. With the flag, recorded routine rows are shown by default
+and the toggle can hide them again; an explicit kind filter still selects a
+recorded routine kind. The toggle choice persists while the same Viewer
+instance stays open, including across closing and reopening the timeline.
+Supernovae, Star mergers, tidal events and the major Galaxy and Cycle events
+are always recorded and retained. The title reports displayed / total logged
+events, the status line states how many routine Star events are hidden, and an
+all-routine log explains how to reveal them instead of claiming no events were
+recorded. Kind filter controls narrow the ordered rows without changing the
+underlying `eventLog` or the run file; any log I/O error and each
+dropped-event gap are shown alongside the retained events. Each event offers
+separate actions to seek to its exact tick, seek to shortly before it (one
+fixed tick earlier, clamped at tick zero), and center the View on its recorded
+location. Event and pre-event actions use the exact seek path, land paused, and
+leave the current zoom unchanged; centering is available only for events with
+a recorded location (`hasLocation`) and only moves the View centre. Filtering,
+toggling routine Star visibility, event actions and centering never append to
 or rewrite the run's event file.
 
 Zoom clamps to the Viewer's existing 0.03–4× range, and every wheel zoom keeps
@@ -225,6 +254,7 @@ cmake --build build --target galactic-chaos-viewer
 ./build/galactic-chaos-viewer --layout runtime/viewer/layouts/dual-4k-seam.json
 ./build/galactic-chaos-viewer --seed 4711        # chooser prefilled with seed 4711
 ./build/galactic-chaos-viewer --single-window
+./build/galactic-chaos-viewer --single-window --record-routine-star-events
 ```
 
 `--layout` takes a JSON file path (relative or absolute) or a bare layout
@@ -246,26 +276,34 @@ pause/resume, speed and reseeding in `ViewerWorld`,
 elapsed-time targets, cancellation, Big Bang parity, counter refresh and
 repeatable Bookmark recall, `viewer-single-window-events` covers the automatic
 per-run event log, ordered same-tick records, replay dedupe, buffer draining
-and gaps, cancellation, reseeding and I/O visibility,
-`viewer-single-window-timeline-ui` covers opening the timeline, ordered kind
-filtering with the log and file untouched, elapsed/tick display, gap and error
-visibility, exact paused event/pre-event seeks, and location-limited
-centering, and `viewer-object-inspector` covers available object state,
-disappearance, last known details and Cycle id reuse.
+and gaps, cancellation, reseeding and I/O visibility, the default routine Star
+recording policy versus `--record-routine-star-events`, identical physics/state
+with either policy, policy persistence across reseed/seek/Cycle, and the seed 8
+density 1200 tick 1800 48-of-2157 / full-2157 JSONL counts,
+`viewer-single-window-timeline-ui` covers opening the timeline, conditional
+routine Star controls when rows were recorded or recording was requested at
+startup, default show plus optional visibility filtering, persistence across
+closing/reopening, explicit kind filtering, truthful displayed/total and hidden
+counts, elapsed/tick display, gap and error visibility, exact paused
+event/pre-event seeks, and location-limited centering, `viewer-startup-chooser`
+covers chooser defaults, prefill and flag propagation, `viewer-windows` drives
+the native Viewer through `--record-routine-star-events` on/off JSONL evidence,
+and `viewer-object-inspector` covers available object state, disappearance,
+last known details and Cycle id reuse.
 
 ## Visual prototype
 
-The [release baseline](../../docs/visual-baseline/README.md) records the seeded 1080p frames, capture procedure and asset checks.
+The [Viewer visual references](../../docs/visual-baseline/README.md) identify the historical scripted-preset captures and the current ordinary Survey references. The [seeded encounter references](../../docs/verification/seeded-encounter-references.md) record verified ordinary Survey Runs for close passage, Starburst, merger and dust-poor encounter scenarios at exact Ticks.
 
 The Viewer defaults to the prototype at 1,200× baseline Star density (approximately 42,000 simulated Stars at 1080p) and full render quality.
-The survey opens with the Big Bang. The encounter scenes put a seeded pair at
-the centre of the Arrangement so the same passage or merger can be reviewed on
-one output or across a seam.
+The survey opens with the Big Bang. The scripted Passage, Merger, Starburst and
+Starburst-poor presets are retired; ordinary seeded Survey Runs cover those
+scenarios in the main Viewer and across a seam.
 
 ```sh
 ./build/galactic-chaos-viewer --scene survey
-./build/galactic-chaos-viewer --scene passage
-./build/galactic-chaos-viewer --scene merger --layout dual-4k-seam
+./build/galactic-chaos-viewer --single-window --seed 8 --density 1200 --quality 0
+./build/galactic-chaos-viewer --single-window --seed 19 --density 1200 --quality 0
 ./build/galactic-chaos-viewer --density 0
 ```
 
@@ -276,26 +314,19 @@ Qt Quick points. The QML composition still draws the large Nebulae, central mass
 and diffuse starlight. `--quality -1` enables the
 adaptive policy. Levels 0, 1 and 2 pin full, balanced and low quality.
 
-### Compare a Starburst with a dust-poor passage
+### Seeded encounters and Starbursts
 
-Use the 1080p Arrangement with seed 24301 and full quality. Both scenes start
-with 42,000 Stars and the same Galaxy orbits and Nebula locations.
-
-```sh
-./build/galactic-chaos-viewer --layout baseline-1080p --seed 24301 --density 1200 --quality 0 --scene starburst
-./build/galactic-chaos-viewer --layout baseline-1080p --seed 24301 --density 1200 --quality 0 --scene starburst-poor
-```
-
-The full-quality tick-960 captures show two compact blue-white knots between
-the bright Galaxy arms in the rich scene, around (920, 507) and (920, 570)
-in the 1920×1080 image. Their diffuse glow fades as the young Stars spread.
-The rich World has formed 174 Stars by that Frame. The matching dust-poor
-World has formed zero. [Dust-rich Frame](../../docs/visual-baseline/frames/starburst-960.png) · [Dust-poor Frame](../../docs/visual-baseline/frames/starburst-poor-960.png)
-
-The [baseline capture procedure](../../docs/visual-baseline/README.md#reproduce)
-also saves tick 120 on approach and tick 1320 after the burst. By tick 1320
-the rich World has formed 202 Stars and spent 606 of its 1,037 dust units.
-The dust-poor World still has its 32 units.
+Seed 8 at 1080p, density 1200, full quality begins a Galaxy encounter at tick
+1317: the encounter triggers a nearby Nebula's Starburst, and the Galaxies
+merge at tick 7907. With `--record-routine-star-events`, the routine Star
+capture at 1393 and fling at 1522 are recorded and shown in the Timeline by
+default (the `Show routine Star events` toggle remains available as a
+visibility filter); without the flag those routine events are not recorded.
+Seed 19 has the same total initial dust but divides it between three Nebulae.
+Its encounter begins inside a Nebula at tick 3261 with about 346 dust units
+available there; that is below the 400-unit Starburst trigger, so the encounter
+produces no Starburst. See the [seeded encounter references](../../docs/verification/seeded-encounter-references.md)
+for exact Ticks, expected results and the Timeline workflow.
 
 A Galaxy encounter can trigger one burst per Nebula while the Galaxies are in
 contact. Their midpoint must be within the Nebula's radius, and the Nebula must
@@ -321,8 +352,11 @@ The optical layer adds smooth bulges, mottled arms and dark dust lanes to the
 resolved Stars. It fades during close encounters as the deforming Star field
 and its diffuse glow take over. [NASA Hubble galaxy gallery](https://science.nasa.gov/gallery/hubbles-galaxies/)
 
-Emission fronts, reflection clouds and bipolar shells use seeded textures.
-Rebuild the Nebula and Galaxy textures with `python3 runtime/generate-nebula-textures.py`.
+Emission fronts, reflection sheets and bipolar shells use procedural seeded
+textures generated and cached by the shared QML image provider. The packaged
+static `nebulae/*.png` files remain only as legacy fallback assets for QML
+component fixtures. Rebuild Galaxy and legacy fallback textures with
+`python3 runtime/generate-nebula-textures.py`.
 Star trajectories sum the softened fields of Galaxy cores, their smooth stellar
 mass distributions and roaming black holes in World coordinates.
 
@@ -335,14 +369,14 @@ affects only the simulated scene. Rebuild the tiles with
 The frame probe measures the Canvas composition and is useful at low densities.
 At high densities the Viewer uses a separate point batch, so the probe's Canvas
 numbers do not represent that path. For a Canvas measurement, use the same
-preset, seed, density and scene speed. Run on a display session with the output geometry under
-test. The report includes scene publishes, per-output Canvas paints and
-presentation intervals.
+seed, density, speed and quality (Survey is the only scene). Run on a display
+session with the output geometry under test. The report includes scene
+publishes, per-output Canvas paints and presentation intervals.
 
 ```sh
 ./build/galactic-chaos-frame-probe \
   --qml "$PWD/package/contents/ui/components/ComposedRenderer.qml" \
-  --animate --publish-only --scene passage --visual-density 12 \
+  --animate --publish-only --scene survey --visual-density 12 \
   --animate-seed 24301 --animate-speed 3 --outputs 2 --quality 0 \
   --warmup 1 --duration 8
 ```
@@ -418,10 +452,10 @@ load.
 
 | File | Role |
 | --- | --- |
-| `main.cpp` / `viewer_main.cpp` | QGuiApplication + engine, `--layout/--seed/--qml/--single-window`, startup chooser launcher, context property wiring |
-| `chooser.qml` | Startup mode chooser: Arrangement/Single-window, Survey default, seed/scene/density prefill and validation |
+| `main.cpp` / `viewer_main.cpp` | QGuiApplication + engine, `--layout/--seed/--qml/--single-window/--record-routine-star-events`, startup chooser launcher, context property wiring |
+| `chooser.qml` | Startup mode chooser: Arrangement/Single-window, fixed Survey scene, seed/density prefill and validation |
 | `arrangement.h/.cpp` | Qt-free Arrangement: committed/provisional geometry, snap/drop/cancel, ids/cap, nearest-valid bulk repair |
-| `viewerworld.h/.cpp` | The Qt adapter: World regeneration on committed changes (250 ms debounce), 30 Hz publishes, exact seeking, layout persistence and per-run event logging |
+| `viewerworld.h/.cpp` | The Qt adapter: World regeneration on committed changes (250 ms debounce), 30 Hz publishes, exact seeking, layout persistence, recording policy and per-run event logging |
 | `eventlog.h/.cpp` | Append-only Single-window run event log: JSON Lines header/records/gaps, sequence dedupe and pending seek draining |
 | `viewer.qml` | Arrangement-mode window root: tool panel, arrangement canvas, pan/zoom/fit |
 | `VirtualOutput.qml` | One virtual output: hosts the shipped `WorldView` (see `package/contents/ui/components/`); badge, selection frame, gestures |
@@ -432,7 +466,7 @@ load.
 | `SingleWindowView.js` | Single-window projection, pan, zoom-anchor, clamp and speed-factor maths |
 | `SingleWindowCapture.qml` | F12 capture: paused-only scene grab, annotated/clean PNG flow and status; overlays live outside it |
 | `viewer_capture.h/.cpp` | Capture folder planning, PNG metadata/annotation compositor and shared `metadata.json` writer |
-| `TimelineOverlay.qml` | On-demand event timeline: ordered kind filter, elapsed/tick rows, gap/error display, exact event/pre-event seeks and location-limited View centering |
+| `TimelineOverlay.qml` | On-demand event timeline: ordered kind filter, conditional routine Star visibility filter and truthful counts, elapsed/tick rows, gap/error display, exact event/pre-event seeks and location-limited View centering |
 | `ObjectInspector.qml` | On-demand object inspector panel, click selection, follow camera wiring and gone state |
 | `objectinspector.h` | Selected-object state model: available physical details, disappearance and Cycle-scoped identity |
 | `PanelButton.qml` | Flat tool button (plain QtQuick — no Controls dependency) |

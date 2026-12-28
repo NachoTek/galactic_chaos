@@ -2,27 +2,23 @@ import QtQuick
 import "../../runtime/viewer" as Viewer
 import "../../package/contents/ui/components" as Shared
 
-// A 1:1 host for the baseline Arrangements. The Viewer supplies the World,
-// quality and native Star type as it does for its interactive window.
+// A 1:1 host for the ordinary Survey reference Arrangement. The Viewer
+// supplies the World, quality and native Star type as it does for its
+// interactive window.
 Window {
     id: window
     readonly property var world: viewerWorld
     readonly property var views: world.outputs
     readonly property bool dual: views.length === 2
-    readonly property int originX: dual ? -1920 : 0
-    readonly property var args: Qt.application.arguments
-    readonly property string scene: args[args.indexOf("--scene") + 1]
-    readonly property var milestones: ({
-        survey: [120, 720],
-        passage: dual ? [780] : [120, 772, 1440],
-        merger: [120, 2400, 2640],
-        starburst: [120, 960, 1320],
-        "starburst-poor": [120, 960, 1320]
-    })[scene]
+    readonly property int originX: Math.min(...views.map(output => output.x))
+    readonly property int originY: Math.min(...views.map(output => output.y))
+    readonly property var milestones: world.seedText === "8"
+            ? (dual ? [1200, 1317, 1500] : [1200, 1317, 1500, 1522, 7860, 7907, 8027])
+            : (world.seedText === "19" ? [3261, 3441, 3981] : [120, 720])
     property int next: 0
     property var paintedOutputs: new Set()
-    width: dual ? 3840 : 1920
-    height: 1080
+    width: Math.max(...views.map(output => output.x + output.width)) - originX
+    height: Math.max(...views.map(output => output.y + output.height)) - originY
     visible: true
 
     Component.onCompleted: {
@@ -51,7 +47,7 @@ Window {
 
     function grabMilestone() {
         const tick = milestones[next]
-        const file = scene + (dual ? "-dual-" : "-") + tick + ".png"
+        const file = "survey" + (dual ? "-dual-" : "-") + tick + ".png"
         // Every Canvas has finished painting the held Frame. The grab's
         // scene graph sync also picks up the native Star geometry for it.
         if (!arrangement.grabToImage(function(result) {
@@ -80,7 +76,7 @@ Window {
             Viewer.VirtualOutput {
                 required property var modelData
                 x: modelData.x - window.originX
-                y: modelData.y
+                y: modelData.y - window.originY
                 width: modelData.width
                 height: modelData.height
                 outputId: modelData.id

@@ -1,29 +1,67 @@
-# Accepted Viewer visual baseline
+# Viewer visual references
 
-This records the accepted Viewer prototype for [ticket #40](https://code.nachotek.com/NachoTek/galactic-chaos/issues/40), part of the [Plasma visual update](https://code.nachotek.com/NachoTek/galactic-chaos/issues/39). The captures use the Viewer's native Qt Quick Star batch and the shared View, including textured Nebulae, unresolved Galaxy light and both deep-field layers.
+This page separates the retired scripted-preset captures kept for history from
+the current ordinary seeded Survey references under physics version 4. See the
+[seeded encounter references](../verification/seeded-encounter-references.md)
+for the verified ordinary Viewer Runs and the exact-Tick Timeline workflow.
 
-## Frames
+## Current ordinary Survey references
 
-All runs use seed **24301**, density **1200×**, full quality **Q0**, and DPR **1×**. The single-output Arrangement covers `(0, 0)` to `(1920, 1080)` at **1×** playback. The dual Arrangement places two 1920×1080 Virtual outputs at `(-1920, 0)` and `(0, 0)` at **3×** playback. All nine reference PNGs were regenerated on December 24, 2026 with the exact-tick capture host. Each filename identifies the Frame held until every View’s Canvas painted and the composed image, including the native Star batch, was saved. There are 120 simulation ticks per simulated second.
+Ordinary Viewer Runs are seeded Survey Runs with default effective settings.
+For a 1080p reference use a 1920×1080 World, density 1200×, quality Q0, DPR 1×
+and 1× playback. Single-window mode shows the same World at 1× zoom. Capture a
+paused Frame with `F12` after seeking with `G` or Timeline seek to the exact
+Tick.
 
-| Scene | Key frames | Observations |
+| Scenario | Seed | World / effective settings | Physics version | Tick or range | Expected event or visual feature | Matched exact capture |
+| --- | ---: | --- | ---: | --- | --- | --- |
+| Close passage | 8 | 1920×1080, density 1200, Q0 | 4 | 1200–1522 | Galaxy encounter begins at 1317, a Star is captured at 1393, and a Star is flung at 1522 | `survey-{1200,1317,1500,1522}.png` |
+| Starburst and merger | 8 | 1920×1080, density 1200, Q0 | 4 | 1317–1500, merger 7860–8027 | Nearby Nebula activates at 1317 and a Galaxy merger is recorded at 7907 | `survey-{1317,1500,7860,7907,8027}.png` |
+| Dust-poor encounter | 19 | 1920×1080, density 1200, Q0 | 4 | 3261–3981 | Encounter begins inside a Nebula with 345.667 dust (1037 shared by three Nebulae), below the 400-unit trigger, and produces no Starburst | `survey-{3261,3441,3981}.png` |
+| Passage across a seam | 8 | Same World and settings, with Views split at x = 640 | 4 | 1200–1500 | Encounter begins at 1317, near the View seam at x = 640 | `survey-dual-{1200,1317,1500}.png` |
+| Tidal deformation replay | 24301 | 1920×1080, density 1200, Q0 | 4 | 2340, 2345, 2349, 2350, 3000 | First tidal strip at 2347; first tidal disruption at 2350; live debris at 3000 | Automated tests `core-tidal-survey`, `core-tidal-deformation`, `viewer-deformation-replay` |
+| Central black-hole coalescence | 24301 | 1920×1080, density 0 (standard configuration) | 4 | 425546, 425547 | Two central horizons before contact; one combined horizon at contact | Automated test `viewer-single-window-seek` |
+
+The capture host writes the named PNGs to its working directory. Use a separate
+directory per seed to keep the frames and their settings together.
+
+## Historical scripted-preset captures (retired)
+
+The files under [`frames/`](frames/) are historical captures from December 2026
+on physics version 3 with the retired scripted Passage, Merger, Starburst and
+Starburst-poor presets and the earlier static Nebula textures. The scripted
+preset options are no longer accepted by the Viewer, WorldService or FrameProbe.
+Keep these images as history and for comparison with the original QA records;
+do not use them as current physics-version-4 replacement references.
+
+| Historical scene | Key frames | Observations |
 | --- | --- | --- |
-| Survey, one output | [Opening, 120](frames/survey-120.png) · [Developed, 720](frames/survey-720.png) | The opening expands and brightens into a field with 41,472 Stars and five distinct Galaxy profiles. At tick 720, the spiral is at upper left, the bar is upper middle, and the warmer elliptical is upper right. The irregular swarm is lower left and partly obscured by bright gas. The inclined lenticular is lower middle. Smooth bulges sit beneath resolved Stars, with dark lanes and mottling visible in the disks. |
-| Passage, one output | [Approach, 120](frames/passage-120.png) · [Close pass, 772](frames/passage-772.png) · [Separation, 1440](frames/passage-1440.png) | At 42,000 Stars the regular optical structure fades through overlap. The swarms stretch into arcs and scattered Stars while the pair retains two cores. The cyan and red clouds and the pink shell remain visible through the encounter. |
-| Merger, one output | [Approach, 120](frames/merger-120.png) · [Close pair, 2400](frames/merger-2400.png) · [Single core, 2640](frames/merger-2640.png) | The pair overlaps before coalescing. The settled frame has one core with asymmetric rings and tails. The seeded core regression verifies that coalescence preserves all 42,000 Stars and total mass. |
-| Passage, two outputs | [Signed seam, 780](frames/passage-dual-780.png) | The shared swarms and gas cross x = 0, the middle of the image. The thin vertical line is the Viewer output outline. |
+| Survey, one output | [Opening, 120](frames/survey-120.png) · [Developed, 720](frames/survey-720.png) | Pre-v4 Survey opening and developed field with 41,472 Stars and five Galaxy profiles; the Nebula rendering predates the procedural seeded appearances. |
+| Passage, one output (retired preset) | [Approach, 120](frames/passage-120.png) · [Close pass, 772](frames/passage-772.png) · [Separation, 1440](frames/passage-1440.png) | Scripted 42,000-Star passage with two surviving cores and textured gas. |
+| Merger, one output (retired preset) | [Approach, 120](frames/merger-120.png) · [Close pair, 2400](frames/merger-2400.png) · [Single core, 2640](frames/merger-2640.png) | Scripted pair overlap and coalescence into one core with asymmetric rings and tails. |
+| Passage, two outputs (retired preset) | [Signed seam, 780](frames/passage-dual-780.png) | Scripted shared swarms and gas crossing x = 0 between two signed Virtual outputs. |
+| Starburst vs Starburst-poor (retired presets) | [Dust-rich, 960](frames/starburst-960.png) · [Dust-poor, 960](frames/starburst-poor-960.png) | Historical dust-rich and dust-poor scripted passage captures. The dust-rich World formed 174 Stars by tick 960; the dust-poor World formed zero. |
 
-The encounter and survey capture windows did not contain a Supernova. The shared Nebula layer includes the procedural filament renderer, and `core-supernovae` covers remnant creation, expiry and the render-frame data.
+The historical encounter and survey capture windows did not contain a
+Supernova. The shared Nebula layer includes the procedural filament renderer,
+and `core-supernovae` covers remnant creation, expiry and the render-frame
+data.
 
 ## Deep-field continuity
 
 `DeepField.qml` translates the two tiles using a real-time sample shared by the Views and their signed World origins. The distant-galaxy layer moves by (0.42, 0.16) logical pixels per second and the faint-Star layer by (1.26, −0.48), for speeds of about 0.45 and 1.35. The Viewer's playback multiplier advances only the World, so switching between the 1× and 3× Arrangements leaves those background rates unchanged.
 
-The data-driven case in `render-backgroundlayer` starts two Views at different times with origins −1920 and 0. It measures the real ViewerWorld tick rate and both axes of each layer’s wall-clock drift at 1× and again at 3×. It checks the shared phase before and after the speed change and throughout the two observations. The capture host freezes the decorative background at phase zero for repeatable reference PNGs. Both layers still drift in the interactive Viewer. Two independent survey captures at ticks 120 and 720 returned byte-identical PNGs with the fixed phase.
+The data-driven case in `render-backgroundlayer` starts two Views at different times with origins −1920 and 0. It measures the real ViewerWorld tick rate and both axes of each layer’s wall-clock drift at 1× and again at 3×. It checks the shared phase before and after the speed change and throughout the two observations. The capture host freezes the decorative background at phase zero for repeatable reference PNGs. Both layers still drift in the interactive Viewer.
 
-## Reproduce
+## Reproduce a Survey reference capture
 
-Build on a host with the repository's Qt and KDE dependencies, then run the capture host over Xvfb. `Capture.qml` hosts the normal Viewer Virtual output at 1:1 scale and grabs the composed scene, including the native Star geometry. The Viewer also opens these layouts interactively if you omit `--qml`.
+Build on a host with the repository's Qt and KDE dependencies, then run the
+capture host over Xvfb. `Capture.qml` hosts the normal Viewer Virtual output at
+1:1 scale and grabs the composed scene, including the native Star geometry. The
+Viewer also opens these layouts interactively if you omit `--qml`. The capture
+host uses the reference Ticks above for seeds 8 and 19 and captures Ticks 120
+and 720 for other seeds. Use the interactive Single-window Viewer with `G` and
+`F12` to capture other Ticks.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -34,24 +72,39 @@ mkdir -p build/baseline-captures
     cd build/baseline-captures
     xvfb-run -a -s '-screen 0 4096x1200x24' env \
         QT_QPA_PLATFORM=xcb QSG_RHI_BACKEND=opengl \
-        LIBGL_ALWAYS_SOFTWARE=1 QT_SCALE_FACTOR=1 sh -eu -c '
-        capture() {
-            timeout 120 "$1/build/galactic-chaos-viewer" \
-                --qml "$1/docs/visual-baseline/Capture.qml" \
-                --layout "$1/runtime/viewer/layouts/$2.json" \
-                --scene "$3" --seed 24301 --density 1200 --quality 0
-        }
-        for scene in survey passage merger starburst starburst-poor; do
-            capture "$1" baseline-1080p "$scene"
-        done
-        capture "$1" baseline-dual-1080p passage
-    ' sh "$repo"
+        LIBGL_ALWAYS_SOFTWARE=1 QT_SCALE_FACTOR=1 \
+        timeout 120 "$repo/build/galactic-chaos-viewer" \
+            --qml "$repo/docs/visual-baseline/Capture.qml" \
+            --layout "$repo/runtime/viewer/layouts/baseline-1080p.json" \
+            --scene survey --seed 24301 --density 1200 --quality 0
 )
 ```
 
-The reference captures used Qt 6.12.1, Xvfb with no compositor, and OpenGL on Mesa llvmpipe 27.0.0-devel (LLVM 23.1.5) on an AMD Ryzen 5 3600X. They record composition and encounter milestones. Native Plasma parity and pacing belong to later tickets.
+Use seed `8` or `19` in the command for the corresponding single-output
+reference. For the seam reference, use seed `8` and a version-1 layout with
+these outputs. They preserve the same 1920×1080 World while moving the View
+boundary to x = 640, near the encounter.
 
-Regenerate and compare the ten assets without overwriting the working tree. The reference comparison used Python 3.14.10 and Pillow 13.0.0.
+```json
+{
+  "version": 1,
+  "seed": 8,
+  "speed": 1,
+  "outputs": [
+    { "id": "V1", "x": 0, "y": 0, "width": 640, "height": 1080, "dpr": 1 },
+    { "id": "V2", "x": 640, "y": 0, "width": 1280, "height": 1080, "dpr": 1 }
+  ]
+}
+```
+
+The historical captures used Qt 6.12.1, Xvfb with no compositor, and OpenGL on
+Mesa llvmpipe 27.0.0-devel (LLVM 23.1.5) on an AMD Ryzen 5 3600X. They record
+composition and encounter milestones on physics version 3. Native Plasma parity
+and pacing belong to the verification lanes; see [`VERIFICATION.md`](../../VERIFICATION.md).
+
+The packaged Galaxy and legacy fallback Nebula textures can be checked without
+overwriting the working tree. Production Nebula appearances are generated
+procedurally by the shared QML image provider (`src/render/nebulatexture.cpp`).
 
 ```sh
 (
@@ -66,5 +119,3 @@ Regenerate and compare the ten assets without overwriting the working tree. The 
     done
 )
 ```
-
-All ten textures matched byte for byte. A staged install put the WorldService and all three texture families under the requested prefix. The full host suite passed **42/42** with `QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure --timeout 300 -j2`.

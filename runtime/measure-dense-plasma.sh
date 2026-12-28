@@ -2,12 +2,12 @@
 # Measure completed scene paints in actual Plasma wallpaper containments.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
-usage='usage: measure-dense-plasma.sh BUILD EVIDENCE {survey|passage|merger} {1|2} [--visual-parity | --publish-hz HZ]'
+usage='usage: measure-dense-plasma.sh BUILD EVIDENCE survey {1|2} [--visual-parity | --publish-hz HZ]'
 build=$(realpath "${1:?$usage}")
 evidence=$(realpath -m "${2:?$usage}")
 scene=${3:?$usage}
 outputs=${4:?$usage}
-case "$scene" in survey|passage|merger) ;; *) exit 2 ;; esac
+case "$scene" in survey) ;; *) exit 2 ;; esac
 case "$outputs" in 1|2) ;; *) exit 2 ;; esac
 shift 4
 if [[ ${1:-} == --visual-parity ]]; then
@@ -227,9 +227,7 @@ if [[ $GC_PACING_RUN == parity ]]; then
     else
         case "$scene-$outputs" in
             survey-1) targets=(120 720) ;;
-            passage-1) targets=(120 772 1440) ;;
-            passage-2) targets=(720 780 840) ;;
-            merger-1|merger-2) targets=(120 2400 {2438..2446} 2480 2640) ;;
+            *) echo "Unexpected parity capture target $scene-$outputs" >&2; exit 2 ;;
         esac
         for target in "${targets[@]}"; do
             hold_tick "$target"
@@ -241,7 +239,7 @@ if [[ $GC_PACING_RUN == parity ]]; then
     python3 "$repo/runtime/summarize-visual-parity.py" "$run_evidence" "$scene" "$outputs" | tee "$run_evidence/summary.csv"
     exit
 elif [[ $GC_PACING_RUN == timing ]]; then
-    case "$scene" in survey) end_tick=1320 ;; passage) end_tick=1920 ;; merger) end_tick=4080 ;; esac
+    case "$scene" in survey) end_tick=1320 ;; esac
     wait_for_tick "$end_tick"
 else
     printf 'phase\tview\tstart_ms\tend_ms\timage\n' >"$run_evidence/calls.tsv"

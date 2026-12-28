@@ -24,6 +24,7 @@ def check_cli(viewer, state):
         (["--layout", str(bad_layout)], 2, "invalid layout JSON"),
         (["--seed", "invalid"], 2, "needs an integer"),
         (["--density", "1201"], 2, "choose a valid prototype"),
+        (["--scene", "passage"], 2, "choose a valid prototype"),
     ]
     for args, code, message in cases:
         result = subprocess.run([viewer, *args], capture_output=True, text=True, timeout=15)
@@ -59,8 +60,8 @@ def geometry(window):
 
 def check_windows(viewer, state):
     for mode, args in [
-        ("Arrangement", ["--layout", "baseline-dual-1080p"]),
-        ("Single-window", ["--single-window"]),
+        ("Arrangement", ["--layout", "baseline-dual-1080p", "--scene", "survey"]),
+        ("Single-window", ["--single-window", "--scene", "survey"]),
     ]:
         print(f"Launching {mode}", flush=True)
         with (state / "viewer.log").open("w+", encoding="utf-8") as log:
@@ -87,6 +88,108 @@ def check_windows(viewer, state):
                             process.wait()
                     log.seek(0)
                     print(log.read(), end="", flush=True)
+
+
+ROUTINE_STAR_KINDS = {"star-formed", "star-captured", "star-flung", "star-consumed"}
+
+
+def routine_event_signature(row):
+    return {key: value for key, value in row.items()
+            if key not in ("sequence", "sequenceText")}
+
+
+def run_routine_recording_case(viewer, state, record):
+    label = "routine-on" if record else "routine-off"
+    case_state = state / label
+    case_state.mkdir()
+    env = {**os.environ, "XDG_STATE_HOME": str(case_state)}
+    args = [str(viewer), "--single-window", "--seed", "8", "--density", "1200",
+            "--quality", "0"]
+    if record:
+        args.append("--record-routine-star-events")
+    expected_events = 2157 if record else 48
+    with (case_state / "viewer.log").open("w+", encoding="utf-8") as log:
+        process = subprocess.Popen(args, env=env, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            deadline = time.monotonic() + 15
+            window = None
+            while time.monotonic() < deadline and process.poll() is None:
+                result = subprocess.run(
+                    ["xdotool", "search", "--onlyvisible", "--pid", str(process.pid)],
+                    capture_output=True, text=True, timeout=3,
+                )
+                if result.returncode == 0 and result.stdout.split():
+                    window = result.stdout.split()[0]
+                    break
+                time.sleep(0.1)
+            require(window is not None, True, f"{label} native Viewer window")
+            subprocess.run(["xdotool", "windowfocus", "--sync", window],
+                           check=True, timeout=5)
+            time.sleep(1)
+            subprocess.run(["xdotool", "key", "g"], check=True, timeout=5)
+            subprocess.run(["xdotool", "type", "--delay", "30", "1800"],
+                           check=True, timeout=10)
+            subprocess.run(["xdotool", "key", "Return"], check=True, timeout=5)
+            deadline = time.monotonic() + 60
+            rows = []
+            event_path = None
+            while time.monotonic() < deadline:
+                files = sorted((case_state / "galactic-chaos-viewer" / "events").glob("*.jsonl"))
+                if files:
+                    event_path = files[0]
+                    lines = [line for line in event_path.read_text(encoding="utf-8").splitlines()
+                             if line.strip()]
+                    rows = [json.loads(line) for line in lines]
+                    if len(rows) >= expected_events + 1:
+                        time.sleep(0.5)
+                        lines = [line for line in event_path.read_text(encoding="utf-8")
+                                 .splitlines() if line.strip()]
+                        rows = [json.loads(line) for line in lines]
+                        if len(rows) == expected_events + 1:
+                            break
+                time.sleep(0.1)
+            require(event_path is not None, True, f"{label} JSONL log exists")
+            require(len(rows), expected_events + 1, f"{label} JSONL lines")
+            require(rows[0].get("type"), "run", f"{label} JSONL header")
+            require(rows[0].get("recordRoutineStarEvents"), record,
+                    f"{label} header records policy")
+            gaps = [row for row in rows if row.get("type") == "gap"]
+            require(len(gaps), 0, f"{label} gap records")
+            events = [row for row in rows if row.get("type") == "event"]
+            require(len(events), expected_events,
+                    "default retained events" if not record else "opt-in recorded events")
+            sequences = [row.get("sequence") for row in events]
+            require(sequences == list(range(expected_events)), True,
+                    f"{label} contiguous event sequences")
+            if record:
+                require(ROUTINE_STAR_KINDS <= {row.get("kind") for row in events},
+                        True, f"{label} includes all routine Star kinds")
+            else:
+                require(any(row.get("kind") in ROUTINE_STAR_KINDS for row in events),
+                        False, f"{label} records no routine Star events")
+            return events
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+            log.seek(0)
+            print(log.read(), end="", flush=True)
+
+
+def check_routine_star_recording(viewer, state):
+    off_events = run_routine_recording_case(viewer, state, False)
+    on_events = run_routine_recording_case(viewer, state, True)
+    on_non_routine = [routine_event_signature(row) for row in on_events
+                      if row.get("kind") not in ROUTINE_STAR_KINDS]
+    off_rows = [routine_event_signature(row) for row in off_events]
+    require(len(on_non_routine), len(off_rows), "non-routine event count")
+    mismatch = next((index for index, (a, b) in enumerate(zip(on_non_routine, off_rows))
+                     if a != b), None)
+    require(mismatch, None, "non-routine events identical in order and values")
 
 
 def write_save_probe(path, save_name):
@@ -180,12 +283,17 @@ def check_seed_roundtrip(viewer, state):
     require(resaved.get("outputs"), original.get("outputs"), "resaved layout outputs")
 
 
+def check_viewer(viewer, state):
+    check_windows(viewer, state)
+    check_routine_star_recording(viewer, state)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("viewer", type=Path)
     parser.add_argument("scenario", choices=("cli", "viewer", "seed-roundtrip"))
     args = parser.parse_args()
-    checks = {"cli": check_cli, "viewer": check_windows, "seed-roundtrip": check_seed_roundtrip}
+    checks = {"cli": check_cli, "viewer": check_viewer, "seed-roundtrip": check_seed_roundtrip}
     with tempfile.TemporaryDirectory(prefix="gc-viewer-") as directory:
         os.environ["XDG_STATE_HOME"] = directory
         checks[args.scenario](args.viewer.resolve(), Path(directory))

@@ -184,6 +184,9 @@ int main()
         depleting.dust.dustPerLogicalPixelSquared = 1.0 / 150000.0;
         depleting.dust.starFormationDustCost = 1.0;
         depleting.dust.starFormationMeanIntervalSeconds = 2.0;
+        // Explicit fixture: exercise multiple reservoirs fading together.
+        depleting.dust.minNebulae = 2;
+        depleting.dust.maxNebulae = 2;
         // Keep the post-depletion collapse running longer than this block so a
         // restart cannot replace the nebulae mid-measurement.
         depleting.cycle.collapseDurationSeconds = 1000.0;

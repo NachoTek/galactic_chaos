@@ -52,13 +52,13 @@ Item {
             var win = makeChooser({
                 mode: "single-window",
                 seed: "9007199254740993",
-                scene: "passage",
+                scene: "survey",
                 density: "12",
                 quality: 1
             })
             tryVerify(function() { return findChild(win, "chooserStartButton") !== null }, 1000)
             compare(win.selectedMode, "single-window")
-            compare(win.selectedScene, "passage")
+            compare(win.selectedScene, "survey")
             compare(win.seedText, "9007199254740993")
             compare(win.densityText, "12")
             compare(win.quality, 1)
@@ -86,7 +86,7 @@ Item {
             closeChooser(win)
         }
 
-        function test_04_mode_and_scene_buttons_select_values() {
+        function test_04_mode_button_selects_single_window_and_retired_scenes_are_gone() {
             var win = makeChooser()
             tryVerify(function() { return findChild(win, "chooserStartButton") !== null }, 1000)
             var single = findChild(win, "chooserModeSingleWindow")
@@ -95,14 +95,11 @@ Item {
             compare(win.selectedMode, "single-window")
             // Selecting Single-window keeps Survey as the default scene.
             compare(win.selectedScene, "survey")
-
-            tryVerify(function() {
-                return findChild(win, "chooserScene-passage") !== null
-            }, 500)
-            var passage = findChild(win, "chooserScene-passage")
-            verify(passage !== null)
-            mouseClick(passage, passage.width / 2, passage.height / 2)
-            compare(win.selectedScene, "passage")
+            verify(findChild(win, "chooserScene-survey") !== null)
+            verify(findChild(win, "chooserScene-passage") === null)
+            verify(findChild(win, "chooserScene-merger") === null)
+            verify(findChild(win, "chooserScene-starburst") === null)
+            verify(findChild(win, "chooserScene-starburst-poor") === null)
 
             win.seedText = "4242"
             win.densityText = "64"
@@ -115,7 +112,7 @@ Item {
             verify(captured !== null)
             compare(captured.mode, "single-window")
             compare(captured.seed, "4242")
-            compare(captured.scene, "passage")
+            compare(captured.scene, "survey")
             compare(captured.density, 64)
             compare(captured.quality, 0)
             closeChooser(win)

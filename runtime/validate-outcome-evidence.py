@@ -310,9 +310,9 @@ def check_scenario_log(check_id, text, errors):
             and "resized Single-window size: expected (1000, 700), got (1000, 700)" in text,
             "Viewer window log lacks the two window assertions and resize result")
     elif check_id == "viewer-cli":
-        add(errors, len(re.findall(r"exit code: expected 2, got 2$", text, re.MULTILINE)) == 4
+        add(errors, len(re.findall(r"exit code: expected 2, got 2$", text, re.MULTILINE)) == 5
             and "--help exit code: expected 0, got 0" in text
-            and len(re.findall(r"includes '.+': expected True, got True$", text, re.MULTILINE)) == 5,
+            and len(re.findall(r"includes '.+': expected True, got True$", text, re.MULTILINE)) == 6,
             "Viewer CLI log lacks the required exit codes and diagnostic results")
 
 

@@ -146,8 +146,8 @@ int main(int argc, char **argv)
     {
         ViewerWorld world(ViewerWorld::Mode::SingleWindow);
         world.setSeed(9721);
-        world.setVisualScene(galactic::VisualScene::Passage, 12);
-        PlaybackReference reference(9721, galactic::VisualScene::Passage, 12);
+        world.setVisualScene(galactic::VisualScene::Survey, 12);
+        PlaybackReference reference(9721, galactic::VisualScene::Survey, 12);
 
         CHECK(world.seekToElapsed(2.5));
         CHECK(waitForSeek(world));
@@ -163,7 +163,7 @@ int main(int argc, char **argv)
         // The reference cannot rewind in place: compare with fresh playback.
         ViewerWorld expected(ViewerWorld::Mode::SingleWindow);
         expected.setSeed(9721);
-        expected.setVisualScene(galactic::VisualScene::Passage, 12);
+        expected.setVisualScene(galactic::VisualScene::Survey, 12);
         for (quint64 i = 0; i < 150; ++i)
             CHECK(expected.stepOnce());
         CHECK(world.objects() == expected.objects());

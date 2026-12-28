@@ -345,6 +345,8 @@ QJsonObject eventLogHeader(const galactic::World &world, quint64 seed,
     header.insert(QStringLiteral("buildRevision"),
                   QStringLiteral(GC_VIEWER_BUILD_REVISION));
     header.insert(QStringLiteral("physicsVersion"), galactic::kPhysicsVersion);
+    header.insert(QStringLiteral("recordRoutineStarEvents"),
+                  world.recordRoutineStarEvents());
     header.insert(QStringLiteral("seed"), seed <= kMaxSafeJsonInteger
                       ? QJsonValue(static_cast<qint64>(seed))
                       : QJsonValue(seedText));
@@ -497,20 +499,22 @@ int ViewerWorld::eventLogGapCount() const { return eventLog_.gapCount(); }
 
 QString ViewerWorld::eventLogError() const { return eventLog_.error(); }
 
+bool ViewerWorld::recordRoutineStarEvents() const { return recordRoutineStarEvents_; }
+
+void ViewerWorld::setRecordRoutineStarEvents(bool enabled)
+{
+    if (recordRoutineStarEvents_ == enabled)
+        return;
+    recordRoutineStarEvents_ = enabled;
+    if (world_)
+        world_->setRecordRoutineStarEvents(enabled);
+    if (seekWorld_)
+        seekWorld_->setRecordRoutineStarEvents(enabled);
+    emit recordRoutineStarEventsChanged();
+}
+
 QString ViewerWorld::sceneName() const
 {
-    switch (visualScene_) {
-    case galactic::VisualScene::Survey:
-        return QStringLiteral("survey");
-    case galactic::VisualScene::Passage:
-        return QStringLiteral("passage");
-    case galactic::VisualScene::Merger:
-        return QStringLiteral("merger");
-    case galactic::VisualScene::Starburst:
-        return QStringLiteral("starburst");
-    case galactic::VisualScene::StarburstPoor:
-        return QStringLiteral("starburst-poor");
-    }
     return QStringLiteral("survey");
 }
 
@@ -570,6 +574,9 @@ void ViewerWorld::regenerate()
                                         *config_)
             : galactic::World::generate(geometry, seed_, *config_))
         : buildSingleWindowWorld(seed_, densityMultiplier_, visualScene_, *config_);
+    // Viewer-owned Worlds use the explicit session recording policy; core,
+    // service and probe Worlds keep the default full event history.
+    world_->setRecordRoutineStarEvents(recordRoutineStarEvents_);
     targetSeconds_ = world_->elapsedSeconds();
     stopTick_ = std::numeric_limits<quint64>::max();
     seekTick_ = world_->tick();
@@ -754,6 +761,9 @@ bool ViewerWorld::seekToTick(quint64 targetTick)
     }
     if (!seekWorld_)
         return false;
+    // A forward seek already copied the current World's policy; a backward
+    // seek regenerates, so apply the persistent Viewer policy here too.
+    seekWorld_->setRecordRoutineStarEvents(recordRoutineStarEvents_);
     eventLog_.beginSeekDrain(*seekWorld_, seekDrain_);
     seekTick_ = seekWorld_->tick();
     seekProgress_ = 0.0;

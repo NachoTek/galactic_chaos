@@ -14,7 +14,8 @@ VIEW_NAME = re.compile(r"[A-Za-z0-9_.-]+")
 
 VISUAL_TESTS = frozenset("""
 installed-visual-smoke render-backgroundlayer render-composition render-composedrenderer
-render-worldview worldservice-dense-frame-parity worldservice-seam
+render-nebula-texture render-nebula-procedural render-worldview
+worldservice-dense-frame-parity worldservice-seam
 """.split())
 NATIVE_TESTS = VISUAL_TESTS | frozenset("""
 appstreamtest world-coordinate render-starlayer render-nebulalayer render-centralmasslayer
@@ -22,17 +23,20 @@ render-framemeter render-mainload render-viewerload viewer-single-window
 viewer-startup-chooser viewer-single-window-playback viewer-single-window-capture
 viewer-single-window-seek viewer-single-window-seek-ui viewer-single-window-events
 viewer-single-window-counters viewer-single-window-counters-overlay
-viewer-single-window-timeline-ui
+viewer-single-window-timeline-ui viewer-deformation-replay
 viewer-object-inspector viewer-single-window-inspector
 viewer-arrangement-behavior viewer-arrangement-integration worldservice-clients-cpp
 qmlbridge-topology qmlbridge-screentopology worldservice-qml-bridge worldservice-benchmark
 worldservice-benchmark-3600 worldservice-speed worldservice-resume worldservice-lifecycle
+worldservice-debris-transport worldservice-deformation-transport
 worldservice-viewer-parity worldservice-topology-defer worldservice-activation
 worldservice-lifecycle-live worldservice-owner-rejection runtime-harness-selftest
 core-walking-skeleton core-world-sizing core-galaxy-swarm core-galaxy-anchors
-core-dust-cycle core-dust-endgame core-dust-pacing core-supernovae core-black-holes
-core-black-hole-growth core-galaxy-collisions core-speed-control core-cycle-phases
-core-cycle-restart
+core-dust-cycle core-nebula-appearance core-dust-endgame core-dust-pacing
+core-stellar-mergers core-supernovae core-black-holes core-event-horizon
+core-horizon-matter core-tidal-stripping core-tidal-survey core-tidal-deformation
+core-black-hole-growth core-galaxy-collisions core-central-mass-collapse
+core-black-hole-coalescence core-speed-control core-cycle-phases core-cycle-restart
 """.split())
 
 

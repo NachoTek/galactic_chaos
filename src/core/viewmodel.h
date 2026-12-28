@@ -57,6 +57,11 @@ struct RenderObject {
     double diffuseRadius = 0.0;
     std::array<double, 3> diffuseColor{1.0, 1.0, 1.0};
     bool textured = false;
+    // Procedural Nebula appearance (RenderKind::Nebula only). The full-width
+    // seed selects the cached texture; rotation is derived from that seed.
+    int nebulaType = 0;
+    std::uint64_t nebulaSeed = 0;
+    double nebulaRotation = 0.0;
     std::optional<GalaxyLight> galaxyLight;
     // Visible tidal deformation (#82). A body near a black hole stretches
     // toward it (stretch >= 1) and narrows across that direction (narrow <= 1).

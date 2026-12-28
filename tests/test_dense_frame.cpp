@@ -213,6 +213,9 @@ int main(int argc, char **argv)
         expectedNebula.insert(QStringLiteral("g"), 0.45);
         expectedNebula.insert(QStringLiteral("b"), 0.85);
         expectedNebula.insert(QStringLiteral("textured"), true);
+        expectedNebula.insert(QStringLiteral("nebulaType"), 0);
+        expectedNebula.insert(QStringLiteral("nebulaSeed"), QStringLiteral("0"));
+        expectedNebula.insert(QStringLiteral("nebulaRotation"), 0.0);
 
         QVariantMap expectedRemnant;
         expectedRemnant.insert(QStringLiteral("id"), QStringLiteral("4"));

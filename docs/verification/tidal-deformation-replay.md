@@ -4,7 +4,9 @@ This note records the exact inputs for the visible spaghettification change
 (`stretch` toward a black hole, `narrow` across that axis). The deformation is
 a render-only projection of the same tidal field used by #81: the World state,
 ordered events, horizon capture, and black-hole coalescence behavior are
-unchanged. `kPhysicsVersion` therefore remains `3`.
+unchanged. `kPhysicsVersion` was `3` when these inputs were recorded; it is
+`4` after the seeded Nebula count and appearance decision (ADR-0010), and the
+replay below still reproduces unchanged on `4`.
 
 ## Production Viewer and installed Survey replay
 
@@ -15,7 +17,7 @@ unchanged. `kPhysicsVersion` therefore remains `3`.
 | Density | `1200` |
 | View / World | one 1920×1080 output, 1× zoom (`WorldGeometry::rectangle(1920, 1080)`) |
 | Quality | `0` |
-| Physics version | `3` |
+| Physics version | `3` (recorded baseline; `4` current) |
 
 The same inputs run in the Single-window Viewer and in the installed Survey
 wallpaper (both take the shared core Frame through the dense Frame path). Exact

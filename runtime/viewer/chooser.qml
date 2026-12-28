@@ -26,9 +26,7 @@ Window {
     })
     property var initialOptions: typeof viewerInitialOptions !== "undefined"
             && viewerInitialOptions !== null ? viewerInitialOptions : defaults
-    readonly property var scenes: [
-        "survey", "passage", "merger", "starburst", "starburst-poor"
-    ]
+    readonly property var scenes: ["survey"]
 
     property alias seedText: seedInput.text
     property alias densityText: densityInput.text
@@ -242,42 +240,14 @@ Window {
                     border.color: win.selectedScene === "survey" ? "#ffd66b" : "#2b4a6f"
                     onClicked: win.selectedScene = "survey"
                 }
-                PanelButton {
-                    objectName: "chooserScene-passage"
-                    width: 98
-                    label: "Passage"
-                    border.color: win.selectedScene === "passage" ? "#ffd66b" : "#2b4a6f"
-                    onClicked: win.selectedScene = "passage"
-                }
-                PanelButton {
-                    objectName: "chooserScene-merger"
-                    width: 98
-                    label: "Merger"
-                    border.color: win.selectedScene === "merger" ? "#ffd66b" : "#2b4a6f"
-                    onClicked: win.selectedScene = "merger"
-                }
-                PanelButton {
-                    objectName: "chooserScene-starburst"
-                    width: 98
-                    label: "Starburst"
-                    border.color: win.selectedScene === "starburst" ? "#ffd66b" : "#2b4a6f"
-                    onClicked: win.selectedScene = "starburst"
-                }
-                PanelButton {
-                    objectName: "chooserScene-starburst-poor"
-                    width: 98
-                    label: "Starburst poor"
-                    border.color: win.selectedScene === "starburst-poor" ? "#ffd66b" : "#2b4a6f"
-                    onClicked: win.selectedScene = "starburst-poor"
-                }
             }
             Text {
                 width: parent.width
                 wrapMode: Text.WordWrap
                 color: "#5f7d9c"
                 font.pixelSize: 11
-                text: "Survey is the default Single-window scene and the opening "
-                      + "Big Bang view."
+                text: "Survey is the only scene. It opens with the Big Bang; "
+                      + "encounters, mergers and Starbursts are ordinary seeded Runs."
             }
 
             Text {

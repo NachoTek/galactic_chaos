@@ -13,15 +13,29 @@
 
 namespace galactic {
 
+// Nebula type: a family of procedural gas-and-dust structures. Every type is
+// eligible on every draw, so types may repeat or be absent in a Cycle.
+enum class NebulaType : std::uint8_t {
+    EmissionFront = 0,
+    ReflectionSheet = 1,
+    BipolarShell = 2,
+};
+
+// Per-Nebula opening timing, in simulation seconds.
+inline constexpr double kNebulaEntranceDurationSeconds = 2.8;
+inline constexpr double kNebulaMaxEntranceDelaySeconds = 0.35;
+
 // Dust knobs. Dust amounts are in abstract mass units; one star formation
 // spends starFormationDustCost units from a single nebula.
 struct DustConfig {
     // Dust mass per logical pixel squared of World area.
     double dustPerLogicalPixelSquared = 1.0 / 2000.0;
-    // Number of nebulae per logical pixel squared of World area.
+    // Legacy area-density knob retained for configuration compatibility. The
+    // seeded Nebula count is now drawn uniformly from [minNebulae, maxNebulae]
+    // (one, two or three with equal probability under the shipped defaults).
     double nebulaePerLogicalPixelSquared = 1.0 / 1200000.0;
     std::uint64_t minNebulae = 1;
-    std::uint64_t maxNebulae = 32;
+    std::uint64_t maxNebulae = 3;
     // Dust spent to form one star. When a nebula holds less than this, its
     // remaining dust still forms one last (lighter) star, so no dust is
     // stranded below the formation cost.
@@ -94,6 +108,14 @@ struct Nebula {
     // normalized so the sum of all cell areas equals the cloud disk area.
     std::vector<std::uint64_t> dustCoverageBits;
     double dustCoverageSampleScale = 0.0;
+    // Procedural appearance, derived from the Cycle seed and this Nebula's
+    // identity without touching the physics RNG. The full 64-bit seed selects
+    // the type, silhouette and parameters.
+    NebulaType appearanceType = NebulaType::EmissionFront;
+    std::uint64_t appearanceSeed = 0;
+    // First Nebula starts at the opening Tick; others follow within
+    // kNebulaMaxEntranceDelaySeconds.
+    double entranceDelay = 0.0;
     // This nebula already condensed into a new galaxy (#27).
     bool galaxySeeded = false;
     // Absolute simulation times, both zero outside a Starburst.

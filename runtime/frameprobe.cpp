@@ -41,6 +41,7 @@
 #include "core/viewmodel.h"
 #include "core/visualscene.h"
 
+#include "render/nebulatexture.h"
 #include "worldserviceclient.h"
 #include "worldservice/simhost.h"
 
@@ -196,7 +197,7 @@ void usage(const char *argv0)
         "          [--outputs N] [--quality 0|1|2] [--auto] [--multiply N]\n"
         "          [--warmup S] [--duration S] [--label NAME] [--raw-dir DIR]\n"
         "          [--animate [--animate-seed N] [--animate-speed F] [--animate-hz N]]\n"
-        "          [--publish-only] [--visual-density N] [--scene survey|passage|merger|starburst|starburst-poor]\n",
+        "          [--publish-only] [--visual-density N] [--scene survey]\n",
         argv0);
 }
 
@@ -256,9 +257,8 @@ bool parseArgs(int argc, char **argv, Options *opt, QString *error)
         *error = "--outputs must be >= 1";
         return false;
     }
-    if ((!opt->animate && (opt->visualDensity > 0 || opt->publishOnly))
-        || (opt->scene != galactic::VisualScene::Survey && opt->visualDensity == 0)) {
-        *error = "prototype measurement requires --animate and an encounter needs --visual-density";
+    if (!opt->animate && (opt->visualDensity > 0 || opt->publishOnly)) {
+        *error = "prototype measurement requires --animate";
         return false;
     }
     if (opt->animate && (opt->animateHz < 1 || opt->animateHz > 240)) {
@@ -559,6 +559,8 @@ int runMeasure(int argc, char **argv)
     std::fflush(stderr);
 
     QQmlEngine engine;
+    engine.addImageProvider(QStringLiteral("galacticchaos-nebula"),
+                            new gc::NebulaTextureProvider);
     QList<QQuickView *> views;
     QList<Recorder *> recorders;
     QElapsedTimer clock;

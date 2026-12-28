@@ -10,11 +10,14 @@
 //        galactic-chaos-viewer --layout FILE [--seed N] [--qml FILE]
 //        galactic-chaos-viewer --single-window [--seed N] [--scene NAME]
 //                              [--density N] [--qml FILE]
+//        add --record-routine-star-events to record routine Star life-cycle
+//        events in the event log and Timeline (off by default).
 //
 // With neither --single-window nor --layout (and no --qml test override) the
 // Viewer opens the startup chooser prefilled with the supplied run settings.
 #include "core/visualscene.h"
 #include "render/densestarfield.h"
+#include "render/nebulatexture.h"
 #include "viewer_capture.h"
 #include "viewerworld.h"
 #include "viewer_main.h"
@@ -74,13 +77,15 @@ class ViewerLauncher : public QObject
 public:
     ViewerLauncher(QQmlApplicationEngine *engine, const QString &arrangementQml,
                    const QString &singleWindowQml, const QSize &workArea,
-                   bool qualityExplicit, QObject *parent = nullptr)
+                   bool qualityExplicit, bool recordRoutineStarEvents,
+                   QObject *parent = nullptr)
         : QObject(parent)
         , engine_(engine)
         , arrangementQml_(arrangementQml)
         , singleWindowQml_(singleWindowQml)
         , workArea_(workArea)
         , qualityExplicit_(qualityExplicit)
+        , recordRoutineStarEvents_(recordRoutineStarEvents)
     {
     }
 
@@ -117,6 +122,7 @@ public:
         }
 
         auto *world = new ViewerWorld(worldMode, engine_);
+        world->setRecordRoutineStarEvents(recordRoutineStarEvents_);
         world->setSeed(seed);
         world->setVisualScene(scene, density);
         const int effectiveQuality = density > 0 || qualityExplicit_ ? quality : -1;
@@ -157,6 +163,7 @@ private:
     QString singleWindowQml_;
     QSize workArea_;
     bool qualityExplicit_ = false;
+    bool recordRoutineStarEvents_ = false;
 };
 
 int runViewerApplication(int argc, char *argv[],
@@ -200,18 +207,26 @@ int runViewerApplication(int argc, char *argv[],
         QStringLiteral("Prototype Star density multiplier (0 uses the baseline)."),
         QStringLiteral("0-1200"), QString::number(galactic::kDefaultVisualDensity));
     const QCommandLineOption sceneOption(QStringLiteral("scene"),
-        QStringLiteral("Prototype scene: survey, passage, merger, starburst, or starburst-poor."),
+        QStringLiteral("Scene: survey (the only scene; legacy scripted presets are retired)."),
         QStringLiteral("name"), QStringLiteral("survey"));
     const QCommandLineOption qualityOption(QStringLiteral("quality"),
         QStringLiteral("Prototype quality (0 full, 1 balanced, 2 low, -1 adaptive)."),
         QStringLiteral("level"), QStringLiteral("0"));
+    const QCommandLineOption recordRoutineStarEventsOption(
+        QStringLiteral("record-routine-star-events"),
+        QStringLiteral("Record routine individual Star formation, capture, fling "
+                       "and consumption events (default off to reduce load). "
+                       "Does not change physics, statistics or orbits."));
     parser.addOptions({layoutOption, singleWindowOption, seedOption, qmlOption,
-                       densityOption, sceneOption, qualityOption});
+                       densityOption, sceneOption, qualityOption,
+                       recordRoutineStarEventsOption});
     parser.process(app);
 
     const bool singleWindowFlag = parser.isSet(singleWindowOption);
     const bool layoutFlag = parser.isSet(layoutOption);
     const bool qmlFlag = parser.isSet(qmlOption);
+    const bool recordRoutineStarEvents =
+        parser.isSet(recordRoutineStarEventsOption);
     if (singleWindowFlag && layoutFlag) {
         std::fprintf(stderr, "viewer: --layout cannot be combined with --single-window\n");
         return 2;
@@ -263,8 +278,11 @@ int runViewerApplication(int argc, char *argv[],
         initial.insert(QStringLiteral("quality"), quality);
 
         QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("galacticchaos-nebula"),
+                                new gc::NebulaTextureProvider);
         ViewerLauncher launcher(&engine, arrangementQml, singleWindowQml,
-                                workArea, qualityExplicit);
+                                workArea, qualityExplicit,
+                                recordRoutineStarEvents);
         engine.rootContext()->setContextProperty(QStringLiteral("viewerInitialOptions"),
                                                  initial);
         engine.rootContext()->setContextProperty(QStringLiteral("viewerLauncher"),
@@ -292,6 +310,7 @@ int runViewerApplication(int argc, char *argv[],
 
     ViewerWorld world(singleWindow ? ViewerWorld::Mode::SingleWindow
                                    : ViewerWorld::Mode::Arrangement);
+    world.setRecordRoutineStarEvents(recordRoutineStarEvents);
     if (layoutFlag) {
         const QString layoutArg = parser.value(layoutOption);
         const QString error = world.loadLayout(resolveLayoutArg(layoutArg, world, qmlPath));
@@ -311,6 +330,8 @@ int runViewerApplication(int argc, char *argv[],
     world.setVisualScene(scene, density);
 
     QQmlApplicationEngine engine;
+    engine.addImageProvider(QStringLiteral("galacticchaos-nebula"),
+                            new gc::NebulaTextureProvider);
     engine.rootContext()->setContextProperty(QStringLiteral("viewerWorld"), &world);
     engine.rootContext()->setContextProperty(QStringLiteral("viewerCapture"), &capture);
     engine.rootContext()->setContextProperty(QStringLiteral("viewerQuality"),

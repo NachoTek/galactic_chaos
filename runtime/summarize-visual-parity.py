@@ -21,6 +21,8 @@ def require(condition, message):
 
 
 def summarize(path, scene, outputs):
+    # passage/merger remain only to summarize archived pre-v4 evidence;
+    # those scripted presets are retired from the active service.
     publications = {}
     cycles = {}
     paints = defaultdict(list)

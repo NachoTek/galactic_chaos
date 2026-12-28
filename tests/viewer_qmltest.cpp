@@ -1,4 +1,5 @@
 #include "core/visualscene.h"
+#include "render/nebulatexture.h"
 #include "viewer_capture.h"
 #include "viewerworld.h"
 
@@ -121,6 +122,8 @@ public:
 public Q_SLOTS:
     void qmlEngineAvailable(QQmlEngine *engine)
     {
+        engine->addImageProvider(QStringLiteral("galacticchaos-nebula"),
+                                 new gc::NebulaTextureProvider);
         auto *world = new ViewerWorld(ViewerWorld::Mode::SingleWindow, engine);
         world->setVisualScene(galactic::VisualScene::Survey, 0);
         engine->rootContext()->setContextProperty(QStringLiteral("viewerWorld"), world);

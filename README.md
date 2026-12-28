@@ -51,12 +51,12 @@ window it renders into.
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build -j"$(nproc)"
-ctest --test-dir build --output-on-failure     # 69/69 on a Plasma host, 67/67 on Plasma-free CI
+ctest --test-dir build --output-on-failure     # 72/72 on a Plasma host, 70/70 on Plasma-free CI
 ```
 
-The host test count is 69 because `render-mainload` (package-root QML load, needs
+The host test count is 72 because `render-mainload` (package-root QML load, needs
 the Plasma QML module) and ECM's `appstreamtest` are registered only where Plasma
-and appstream are installed; CI registers 67. Neither count is meant to change
+and appstream are installed; CI registers 70. Neither count is meant to change
 silently: `ci.yml` guards the list.
 
 ## Install
@@ -204,17 +204,20 @@ galactic-chaos-worldservice --topology-json \
 Common flags: `--seed`, `--speed`, `--publish-hz`, `--log-ticks`,
 `--default-topology` (test/benchmark fixture only, never a silent fallback).
 
-The activated service defaults to the Viewer's survey with seed 24301 and
-density 1200× (41,472 initial Stars on one 1920×1080 output, capped at 84,000).
-The wallpaper uses the same native Qt Quick Star batch as the Viewer and
-loads the bundled Galaxy, Nebula and deep-field textures from its package.
-For a disposable session, the service accepts the Viewer's `--scene survey|passage|merger`,
-`--seed N` and `--density N` arguments. Use `--density 0` for the earlier
-sparse survey. The dense service defaults to a 5 Hz publication target and
-retains four published deltas. The wallpaper receives native Star points and
-the objects used by its Canvas layers. The full Snapshot and QueryDelta
-methods remain available to other clients.
-`--publish-hz` overrides the target for measurements.
+The activated service defaults to Survey at density 1200× (41,472 initial
+Stars on one 1920×1080 output, capped at 84,000). The Viewer defaults to seed
+24301 for repeatable runs.
+The wallpaper uses the same native Qt Quick Star batch as the Viewer, loads the
+packaged Galaxy and deep-field textures, and generates seeded Nebula textures
+procedurally. For a disposable session, the service accepts the Viewer's
+`--scene survey`, `--seed N` and `--density N` arguments. Survey is the only
+scene; the scripted Passage, Merger, Starburst and Starburst-poor presets are
+retired. Use `--density 0` for the earlier sparse survey. The dense service
+defaults to a 5 Hz publication target and retains four published deltas. The
+wallpaper receives native Star points and the objects used by its Canvas
+layers. The full Snapshot and QueryDelta methods remain available to other
+clients. A normally launched service without an explicit seed selects and logs
+a fresh seed. `--publish-hz` overrides the target for measurements.
 
 ## Verify
 

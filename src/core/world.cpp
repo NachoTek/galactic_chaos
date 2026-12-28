@@ -75,6 +75,35 @@ Vec2 unitFromAngle(double angle)
     return {std::cos(angle), std::sin(angle)};
 }
 
+std::uint64_t splitMix64(std::uint64_t x)
+{
+    x += 0x9e3779b97f4a7c15ULL;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+    return x ^ (x >> 31);
+}
+
+// Appearance and Nebula-count decisions use their own derived streams, never
+// the physics Rng. Changing a visual parameter must not shift any physics draw.
+std::uint64_t nebulaDerivedSeed(std::uint64_t cycleSeed, std::uint64_t nebulaId,
+                                std::uint64_t salt)
+{
+    return splitMix64(splitMix64(cycleSeed ^ salt) + nebulaId * 0x9e3779b97f4a7c15ULL);
+}
+
+std::uint64_t uniformBounded(Rng &rng, std::uint64_t range)
+{
+    if (range <= 1) {
+        return 0;
+    }
+    const std::uint64_t threshold = (std::uint64_t(0) - range) % range;
+    std::uint64_t value = rng.nextU64();
+    while (value < threshold) {
+        value = rng.nextU64();
+    }
+    return value % range;
+}
+
 // --- Procedural filler distributions (#5) ---------------------------------
 
 GalaxyMorphology sampleFillerMorphology(Rng &rng)
@@ -828,9 +857,15 @@ void World::placeNebulae()
     const double dustTotal = std::max(std::round(rawDust), 1.0);
     initialDust_ = dustTotal;
 
-    std::uint64_t count = static_cast<std::uint64_t>(std::llround(area * config_.dust.nebulaePerLogicalPixelSquared));
-    count = std::max(count, config_.dust.minNebulae);
-    count = std::min(count, config_.dust.maxNebulae);
+    // A dust-bearing World draws one, two or three Nebulae with equal
+    // probability from the Cycle seed. Explicit fixtures (min == max, or a
+    // narrower explicit range) preserve the requested count. The draw uses a
+    // derived stream, leaving the physics RNG untouched.
+    const std::uint64_t minCount = std::min(config_.dust.minNebulae, config_.dust.maxNebulae);
+    const std::uint64_t maxCount = std::max(config_.dust.minNebulae, config_.dust.maxNebulae);
+    const std::uint64_t span = maxCount - minCount + 1;
+    Rng countRng(nebulaDerivedSeed(seed_, 0, 0x6e6562756c61ULL));
+    const std::uint64_t count = minCount + uniformBounded(countRng, span);
     if (count == 0) {
         return;
     }
@@ -863,6 +898,30 @@ void World::placeNebulae()
         nebula.position.y = std::clamp(nebula.position.y, bounds.minY, bounds.maxY);
 
         nebula.radius = baseRadius * rng_.range(0.7, 1.3);
+
+        // Appearance is deterministic from the Cycle seed and Nebula identity
+        // (its id), independent of the physics stream. Every type is eligible
+        // on every draw, so types may repeat within one Cycle.
+        const std::uint64_t appearanceSeed =
+            nebulaDerivedSeed(seed_, nebula.id, 0x617070656172ULL);
+        nebula.appearanceSeed = appearanceSeed;
+        Rng appearanceRng(appearanceSeed);
+        nebula.appearanceType = static_cast<NebulaType>(
+            uniformBounded(appearanceRng, 3));
+        if (i == 0) {
+            nebula.entranceDelay = 0.0;
+        } else {
+            const std::uint64_t delayBits = splitMix64(appearanceSeed ^ 0x64656c6179ULL);
+            const double u = static_cast<double>(delayBits >> 11)
+                * (1.0 / 9007199254740992.0);
+            // Distinct strata keep the seeded start times strictly ordered
+            // and inside the <= 0.35 s opening window.
+            const double strata = (static_cast<double>(i) - 1.0 + 0.12 + 0.76 * u)
+                / static_cast<double>(count - 1);
+            nebula.entranceDelay = std::clamp(strata, 0.0, 1.0)
+                * kNebulaMaxEntranceDelaySeconds;
+        }
+
         if (i + 1 == count) {
             nebula.dust = std::max(dustTotal - assigned, 0.0);
         } else {
@@ -1022,7 +1081,7 @@ void World::formStar(Nebula &nebula, bool starburst)
     ++starsFormed_;
 
     Event formed{EventKind::StarFormed, tick_, star.id, star.position.x, star.position.y, star.mass, 0.0};
-    events_.push_back(formed);
+    appendEvent(formed);
 
     if (nebula.dust <= 1e-9 && !nebula.depletedReported) {
         nebula.depletedReported = true;
@@ -1132,8 +1191,10 @@ bool World::spawnGalaxyFromNebula(std::size_t nebulaIndex)
 
 namespace {
 
-// Flag stars an encounter has unbound, emitting exactly one event per star.
-void markFlungStars(Galaxy &galaxy, std::uint64_t tick, std::vector<Event> &events, double stars, bool inertial)
+// Flag stars an encounter has unbound, emitting exactly one event per star
+// when the World's recording policy retains routine Star events.
+void markFlungStars(Galaxy &galaxy, std::uint64_t tick, std::vector<Event> &events,
+                    double stars, bool inertial, bool recordRoutineStarEvents)
 {
     const double gm = kGravitationalConstant * galaxy.central.mass;
     for (Star &star : galaxy.stars) {
@@ -1148,8 +1209,10 @@ void markFlungStars(Galaxy &galaxy, std::uint64_t tick, std::vector<Event> &even
             continue;
         }
         star.flung = true;
-        events.push_back(Event{EventKind::StarFlung, tick, star.id, star.position.x, star.position.y,
-                               star.mass, 0.0});
+        if (recordRoutineStarEvents) {
+            events.push_back(Event{EventKind::StarFlung, tick, star.id, star.position.x,
+                                   star.position.y, star.mass, 0.0});
+        }
     }
 }
 
@@ -1193,7 +1256,8 @@ void applyTide(Galaxy &host, const Galaxy &visitor, double softening, double tim
 // than the old orbit. The energy margin prevents repeated swaps in overlap.
 // Compare binding in each centre's rest frame.
 void captureStars(Galaxy &host, Galaxy &visitor, std::uint64_t tick, std::vector<Event> &events,
-                  double hostStars, double visitorStars, bool inertial)
+                  double hostStars, double visitorStars, bool inertial,
+                  bool recordRoutineStarEvents)
 {
     const double reachSquared = visitor.radius * visitor.radius;
     auto remaining = std::remove_if(host.stars.begin(), host.stars.end(), [&](const Star &star) {
@@ -1222,8 +1286,11 @@ void captureStars(Galaxy &host, Galaxy &visitor, std::uint64_t tick, std::vector
             captured.velocity = velocity;
         captured.flung = false;
         visitor.stars.push_back(captured);
-        events.push_back(Event{EventKind::StarCaptured, tick, captured.id, captured.position.x,
-                               captured.position.y, captured.mass, 0.0});
+        if (recordRoutineStarEvents) {
+            events.push_back(Event{EventKind::StarCaptured, tick, captured.id,
+                                   captured.position.x, captured.position.y, captured.mass,
+                                   0.0});
+        }
         return true;
     });
     host.stars.erase(remaining, host.stars.end());
@@ -1387,8 +1454,10 @@ void World::stepGalaxyDynamics(double dtSeconds)
                     }
                     coalesced = horizonContact;
                 }
-                markFlungStars(a, tick_, events_, stars[i], physical);
-                markFlungStars(b, tick_, events_, stars[j], physical);
+                markFlungStars(a, tick_, events_, stars[i], physical,
+                               recordRoutineStarEvents_);
+                markFlungStars(b, tick_, events_, stars[j], physical,
+                               recordRoutineStarEvents_);
 
                 if (centralCentralHorizonContact) {
                     // Both Galaxies keep their own integrated motion and Stars
@@ -1409,8 +1478,10 @@ void World::stepGalaxyDynamics(double dtSeconds)
                     stars[i] += stars[j];
                     removed[j] = 1;
                 } else if (!pendingCentralMerge[i] && !pendingCentralMerge[j]) {
-                    captureStars(a, b, tick_, events_, stars[i], stars[j], physical);
-                    captureStars(b, a, tick_, events_, stars[j], stars[i], physical);
+                    captureStars(a, b, tick_, events_, stars[i], stars[j], physical,
+                                 recordRoutineStarEvents_);
+                    captureStars(b, a, tick_, events_, stars[j], stars[i], physical,
+                                 recordRoutineStarEvents_);
                 }
             }
         }
@@ -2411,8 +2482,8 @@ void World::stepBlackHoles(double dtSeconds,
                 feedCentralMeal(*hit.galaxy, star.mass, config_.blackHoleMaxGainPerMeal);
             }
             ++starsConsumed_;
-            events_.push_back(Event{EventKind::StarConsumed, tick_, star.id, capturePoint.x,
-                                    capturePoint.y, star.mass, hit.radius});
+            appendEvent(Event{EventKind::StarConsumed, tick_, star.id, capturePoint.x,
+                              capturePoint.y, star.mass, hit.radius});
             tidalStates_.erase(star.id);
         }
         if (anyEaten) {
@@ -2724,9 +2795,9 @@ void World::reconcileHorizonContainment()
                 }
                 target->radius = blackHoleHorizonRadius(target->mass, config_);
                 ++starsConsumed_;
-                events_.push_back(Event{EventKind::StarConsumed, tick_, star.id,
-                                        capturePoint.x, capturePoint.y, star.mass,
-                                        captureRadius});
+                appendEvent(Event{EventKind::StarConsumed, tick_, star.id,
+                                  capturePoint.x, capturePoint.y, star.mass,
+                                  captureRadius});
                 tidalStates_.erase(star.id);
                 changed = true;
             }
@@ -3556,8 +3627,8 @@ void World::stepStarMergers(double dtSeconds)
             events_.push_back(Event{EventKind::StarMerged, tick_, product.id, position.x, position.y,
                                     combinedMass, separation});
             if (ejected) {
-                events_.push_back(Event{EventKind::StarFlung, tick_, product.id, position.x, position.y,
-                                        combinedMass, 0.0});
+                appendEvent(Event{EventKind::StarFlung, tick_, product.id, position.x,
+                                  position.y, combinedMass, 0.0});
             }
 
             if (entry.galaxy == otherEntry.galaxy) {
@@ -3713,6 +3784,14 @@ void World::step(double dtSeconds)
     trimEvents();
 }
 
+void World::appendEvent(const Event &event)
+{
+    if (!recordRoutineStarEvents_ && isRoutineStarEventKind(event.kind)) {
+        return;
+    }
+    events_.push_back(event);
+}
+
 void World::trimEvents()
 {
     if (events_.size() > kMaxEventLogEntries) {
@@ -3752,6 +3831,7 @@ void World::restartUniverse()
     const std::uint64_t carriedCount = eventsAppended_;
 
     World fresh = generate(geometry_, nextSeed, config_);
+    fresh.recordRoutineStarEvents_ = recordRoutineStarEvents_;
     fresh.tick_ = keepTick;
     fresh.elapsed_ = keepElapsed;
     fresh.cycle_ = continued;
@@ -3905,6 +3985,9 @@ std::uint64_t World::stateDigest() const
         hash = fnvMixDouble(hash, nebula.radius);
         hash = fnvMixDouble(hash, nebula.dust);
         hash = fnvMixDouble(hash, nebula.initialDust);
+        hash = fnvMixU64(hash, static_cast<std::uint64_t>(nebula.appearanceType));
+        hash = fnvMixU64(hash, nebula.appearanceSeed);
+        hash = fnvMixDouble(hash, nebula.entranceDelay);
         hash = fnvMixU64(hash, nebula.depletedReported ? 1u : 0u);
         hash = fnvMixU64(hash, nebula.galaxySeeded ? 1u : 0u);
         hash = fnvMixDouble(hash, nebula.starburstEndsAt);

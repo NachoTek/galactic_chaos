@@ -76,6 +76,12 @@ int main()
     constexpr std::uint64_t kTick = 3000;
     const WorldGeometry geometry = WorldGeometry::rectangle(1920, 1080);
 
+    VisualScene parsedScene = VisualScene::Survey;
+    CHECK(parseVisualScene("survey", parsedScene));
+    CHECK(parsedScene == VisualScene::Survey);
+    for (const char *retired : {"passage", "merger", "starburst", "starburst-poor"})
+        CHECK(!parseVisualScene(retired, parsedScene));
+
     World world = makeVisualWorld(geometry, kSeed, kDensity, VisualScene::Survey);
     World replay = makeVisualWorld(geometry, kSeed, kDensity, VisualScene::Survey);
     CHECK(world.galaxies().size() == 5);

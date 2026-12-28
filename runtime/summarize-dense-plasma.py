@@ -67,6 +67,8 @@ def load_run(evidence, outputs):
 
 
 def main(evidence, scene, outputs, run):
+    # passage/merger remain only to summarize archived pre-v4 evidence;
+    # those scripted presets are retired from the active service.
     first_tick, end_tick = {"survey": (240, 1200), "passage": (240, 1680),
                             "merger": (1800, 3840)}[scene]
     timing = evidence / "timing"

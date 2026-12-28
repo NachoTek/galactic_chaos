@@ -16,6 +16,14 @@ include(KDEInstallDirs6)
 include(KDECMakeSettings)
 set(CMAKE_AUTOMOC ON)
 find_package(Qt6 REQUIRED COMPONENTS Core DBus Qml Quick QuickTest)
+# Procedural Nebula texture generator and QML image provider, shared by the
+# wallpaper plugin and the Viewer so both render the same seeded appearances.
+add_library(galacticchaos-nebula STATIC
+    src/render/nebulatexture.cpp
+    src/render/nebulatexture.h)
+set_target_properties(galacticchaos-nebula PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(galacticchaos-nebula PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(galacticchaos-nebula PUBLIC galactic-core Qt6::Gui Qt6::Quick)
 # The WorldService QObject as a static library, linked by the service binary
 # and adapter-level tests that drive it directly.
 add_library(galacticchaos-service STATIC
@@ -47,6 +55,13 @@ foreach(_render_test starlayer nebulalayer centralmasslayer framemeter compositi
                      -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml-components/tst_${_render_test}.qml
                      -platform offscreen)
 endforeach()
+# Procedural Nebula texture generator + provider cache reuse.
+add_executable(nebula-texture-test tests/test_nebula_texture.cpp)
+target_include_directories(nebula-texture-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/core)
+target_link_libraries(nebula-texture-test PRIVATE galacticchaos-nebula Qt6::Core Qt6::Gui Qt6::Quick)
+target_compile_features(nebula-texture-test PRIVATE cxx_std_17)
+add_test(NAME render-nebula-texture COMMAND nebula-texture-test)
+
 # Package-root composition smoke test: main.qml (WallpaperItem) loads offscreen
 # with the four-layer ComposedRenderer. It loads the build-tree mirror of the
 # installed package ($BUILD/package), which carries the bundled
@@ -91,7 +106,8 @@ add_test(NAME worldservice-seam
 # ctest (it needs a display and a fixture; see runtime/measure-paced-frames.sh).
 add_executable(galactic-chaos-frame-probe runtime/frameprobe.cpp)
 target_link_libraries(galactic-chaos-frame-probe PRIVATE
-    galacticchaos-qmlbridge galacticchaos-simhost Qt6::Core Qt6::DBus Qt6::Gui Qt6::Qml Qt6::Quick)
+    galacticchaos-qmlbridge galacticchaos-simhost galacticchaos-nebula
+    Qt6::Core Qt6::DBus Qt6::Gui Qt6::Qml Qt6::Quick)
 # Virtual-desktop viewer (dev tool, not installed, not a ctest): one normal
 # window hosting the SHIPPED composition per Virtual output of a user-arranged
 # topology, against an in-process World on the shipped ~30 Hz publish cadence.
@@ -122,7 +138,7 @@ add_executable(galactic-chaos-viewer
     runtime/viewer/viewer_capture.cpp
     runtime/viewer/viewer_capture.h)
 target_link_libraries(galactic-chaos-viewer PRIVATE
-    galacticchaos-simhost Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick)
+    galacticchaos-simhost galacticchaos-nebula Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick)
 # Default viewer QML location, resolved at build time so the binary runs from
 # any working directory (--qml overrides).
 target_compile_definitions(galactic-chaos-viewer PRIVATE
@@ -145,7 +161,7 @@ add_executable(viewer-startup-production
     runtime/viewer/viewer_capture.h)
 target_include_directories(viewer-startup-production PRIVATE runtime/viewer)
 target_link_libraries(viewer-startup-production PRIVATE
-    galacticchaos-simhost Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick)
+    galacticchaos-simhost galacticchaos-nebula Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick)
 target_compile_definitions(viewer-startup-production PRIVATE
     GC_VIEWER_QML="${CMAKE_CURRENT_SOURCE_DIR}/runtime/viewer/viewer.qml"
     GC_VIEWER_SINGLEWINDOW_QML="${CMAKE_CURRENT_SOURCE_DIR}/runtime/viewer/singlewindow.qml"
@@ -157,11 +173,14 @@ add_executable(viewer-qmltest tests/viewer_qmltest.cpp
     runtime/viewer/viewerworld.cpp runtime/viewer/viewerworld.h
     runtime/viewer/viewer_capture.cpp runtime/viewer/viewer_capture.h)
 target_include_directories(viewer-qmltest PRIVATE runtime/viewer)
-target_link_libraries(viewer-qmltest PRIVATE galacticchaos-simhost Qt6::Gui Qt6::Qml Qt6::QuickTest)
+target_link_libraries(viewer-qmltest PRIVATE galacticchaos-simhost galacticchaos-nebula Qt6::Gui Qt6::Qml Qt6::QuickTest)
 target_compile_definitions(viewer-qmltest PRIVATE
     GC_VIEWER_BUILD_REVISION="${GC_VIEWER_BUILD_REVISION}")
 add_test(NAME render-backgroundlayer COMMAND viewer-qmltest
     -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml-components/tst_backgroundlayer.qml
+    -platform offscreen)
+add_test(NAME render-nebula-procedural COMMAND viewer-qmltest
+    -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml-components/tst_nebulalayerprocedural.qml
     -platform offscreen)
 # Single-window mode (ADR-0007): projection, controls and World continuity
 # over the real ViewerWorld engine.

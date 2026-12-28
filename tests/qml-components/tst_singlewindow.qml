@@ -302,7 +302,8 @@ Item {
             verify(legendText.text.indexOf("Space") >= 0, "legend shows pause/resume")
             verify(legendText.text.indexOf("step") >= 0, "legend shows single step")
             verify(legendText.text.indexOf("speed") >= 0, "legend shows speed")
-            verify(legendText.text.indexOf("seed") >= 0, "legend shows seed entry")
+            verify(legendText.text.indexOf("S/N seed") >= 0,
+                   "legend shows both seed entry shortcuts")
         }
 
         function test_11_seed_entry_hotkey_applies_exact_seed_paused_at_zero() {
@@ -312,8 +313,10 @@ Item {
             compare(viewerWorld.tick, 0)
             compare(viewerWorld.paused, true)
 
-            keyClick(Qt.Key_S)
-            verify(view.seedEntryOpen, "S opens seed entry")
+            // N is the discoverable alias for opening seed entry and starts
+            // a fresh paused tick-zero run with the entered exact seed.
+            keyClick(Qt.Key_N)
+            verify(view.seedEntryOpen, "N opens seed entry")
             var input = findChild(view, "seedEntryInput")
             verify(input !== null, "seed entry field exists")
             verify(input.visible, "seed entry field is visible")
@@ -328,6 +331,35 @@ Item {
             compare(viewerWorld.ready, true)
             verify(viewerWorld.objects.length > 0)
 
+            // S still opens the same entry. Applying the current seed leaves
+            // the existing run untouched, including its displayed tick.
+            verify(viewerWorld.stepOnce())
+            compare(viewerWorld.tick, 1)
+            view.forceActiveFocus()
+            tryVerify(function() { return view.activeFocus }, 500)
+            keyClick(Qt.Key_S)
+            verify(view.seedEntryOpen, "S still opens seed entry")
+            compare(input.text, "9007199254740993")
+            keyClick(Qt.Key_Return)
+            tryVerify(function() { return !view.seedEntryOpen }, 500)
+            compare(viewerWorld.seedText, "9007199254740993")
+            compare(viewerWorld.tick, 1)
+            compare(viewerWorld.paused, true)
+
+            // S still applies a new seed through the same dialog.
+            view.forceActiveFocus()
+            tryVerify(function() { return view.activeFocus }, 500)
+            keyClick(Qt.Key_S)
+            verify(view.seedEntryOpen)
+            input.text = "4242"
+            keyClick(Qt.Key_Return)
+            tryVerify(function() { return !view.seedEntryOpen }, 500)
+            compare(viewerWorld.seedText, "4242")
+            compare(viewerWorld.tick, 0)
+            compare(viewerWorld.paused, true)
+            verify(viewerWorld.ready, true)
+            verify(viewerWorld.objects.length > 0)
+
             // Invalid seed text stays in the entry and leaves the run alone.
             view.forceActiveFocus()
             tryVerify(function() { return view.activeFocus }, 500)
@@ -337,11 +369,11 @@ Item {
             keyClick(Qt.Key_Return)
             verify(view.seedEntryOpen, "invalid seed keeps entry open")
             verify(view.seedEntryError.length > 0, "invalid seed shows an error")
-            compare(viewerWorld.seedText, "9007199254740993")
+            compare(viewerWorld.seedText, "4242")
             compare(viewerWorld.tick, 0)
             keyClick(Qt.Key_Escape)
             verify(!view.seedEntryOpen, "Escape closes seed entry")
-            compare(viewerWorld.seedText, "9007199254740993")
+            compare(viewerWorld.seedText, "4242")
         }
 
         function test_12_view_changes_preserve_running_world() {

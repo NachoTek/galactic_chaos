@@ -1,3 +1,12 @@
+> **Historical record (pre-v4).** Captured with physics version 3 and the
+> retired scripted Passage and Merger presets. Those presets are no longer
+> accepted by the Viewer, WorldService or FrameProbe, so the original
+> reproduce commands below are historical only. Keep the measurements and
+> archives as the original QA record. Ordinary seeded Survey references and
+> matched-capture status are tracked in
+> [seeded encounter references](../verification/seeded-encounter-references.md)
+> and [Viewer visual references](../visual-baseline/README.md).
+
 # Installed dense Plasma pacing (#42)
 
 The measurement uses the installed WallpaperItem in disposable Plasma

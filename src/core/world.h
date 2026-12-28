@@ -29,7 +29,7 @@ inline constexpr double kFixedTimestepSeconds = 1.0 / 120.0;
 // Version of the engine inputs that determine a Run's state and ordered
 // events. Advance this whenever a change can alter results for an existing
 // Run's inputs, including how a scene preset resolves those inputs.
-inline constexpr int kPhysicsVersion = 3;
+inline constexpr int kPhysicsVersion = 4;
 
 // Gravitational constant in internal simulation units (logical pixels, seconds).
 inline constexpr double kGravitationalConstant = 1.0;
@@ -251,6 +251,15 @@ public:
     // only a test that wants an empty log needs this.
     void clearEvents() { events_.clear(); }
 
+    // Recording policy for routine individual Star events (StarFormed,
+    // StarCaptured, StarFlung, StarConsumed). Full recording is the default so
+    // core, WorldService and FrameProbe callers keep complete histories; the
+    // Viewer disables it per World to reduce event volume. The policy only
+    // suppresses event append: simulation state, statistics, orbits and the
+    // physics version are unchanged. The choice persists across Cycle restarts.
+    bool recordRoutineStarEvents() const { return recordRoutineStarEvents_; }
+    void setRecordRoutineStarEvents(bool enabled) { recordRoutineStarEvents_ = enabled; }
+
     // A reader's place in the event stream. The cursor counts every event the
     // World has ever appended, so it keeps pointing at the same place when old
     // events drop out of the log.
@@ -459,6 +468,8 @@ private:
     // Replace the world with a fresh dust-filled universe if the cycle's
     // endgame collapse has finished (#13).
     void restartUniverse();
+    // Append an event unless the recording policy excludes its kind.
+    void appendEvent(const Event &event);
     // Drop the oldest events once the log exceeds kMaxEventLogEntries.
     void trimEvents();
 
@@ -485,6 +496,8 @@ private:
     // Bounded event log: the newest events, oldest first. Kept across a cycle
     // restart.
     std::vector<Event> events_;
+    // Default full recording preserves existing core/service/probe histories.
+    bool recordRoutineStarEvents_ = true;
     // Every event ever appended, including those the bound has dropped. This is
     // what an EventCursor counts and what keeps one stable.
     std::uint64_t eventsAppended_ = 0;

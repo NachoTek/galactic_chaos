@@ -46,6 +46,9 @@ A concentration of matter that acts as a **Galaxy**'s **Central mass** and can b
 A cloud of gas and dust that forms new stars and can lead to new galaxies. It depletes and fades over a long arc.
 _Avoid_: Cloud, dust cloud
 
+**Nebula type**:
+A family of **Nebula** appearances defined by the structure of its gas and dust. The types are emission front, reflection sheet, and bipolar shell.
+
 **Black hole**:
 A compact body that consumes matter crossing its **Event horizon**. It can be a **Central mass** or roam through the **World**.
 _Avoid_: Singularity, vortex

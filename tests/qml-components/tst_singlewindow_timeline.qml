@@ -48,6 +48,36 @@ Item {
         property var eventLogGaps: []
         property string eventLogError: ""
         property string eventLogPath: "/tmp/fake-timeline.jsonl"
+        property bool recordRoutineStarEvents: false
+        property bool paused: true
+        property bool seeking: false
+        property int tick: 0
+        property var seekRequests: []
+        function seekFromText(text) {
+            seekRequests.push(String(text))
+            paused = true
+            return true
+        }
+        function seekToTick(target) {
+            seekRequests.push(String(target))
+            paused = true
+            return true
+        }
+    }
+
+    QtObject {
+        id: startupFakeWorld
+        property var eventLog: []
+        property int eventLogRun: 0
+        property var historyReads: []
+        function eventLogSince(offset) {
+            historyReads.push(offset)
+            return eventLog.slice(offset)
+        }
+        property var eventLogGaps: []
+        property string eventLogError: ""
+        property string eventLogPath: "/tmp/fake-timeline-startup.jsonl"
+        property bool recordRoutineStarEvents: true
         property bool paused: true
         property bool seeking: false
         property int tick: 0
@@ -73,6 +103,15 @@ Item {
         keyboardEnabled: false
     }
 
+    TimelineOverlay {
+        id: startupTimeline
+        width: 640
+        height: 480
+        world: startupFakeWorld
+        viewHost: fakeHost
+        keyboardEnabled: false
+    }
+
     TestCase {
         id: testCase
         name: "SingleWindowTimeline"
@@ -81,6 +120,8 @@ Item {
         function init() {
             if (viewerWorld.seeking)
                 viewerWorld.cancelSeek()
+            if (viewerWorld.recordRoutineStarEvents)
+                viewerWorld.setRecordRoutineStarEvents(false)
             if (view.seekEntryOpen)
                 view.closeSeekEntry()
             if (view.seedEntryOpen)
@@ -90,6 +131,8 @@ Item {
                 timeline.close()
             fakeTimeline.close()
             fakeTimeline.kindFilter = "all"
+            fakeTimeline.showRoutineStarEvents = false
+            fakeWorld.recordRoutineStarEvents = false
             fakeWorld.eventLog = []
             ++fakeWorld.eventLogRun
             fakeWorld.historyReads = []
@@ -113,12 +156,25 @@ Item {
             tryVerify(function() { return view.activeFocus }, 500)
         }
 
+        function clickToggle(toggle) {
+            verify(toggle !== null && toggle.visible,
+                   "routine Star toggle is visible before clicking it")
+            verify(waitForRendering(toggle, 5000),
+                   "routine Star toggle renders before clicking it")
+            mouseClick(toggle, toggle.width / 2, toggle.height / 2)
+        }
+
         function filteredModel() {
             return findChild(fakeTimeline, "timelineEventList").model
         }
 
         function filteredEvent(row) {
             return filteredModel().get(row).eventRecord
+        }
+
+        function isRoutineStarKind(kind) {
+            return kind === "star-formed" || kind === "star-captured"
+                    || kind === "star-flung" || kind === "star-consumed"
         }
 
         function sampleEvents() {
@@ -188,10 +244,15 @@ Item {
             var originalJson = JSON.stringify(original)
             fakeTimeline.open = true
 
-            compare(filteredModel().count, 4)
-            for (var i = 0; i < 4; ++i) {
-                compare(filteredEvent(i).sequence, i, "all events keep log order")
-            }
+            compare(findChild(fakeTimeline, "timelineRoutineRow").visible, true,
+                    "recorded routine rows offer the visibility filter")
+            compare(filteredModel().count, 2,
+                    "routine Star formation is hidden by default")
+            compare(filteredEvent(0).sequence, 1, "visible events keep log order")
+            compare(filteredEvent(1).sequence, 3, "visible events keep log order")
+            compare(fakeTimeline.eventCount, 4)
+            compare(fakeTimeline.routineEventCount, 2)
+            compare(fakeTimeline.hiddenRoutineEventCount, 2)
             compare(fakeTimeline.availableKinds.length, 3)
             compare(fakeTimeline.availableKinds[0], "star-formed")
             compare(fakeTimeline.availableKinds[1], "cycle-phase-changed")
@@ -199,7 +260,8 @@ Item {
 
             fakeTimeline.setKindFilter("star-formed")
             compare(fakeTimeline.kindFilter, "star-formed")
-            compare(filteredModel().count, 2, "only matching kind is shown")
+            compare(filteredModel().count, 2,
+                    "an explicit routine kind filter shows matching events")
             compare(filteredEvent(0).sequence, 0)
             compare(filteredEvent(0).tickText, "10")
             compare(filteredEvent(1).sequence, 2)
@@ -232,7 +294,7 @@ Item {
             compare(filteredEvent(0).sequence, 3)
 
             fakeTimeline.setKindFilter("all")
-            compare(filteredModel().count, 4)
+            compare(filteredModel().count, 2)
             compare(JSON.stringify(fakeWorld.eventLog), originalJson)
             fakeTimeline.close()
         }
@@ -252,6 +314,7 @@ Item {
                 hasLocation: false, x: 999, y: 888, details: {}
             })
             fakeWorld.eventLog = events
+            fakeTimeline.showRoutineStarEvents = true
             fakeTimeline.open = true
 
             var star = events[0]
@@ -328,6 +391,7 @@ Item {
                 hasLocation: true, x: 960, y: 540, details: {}
             })
             fakeWorld.eventLog = events
+            fakeTimeline.showRoutineStarEvents = true
             fakeTimeline.open = true
 
             compare(fakeTimeline.preEventTickText(events[0]), "9",
@@ -359,8 +423,10 @@ Item {
             compare(fakeWorld.seekRequests[fakeWorld.seekRequests.length - 1], "9")
             fakeTimeline.close()
 
-            // Real #58 seek over the #59 log: both actions land paused on the
-            // resolved tick and leave the append-only log file untouched.
+            // Real #58 seek over the #59 log with routine recording opted in:
+            // both actions land paused on the resolved tick and leave the
+            // append-only log file untouched.
+            viewerWorld.setRecordRoutineStarEvents(true)
             if (viewerWorld.seed === 24301)
                 viewerWorld.setSeed(24302)
             viewerWorld.setSeed(24301)
@@ -378,6 +444,32 @@ Item {
             view.forceActiveFocus()
             keyClick(Qt.Key_T)
             verify(timeline.open)
+            timeline.setKindFilter("all")
+            timeline.showRoutineStarEvents = false
+            var routineInRun = 0
+            for (var e = 0; e < viewerWorld.eventLog.length; ++e) {
+                if (isRoutineStarKind(viewerWorld.eventLog[e].kind))
+                    routineInRun += 1
+            }
+            verify(routineInRun > 0,
+                   "the opt-in run records routine Star events in its full log")
+            compare(findChild(timeline, "timelineRoutineRow").visible, true,
+                    "recorded routine rows offer the visibility filter")
+            compare(timeline.eventCount, viewerWorld.eventLog.length)
+            compare(timeline.routineEventCount, routineInRun,
+                    "the timeline accounts for every routine Star record in the run")
+            compare(findChild(timeline, "timelineEventList").model.count,
+                    viewerWorld.eventLog.length - routineInRun,
+                    "optional visibility filtering hides routine Star records")
+            compare(viewerTest.fileText(logPath), beforeFile,
+                    "routine hiding leaves the log file intact")
+            timeline.showRoutineStarEvents = true
+            compare(findChild(timeline, "timelineEventList").model.count,
+                    viewerWorld.eventLog.length,
+                    "showing routine Star events restores every record")
+            compare(viewerTest.fileText(logPath), beforeFile,
+                    "showing routine Star events leaves the log file intact")
+            timeline.showRoutineStarEvents = false
             timeline.setKindFilter(realEvent.kind)
             compare(JSON.stringify(timeline.historyEvents),
                     JSON.stringify(viewerWorld.eventLog))
@@ -421,8 +513,8 @@ Item {
             verify(gapText.text.indexOf("seq 0") >= 0, "gap shows sequence range")
             verify(gapText.text.indexOf("tick 1") >= 0, "gap shows tick")
             verify(gapText.text.indexOf("0.008333") >= 0, "gap shows elapsed time")
-            compare(filteredModel().count, 4,
-                    "events remain available alongside errors and gaps")
+            compare(filteredModel().count, 2,
+                    "visible events remain available alongside errors and gaps")
 
             fakeTimeline.setKindFilter("galaxy-merged")
             compare(filteredModel().count, 0)
@@ -440,8 +532,8 @@ Item {
                 hasLocation: true, x: 960, y: 540, details: {}
             })
             fakeWorld.eventLog = extended
-            compare(filteredModel().count, 5)
-            compare(filteredEvent(4).sequence, 4)
+            compare(filteredModel().count, 3)
+            compare(filteredEvent(2).sequence, 4)
             verify(fakeTimeline.availableKinds.indexOf("big-bang") >= 0,
                    "new event kinds appear in the filter options")
             verify(findChild(fakeTimeline, "timelineFilter_big-bang") !== null,
@@ -488,8 +580,10 @@ Item {
                     "hidden timeline never requests event history")
             fakeTimeline.open = true
             compare(fakeWorld.historyReads, [0])
-            compare(filteredModel().count, 5,
-                    "opening rebuilds the history accumulated while hidden")
+            compare(filteredModel().count, 3,
+                    "opening rebuilds the visible history accumulated while hidden")
+            compare(fakeTimeline.historyEvents.length, 5,
+                    "hidden routine Star events remain in the in-memory history")
             compare(fakeTimeline.availableKinds.length, 4,
                     "opening recollects kinds from hidden updates")
             compare(fakeTimeline.availableKinds[3], "big-bang")
@@ -551,7 +645,9 @@ Item {
                     "second event comes from the new run")
             compare(fakeTimeline.historyEvents[2].objectId, 903,
                     "new trailing event is included")
-            compare(filteredModel().count, 3)
+            compare(filteredModel().count, 1,
+                    "non-routine events remain visible after a run reload")
+            compare(fakeTimeline.historyEvents.length, 3)
             compare(fakeTimeline.availableKinds.length, 2)
             fakeTimeline.close()
         }
@@ -559,6 +655,9 @@ Item {
         function test_08_timeline_center_overrides_real_follow() {
             if (viewerWorld.seeking)
                 viewerWorld.cancelSeek()
+            viewerWorld.setRecordRoutineStarEvents(true)
+            if (viewerWorld.seed === 24301)
+                viewerWorld.setSeed(24302)
             viewerWorld.setSeed(24301)
             verify(viewerWorld.seekToTick(9700))
             tryVerify(function() { return !viewerWorld.seeking }, 120000)
@@ -684,6 +783,238 @@ Item {
             verify(rowText.text.indexOf("839.5") >= 0)
             fakeTimeline.setKindFilter("all")
             fakeTimeline.close()
+        }
+
+        function test_10_routine_star_opt_in_counts_log_and_reopen() {
+            function makeEvent(sequence, kind, tick, hasLocation) {
+                return {
+                    type: "event", sequence: sequence, kind: kind,
+                    tick: tick, tickText: String(tick),
+                    elapsedSeconds: tick / 120,
+                    hasObjectId: hasLocation, objectId: 100 + sequence,
+                    objectIdText: String(100 + sequence),
+                    hasLocation: hasLocation, x: 100 + sequence * 10,
+                    y: 200 + sequence * 5, details: {}
+                }
+            }
+            var events = [
+                makeEvent(0, "star-formed", 10, true),
+                makeEvent(1, "star-captured", 11, true),
+                makeEvent(2, "star-flung", 12, true),
+                makeEvent(3, "star-consumed", 13, true),
+                makeEvent(4, "star-supernova", 14, true),
+                makeEvent(5, "star-merged", 15, true),
+                makeEvent(6, "galaxy-merged", 16, true),
+                makeEvent(7, "tidal-stripped", 17, true),
+                makeEvent(8, "cycle-phase-changed", 18, false)
+            ]
+            fakeWorld.eventLog = events
+            fakeWorld.historyReads = []
+            fakeTimeline.open = true
+
+            compare(findChild(fakeTimeline, "timelineRoutineRow").visible, true,
+                    "recorded routine rows offer the visibility filter")
+            var originalJson = JSON.stringify(fakeWorld.eventLog)
+            compare(fakeTimeline.eventCount, 9)
+            compare(fakeTimeline.routineEventCount, 4)
+            compare(fakeTimeline.hiddenRoutineEventCount, 4)
+            compare(fakeTimeline.historyEvents.length, 9,
+                    "all records stay in the in-memory history")
+            compare(filteredModel().count, 5,
+                    "only non-routine events appear by default")
+            var visibleSequences = []
+            for (var i = 0; i < filteredModel().count; ++i) {
+                var shown = filteredEvent(i)
+                visibleSequences.push(shown.sequence)
+                verify(!isRoutineStarKind(shown.kind),
+                       "routine Star records are hidden from the default list")
+            }
+            compare(visibleSequences.join(","), "4,5,6,7,8",
+                    "preserved events retain ordered sequences")
+            var title = findChild(fakeTimeline, "timelineTitle")
+            verify(title !== null)
+            verify(title.text.indexOf("5 / 9 events") >= 0,
+                   "title reports displayed and total log counts truthfully")
+            var toggle = findChild(fakeTimeline, "timelineRoutineStarToggle")
+            verify(toggle !== null, "routine Star opt-in is discoverable")
+            compare(toggle.checked, false)
+            var toggleText = findChild(fakeTimeline, "timelineRoutineStarToggleText")
+            verify(toggleText !== null)
+            verify(toggleText.text.indexOf("Show routine Star events") >= 0)
+            var status = findChild(fakeTimeline, "timelineRoutineStatus")
+            verify(status !== null && status.visible)
+            verify(status.text.indexOf("4 routine Star events hidden") >= 0)
+
+            // An explicit routine kind filter still selects that kind without
+            // enabling the general opt-in or changing the stored log.
+            fakeTimeline.setKindFilter("star-flung")
+            compare(filteredModel().count, 1)
+            compare(filteredEvent(0).sequence, 2)
+            compare(fakeTimeline.hiddenRoutineEventCount, 0)
+            verify(status.text.indexOf("explicit kind filter star-flung") >= 0)
+            compare(JSON.stringify(fakeWorld.eventLog), originalJson)
+            fakeTimeline.setKindFilter("all")
+            compare(filteredModel().count, 5)
+
+            clickToggle(toggle)
+            compare(fakeTimeline.showRoutineStarEvents, true,
+                    "clicking the opt-in shows routine Star events")
+            compare(toggle.checked, true)
+            compare(filteredModel().count, 9)
+            compare(findChild(fakeTimeline, "timelineEventList").model.count, 9)
+            verify(status.text.indexOf("Routine Star events shown") >= 0)
+            verify(title.text.indexOf("9 / 9 events") >= 0)
+            for (var e = 0; e < 9; ++e)
+                compare(filteredEvent(e).sequence, e, "all shown events keep log order")
+            compare(fakeWorld.eventLog.length, 9)
+            compare(JSON.stringify(fakeWorld.eventLog), originalJson,
+                    "showing routine events leaves the log untouched")
+            compare(fakeTimeline.historyEvents.length, 9)
+
+            // Incremental append while shown.
+            var extended = events.concat([makeEvent(9, "star-captured", 19, true)])
+            fakeWorld.eventLog = extended
+            compare(fakeWorld.historyReads, [0, 9],
+                    "open timeline reads only the appended record")
+            compare(filteredModel().count, 10)
+            compare(filteredEvent(9).sequence, 9)
+            compare(fakeTimeline.routineEventCount, 5)
+
+            // Closing and reopening Timeline in the same Viewer keeps the choice
+            // and catches up from the existing offset.
+            fakeTimeline.close()
+            var extendedAgain = extended.concat([
+                makeEvent(10, "star-formed", 20, true),
+                makeEvent(11, "black-hole-merged", 21, true)
+            ])
+            fakeWorld.eventLog = extendedAgain
+            compare(filteredModel().count, 10,
+                    "hidden timeline does not rebuild after append")
+            compare(fakeWorld.historyReads, [0, 9])
+            fakeTimeline.open = true
+            compare(fakeTimeline.showRoutineStarEvents, true,
+                    "routine Star choice persists across Timeline reopening")
+            compare(toggle.checked, true)
+            compare(fakeWorld.historyReads, [0, 9, 10],
+                    "reopening catches up incrementally")
+            compare(filteredModel().count, 12)
+            compare(filteredEvent(11).sequence, 11)
+            compare(fakeTimeline.routineEventCount, 6)
+            compare(fakeTimeline.hiddenRoutineEventCount, 0)
+            verify(status.text.indexOf("Routine Star events shown") >= 0)
+
+            // Turning the opt-in off hides routine records again but never
+            // removes them from history or the log.
+            clickToggle(toggle)
+            compare(fakeTimeline.showRoutineStarEvents, false)
+            compare(filteredModel().count, 6)
+            compare(fakeTimeline.hiddenRoutineEventCount, 6)
+            compare(fakeTimeline.historyEvents.length, 12)
+            compare(fakeWorld.eventLog.length, 12)
+            verify(status.text.indexOf("6 routine Star events hidden") >= 0)
+            verify(title.text.indexOf("6 / 12 events") >= 0)
+            fakeTimeline.close()
+
+            // A log containing only hidden routine events reports the hidden
+            // count and how to reveal them rather than claiming no events.
+            ++fakeWorld.eventLogRun
+            fakeWorld.eventLog = events.slice(0, 4)
+            fakeTimeline.open = true
+            compare(fakeTimeline.eventCount, 4)
+            compare(filteredModel().count, 0)
+            var emptyText = findChild(fakeTimeline, "timelineEmptyText")
+            verify(emptyText !== null && emptyText.visible)
+            verify(emptyText.text.indexOf("No non-routine events") >= 0)
+            verify(emptyText.text.indexOf("4 routine Star events hidden") >= 0)
+            verify(emptyText.text.indexOf("Show routine Star events") >= 0)
+            compare(fakeTimeline.historyEvents.length, 4)
+            compare(fakeWorld.eventLog.length, 4)
+            fakeTimeline.showRoutineStarEvents = true
+            compare(filteredModel().count, 4)
+            compare(emptyText.visible, false)
+            fakeTimeline.showRoutineStarEvents = false
+            compare(filteredModel().count, 0)
+            fakeTimeline.close()
+            compare(JSON.stringify(fakeWorld.eventLog),
+                    JSON.stringify(events.slice(0, 4)),
+                    "reopening and toggling never rewrite the log")
+        }
+
+        function test_11_routine_toggle_visibility_follows_recording_startup() {
+            var routineRow = findChild(fakeTimeline, "timelineRoutineRow")
+            var hint = findChild(fakeTimeline, "timelineHint")
+            verify(routineRow !== null && hint !== null)
+
+            // Default Viewer runs record no routine events and offer no
+            // misleading visibility control.
+            fakeTimeline.open = true
+            compare(fakeTimeline.routineRecordingRequested, false)
+            compare(routineRow.visible, false,
+                    "no routine toggle when nothing was recorded")
+            verify(hint.text.indexOf("routine") < 0,
+                   "hint does not advertise an unavailable toggle")
+            compare(findChild(fakeTimeline, "timelineRoutineStatus").visible, false)
+            fakeTimeline.close()
+
+            // A log that happens to contain routine rows still offers the
+            // optional visibility filter.
+            fakeWorld.eventLog = sampleEvents().slice(0, 1)
+            ++fakeWorld.eventLogRun
+            fakeTimeline.open = true
+            compare(routineRow.visible, true,
+                    "recorded routine rows offer the toggle")
+            verify(hint.text.indexOf("toggle routine Star events") >= 0)
+            compare(filteredModel().count, 0)
+            verify(findChild(fakeTimeline, "timelineRoutineStatus").visible)
+            fakeTimeline.close()
+
+            // An explicit startup opt-in shows rows by default and still
+            // offers the visibility toggle even before any row exists.
+            startupFakeWorld.eventLog = []
+            startupFakeWorld.historyReads = []
+            ++startupFakeWorld.eventLogRun
+            startupTimeline.open = true
+            compare(startupTimeline.routineRecordingRequested, true)
+            compare(startupTimeline.showRoutineStarEvents, true,
+                    "startup flag shows routine Star events by default")
+            var startupRow = findChild(startupTimeline, "timelineRoutineRow")
+            verify(startupRow !== null)
+            compare(startupRow.visible, true,
+                    "startup opt-in exposes the toggle even with no rows yet")
+            verify(findChild(startupTimeline, "timelineHint").text
+                   .indexOf("toggle routine Star events") >= 0)
+            var startupStatus = findChild(startupTimeline, "timelineRoutineStatus")
+            verify(startupStatus !== null && startupStatus.visible)
+            verify(startupStatus.text.indexOf("Routine Star events shown") >= 0)
+
+            startupFakeWorld.eventLog = sampleEvents()
+            compare(findChild(startupTimeline, "timelineEventList").model.count, 4,
+                    "all recorded routine events are shown by default")
+            var startupToggle = findChild(startupTimeline, "timelineRoutineStarToggle")
+            verify(startupToggle !== null)
+            compare(startupToggle.checked, true)
+
+            // The visibility filter remains optional after opt-in.
+            clickToggle(startupToggle)
+            compare(startupTimeline.showRoutineStarEvents, false)
+            compare(findChild(startupTimeline, "timelineEventList").model.count, 2)
+            verify(startupStatus.text.indexOf("2 routine Star events hidden") >= 0)
+            startupTimeline.close()
+            startupTimeline.open = true
+            compare(startupTimeline.showRoutineStarEvents, false,
+                    "visibility choice persists across reopening")
+            compare(findChild(startupTimeline, "timelineEventList").model.count, 2)
+            startupTimeline.close()
+
+            // Even when a later run has no routine rows, the startup opt-in
+            // still justifies offering the toggle.
+            startupFakeWorld.eventLog = []
+            ++startupFakeWorld.eventLogRun
+            startupTimeline.open = true
+            compare(startupRow.visible, true)
+            verify(findChild(startupTimeline, "timelineHint").text
+                   .indexOf("toggle routine Star events") >= 0)
+            startupTimeline.close()
         }
     }
 }

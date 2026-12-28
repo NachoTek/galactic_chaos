@@ -2,6 +2,7 @@
 #include <QQmlExtensionPlugin>
 
 #include "render/densestarfield.h"
+#include "render/nebulatexture.h"
 #include "topology.h"
 #include "worldserviceclient.h"
 
@@ -31,6 +32,13 @@ public:
         qmlRegisterType<JsonTopologySource>(module, 1, 0, "JsonTopologySource");
         qmlRegisterType<ScreenTopologySource>(module, 1, 0, "ScreenTopologySource");
         qmlRegisterType<TopologyModel>(module, 1, 0, "TopologyModel");
+    }
+
+    void initializeEngine(QQmlEngine *engine, const char *uri) override
+    {
+        Q_UNUSED(uri)
+        engine->addImageProvider(QStringLiteral("galacticchaos-nebula"),
+                                 new gc::NebulaTextureProvider);
     }
 };
 

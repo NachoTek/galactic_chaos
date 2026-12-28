@@ -31,7 +31,7 @@ set(GC_PACKAGE_IMPORTS_DIR
 
 add_library(galacticchaosplugin MODULE plugin.cpp ../render/densestarfield.h)
 target_include_directories(galacticchaosplugin PRIVATE ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(galacticchaosplugin PRIVATE galacticchaos-qmlbridge Qt6::Quick)
+target_link_libraries(galacticchaosplugin PRIVATE galacticchaos-qmlbridge galacticchaos-nebula Qt6::Quick)
 set_target_properties(galacticchaosplugin PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY ${GC_QML_MODULE_DIR}
     OUTPUT_NAME galacticchaosplugin

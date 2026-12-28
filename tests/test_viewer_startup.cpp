@@ -15,6 +15,7 @@
 #include <QWindow>
 
 #include <cstdio>
+#include <string>
 
 namespace {
 
@@ -41,8 +42,11 @@ void fail(const char *message)
 
 int main(int argc, char **argv)
 {
-    Q_UNUSED(argc);
-    Q_UNUSED(argv);
+    bool expectRecordRoutineStarEvents = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::string(argv[i]) == "--record-routine-star-events")
+            expectRecordRoutineStarEvents = true;
+    }
 
     QTemporaryDir stateDir;
     if (!stateDir.isValid()) {
@@ -111,6 +115,13 @@ int main(int argc, char **argv)
                 QObject *world = root->property("world").value<QObject *>();
                 if (!world || !world->property("ready").toBool())
                     return;
+                if (world->property("recordRoutineStarEvents").toBool()
+                    != expectRecordRoutineStarEvents) {
+                    fail("chooser launch did not apply --record-routine-star-events");
+                    poll->stop();
+                    QCoreApplication::exit(5);
+                    return;
+                }
                 if (!world->property("nativeStars").toBool()) {
                     fail("chooser-launched dense run is not on the native Stars path");
                     poll->stop();
@@ -144,7 +155,7 @@ int main(int argc, char **argv)
         });
     };
 
-    const int result = runViewerApplication(1, argv, drive);
+    const int result = runViewerApplication(argc, argv, drive);
     delete poll;
     return result;
 }

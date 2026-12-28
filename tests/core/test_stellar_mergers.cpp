@@ -6,6 +6,7 @@
 #include "core/viewmodel.h"
 #include "core/visualscene.h"
 #include "core/world.h"
+#include "scripted_scene_fixture.h"
 #include "test_support.h"
 
 #include <algorithm>
@@ -514,14 +515,14 @@ int main()
     // --- Controlled demos suppress new black-hole births; Survey shows them -
     {
         const Vec2 originOffset{0.0, 0.0};
-        const VisualScene demos[] = {
-            VisualScene::Passage,
-            VisualScene::Merger,
-            VisualScene::Starburst,
-            VisualScene::StarburstPoor,
+        const gc_fixture::ScriptedScene demos[] = {
+            gc_fixture::ScriptedScene::Passage,
+            gc_fixture::ScriptedScene::Merger,
+            gc_fixture::ScriptedScene::Starburst,
+            gc_fixture::ScriptedScene::StarburstPoor,
         };
-        for (VisualScene scene : demos) {
-            World world = makeVisualWorld(oneDisplay(), 4242, 2, scene);
+        for (gc_fixture::ScriptedScene scene : demos) {
+            World world = gc_fixture::makeScriptedWorld(oneDisplay(), 4242, 2, scene);
             Galaxy &galaxy = world.galaxies().front();
             galaxy.stars.clear();
             galaxy.velocity = {};

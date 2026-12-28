@@ -8,6 +8,7 @@
 #include "core/viewmodel.h"
 #include "core/visualscene.h"
 #include "core/world.h"
+#include "scripted_scene_fixture.h"
 #include "test_support.h"
 
 #include <cmath>
@@ -297,7 +298,8 @@ int main()
 
     // --- Controlled demos suppress births but keep seeded centers ----------
     {
-        World suppressed = makeVisualWorld(topology, 24301, 12, VisualScene::Merger);
+        World suppressed = gc_fixture::makeScriptedWorld(
+            topology, 24301, 12, gc_fixture::ScriptedScene::Merger);
         CHECK(!suppressed.config().enableBlackHoles);
         auto &suppressedGalaxies = suppressed.galaxies();
         suppressedGalaxies.resize(2);
@@ -325,7 +327,8 @@ int main()
         }
         CHECK(denseCoreRendered);
 
-        World seeded = makeVisualWorld(topology, 24301, 12, VisualScene::Merger);
+        World seeded = gc_fixture::makeScriptedWorld(
+            topology, 24301, 12, gc_fixture::ScriptedScene::Merger);
         auto &seededGalaxies = seeded.galaxies();
         seededGalaxies.resize(2);
         seededGalaxies[0].central.type = CentralMassType::BlackHole;
