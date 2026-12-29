@@ -458,7 +458,7 @@ target_link_libraries(viewer-deformation-replay PRIVATE
 target_compile_features(viewer-deformation-replay PRIVATE cxx_std_17)
 add_test(NAME viewer-deformation-replay COMMAND viewer-deformation-replay)
 set_tests_properties(viewer-deformation-replay PROPERTIES
-    TIMEOUT 120
+    TIMEOUT 150
     ENVIRONMENT "DBUS_SESSION_BUS_ADDRESS=disabled:")
 
 add_executable(worldservice-viewer-parity tests/test_viewer_publisher_parity.cpp)

@@ -1,7 +1,11 @@
 // Ticket #4: galaxy swarm, star and central-mass model.
 #include "core/world.h"
+#include "core/visualscene.h"
+#include "core/viewmodel.h"
+#include "core/stellar.h"
 #include "test_support.h"
 
+#include <algorithm>
 #include <cmath>
 #include <set>
 
@@ -105,6 +109,138 @@ int main()
     const Topology one({DisplayRect{"DP-1", 0, 0, 1920, 1080, 1.0}});
     const World oneWorld = World::generate(one, 7, config);
     CHECK(oneWorld.galaxies().size() < world.galaxies().size());
+
+    // An ordinary Survey starts with established, mixed-age swarms.
+    const World survey = makeVisualWorld(one, 24301, kDefaultVisualDensity, VisualScene::Survey);
+    const World replay = makeVisualWorld(one, 24301, kDefaultVisualDensity, VisualScene::Survey);
+    CHECK(survey.stateDigest() == replay.stateDigest());
+    std::size_t brownDwarfs = 0, redDwarfs = 0, sunLike = 0, massive = 0;
+    std::size_t evolvedGiants = 0;
+    Star seededWhiteDwarf;
+    double youngest = 1e30, oldest = 0.0;
+    for (const Galaxy &galaxy : survey.galaxies()) {
+        for (const Star &star : galaxy.stars) {
+            if (star.mass < 0.075) {
+                ++brownDwarfs;
+                CHECK(star.velocity.lengthSquared() > 0.0);
+            } else if (star.mass < 0.65) {
+                ++redDwarfs;
+            } else if (star.mass < survey.config().massiveStarMassThreshold) {
+                ++sunLike;
+            } else {
+                ++massive;
+            }
+            const auto properties = stellarProperties(star);
+            evolvedGiants += properties.stage == StellarStage::Giant
+                || properties.stage == StellarStage::Supergiant;
+            if (seededWhiteDwarf.id == 0 && properties.stellarClass == StellarClass::WhiteDwarf)
+                seededWhiteDwarf = star;
+            youngest = std::min(youngest, star.age);
+            oldest = std::max(oldest, star.age);
+        }
+    }
+    CHECK(brownDwarfs > survey.starCount() / 20);
+    CHECK(redDwarfs > survey.starCount() / 2);
+    CHECK(sunLike > survey.starCount() / 20);
+    CHECK(massive > 0);
+    CHECK(massive < survey.starCount() / 100);
+    CHECK(evolvedGiants > 0);
+    CHECK(youngest < 5.0);
+    CHECK(oldest > 3600.0);
+
+    // A remnant in the ordinary opening population is an orbiting, capturable
+    // Star. Plant a roaming hole on its path after observing that motion.
+    CHECK(seededWhiteDwarf.id != 0);
+    if (seededWhiteDwarf.id != 0) {
+        const RenderFrame opening = buildViewModel(survey);
+        const auto core = std::find_if(opening.objects.begin(), opening.objects.end(),
+            [&](const RenderObject &object) { return object.id == seededWhiteDwarf.id; });
+        CHECK(core != opening.objects.end());
+        if (core != opening.objects.end()) {
+            CHECK(core->radius >= 0.30);
+            CHECK(core->radius < 0.45);
+        }
+
+        World moving = survey;
+        moving.step();
+        Star moved;
+        for (const Galaxy &galaxy : moving.galaxies()) {
+            for (const Star &star : galaxy.stars) {
+                if (star.id == seededWhiteDwarf.id)
+                    moved = star;
+            }
+        }
+        CHECK(moved.id == seededWhiteDwarf.id);
+        CHECK(moved.mass > 0.0);
+        CHECK(moved.mass == seededWhiteDwarf.mass);
+        CHECK((moved.position - seededWhiteDwarf.position).lengthSquared() > 0.0);
+
+        BlackHole hole;
+        hole.id = 1000000;
+        hole.mass = 24.0;
+        hole.position = moved.position;
+        moving.blackHoles().push_back(hole);
+        const auto cursor = moving.eventCursor();
+        moving.step();
+        const auto events = moving.eventsSince(cursor);
+        CHECK(std::any_of(events.begin(), events.end(), [&](const Event &event) {
+            return event.kind == EventKind::StarConsumed && event.objectId == moved.id
+                && event.mass == moved.mass;
+        }));
+    }
+
+    // Fixed-mass Worlds isolate size, temperature and luminosity from
+    // morphology and the observer's View. A brown dwarf cools as it orbits.
+    {
+        auto fixedMass = [&](double mass) {
+            WorldConfig settings;
+            settings.minStarMass = mass;
+            settings.maxStarMass = mass;
+            settings.enableBlackHoles = false;
+            settings.enableGalaxyDynamics = false;
+            settings.enableStarMergers = false;
+            settings.dust.starFormationMeanIntervalSeconds = 0.0;
+            World fixed = World::generate(one, 24301, settings);
+            for (Galaxy &galaxy : fixed.galaxies()) {
+                for (Star &star : galaxy.stars)
+                    star.age = 0.0;
+            }
+            return fixed;
+        };
+        auto firstDrawnStar = [](const World &world) {
+            const RenderFrame frame = buildViewModel(world);
+            const auto star = std::find_if(frame.objects.begin(), frame.objects.end(),
+                [](const RenderObject &object) { return object.kind == RenderKind::Star; });
+            return star == frame.objects.end() ? RenderObject{} : *star;
+        };
+        World brown = fixedMass(0.05);
+        World red = fixedMass(0.4);
+        const auto brownBefore = firstDrawnStar(brown);
+        const auto redBefore = firstDrawnStar(red);
+        const auto sun = firstDrawnStar(fixedMass(1.0));
+        const auto hot = firstDrawnStar(fixedMass(10.0));
+        CHECK(brownBefore.radius < redBefore.radius);
+        CHECK(redBefore.radius < sun.radius);
+        CHECK(sun.radius < hot.radius);
+        CHECK(brownBefore.brightness < redBefore.brightness);
+        CHECK(redBefore.brightness < sun.brightness);
+        CHECK(sun.brightness < hot.brightness);
+        CHECK(brownBefore.red > brownBefore.blue);
+        CHECK(redBefore.red > redBefore.blue);
+        CHECK(hot.blue > hot.red);
+
+        const std::uint64_t redCount = red.starCount();
+        for (int i = 0; i < 3600; ++i) {
+            brown.step(1.0);
+            red.step(1.0);
+        }
+        const auto brownAfter = firstDrawnStar(brown);
+        CHECK(brownAfter.id == brownBefore.id);
+        CHECK(brownAfter.x != brownBefore.x || brownAfter.y != brownBefore.y);
+        CHECK(brownAfter.brightness < brownBefore.brightness);
+        CHECK(red.starCount() == redCount);
+        CHECK(red.supernovaCount() == 0);
+    }
 
     // --- Swarms stay bound while stepping ---------------------------------
     World moving = World::generate(topology, 7, config);

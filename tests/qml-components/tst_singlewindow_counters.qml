@@ -100,7 +100,7 @@ Item {
             tryVerify(function() {
                 return viewerWorld.tick === 9700 && viewerWorld.paused
             }, 5000)
-            compare(stars.text, "Stars: 33")
+            compare(stars.text, "Stars: 35")
             compare(dust.text, "Cosmic dust left: 980.7")
             compare(findChild(view, "counterCyclePhase").text,
                     "Cycle phase: dust-filled")
@@ -110,7 +110,7 @@ Item {
             wait(150)
             compare(viewerWorld.tick, 9700)
             compare(overlay.visible, true)
-            compare(stars.text, "Stars: 33")
+            compare(stars.text, "Stars: 35")
             compare(dust.text, "Cosmic dust left: 980.7")
         }
 
@@ -124,7 +124,7 @@ Item {
             tryVerify(function() {
                 return viewerWorld.tick === 9638 && viewerWorld.paused
             }, 5000)
-            compare(stars.text, "Stars: 32")
+            compare(stars.text, "Stars: 34")
             compare(dust.text, "Cosmic dust left: 1030.9")
 
             view.forceActiveFocus()
@@ -132,7 +132,7 @@ Item {
             keyClick(Qt.Key_Period)
             compare(viewerWorld.tick, 9639)
             compare(viewerWorld.paused, true)
-            compare(stars.text, "Stars: 33")
+            compare(stars.text, "Stars: 35")
             compare(dust.text, "Cosmic dust left: 980.9")
         }
     }

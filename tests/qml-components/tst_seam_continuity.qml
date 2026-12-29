@@ -188,4 +188,19 @@ TestCase {
         comparePainted(nebulae, [{ x: -6, y: 540 }, { x: -1.5, y: 540 }])
         comparePainted(masses, [{ x: -2, y: 540 }, { x: 3, y: 540 }, { x: 10, y: 540 }])
     }
+
+    function test_shock_front_paints_one_matching_arc_on_both_sides() {
+        nebulae.objects = [{ id: "100", kind: "shock-front", x: 1908, y: 540,
+                             radius: 31, brightness: 0.7 }]
+        for (const viewX of [leftX, rightX]) {
+            nebulae.viewX = viewX
+            compare(nebulae.drawnCount, 1)
+            const context = recordingContext()
+            const arcs = []
+            context.arc = (x, y, radius) => arcs.push({ x: x, y: y, radius: radius })
+            nebulae.paintContent(context, viewW, viewH)
+            compare(arcs.length, 1)
+            compare(arcs[0], { x: 1908 - viewX, y: 540, radius: 31 })
+        }
+    }
 }

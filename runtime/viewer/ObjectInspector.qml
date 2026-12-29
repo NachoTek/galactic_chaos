@@ -108,6 +108,15 @@ Item {
             return ""
         const lines = []
         if (d.kind === "star") {
+            if (d.stellarClass && d.lifeStage) {
+                lines.push(d.stellarClass + " · " + d.lifeStage)
+                const luminosity = d.luminosity < 0.001
+                    ? d.luminosity.toExponential(2) : formatNumber(d.luminosity)
+                const radius = d.radius < 0.001
+                    ? d.radius.toExponential(2) : formatNumber(d.radius)
+                lines.push("Radius " + radius + " R☉ · Luminosity " + luminosity + " L☉")
+                lines.push("Surface temperature " + Math.round(d.surfaceTemperature) + " K")
+            }
             var age = "Age " + formatNumber(d.age) + " s"
             if (d.lifeExpectancy > 0)
                 age += " / " + formatNumber(d.lifeExpectancy) + " s"

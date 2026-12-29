@@ -341,17 +341,15 @@ int main()
             }
         }
 
-        // Local contact mergers can form a first hole early in the Cycle (no
-        // 180 s start gate), and at least one qualifying dense-core merger
-        // collapses early (#76).
+        // These default Runs still merge Galaxies and exercise a qualifying
+        // dense-core collapse. The controlled pair above covers stellar-merger
+        // collapse, which is rarer with the new stellar mass distribution.
 
         std::uint64_t totalMergers = 0;
-        int mergerFirstHoles = 0;
         int centralFirstHoles = 0;
         for (const ProbeRow &row : rows) {
             totalMergers += row.mergers;
             if (row.firstHoleFromMerger) {
-                ++mergerFirstHoles;
                 CHECK(row.firstHoleSeconds > 0.0);
             }
             if (row.firstHoleFromCentralCollapse) {
@@ -360,7 +358,6 @@ int main()
             CHECK(row.firstHoleSeconds < 0.0 || row.firstHoleSeconds > 0.0);
         }
         CHECK(totalMergers > 0);
-        CHECK(mergerFirstHoles >= 1);
         CHECK(centralFirstHoles >= 1);
 
         std::printf("seed            end_s  dust_end   holes  mergers  galaxies  +formed  first_hole_s  from_merger  from_core\n");

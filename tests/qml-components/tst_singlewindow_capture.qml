@@ -182,7 +182,7 @@ Item {
 
             var meta = viewerTest.readJson(metadataPath)
             compare(meta.version, 1)
-            compare(meta.physicsVersion, 4)
+            compare(meta.physicsVersion, 6)
             compare(meta.seed, 5150)
             compare(meta.seedText, "5150")
             compare(meta.scene, "survey")
@@ -220,9 +220,9 @@ Item {
             verify(cleanMeta.indexOf("\"seedText\":\"5150\"") >= 0)
             var cleanMetaJson = JSON.parse(cleanMeta)
             var annotatedMetaJson = JSON.parse(annotatedMeta)
-            compare(cleanMetaJson.physicsVersion, 4,
+            compare(cleanMetaJson.physicsVersion, 6,
                     "clean PNG embedded physicsVersion")
-            compare(annotatedMetaJson.physicsVersion, 4,
+            compare(annotatedMetaJson.physicsVersion, 6,
                     "annotated PNG embedded physicsVersion")
             compare(cleanMetaJson.physicsVersion, meta.physicsVersion)
             compare(annotatedMetaJson.physicsVersion, meta.physicsVersion)
@@ -271,7 +271,7 @@ Item {
             var dir = capture.lastCaptureDirectory
             verify(dir.length > 0)
             var meta = viewerTest.readJson(dir + "/metadata.json")
-            compare(meta.physicsVersion, 4)
+            compare(meta.physicsVersion, 6)
             compare(meta.seedText, seedText)
             compare(meta.seed, seedText, "large seed stays exact as decimal text")
             compare(meta.tick, 3)

@@ -73,6 +73,7 @@ WorldConfig feedingConfig()
     config.blackHoleDissipateIdleSeconds = 1.0e9;
     // One roaming hole isolates feeding from coalescence (#80) so the
     // per-meal growth ceiling stays directly observable.
+    config.enableStarMergers = false;
     config.maxBlackHoles = 1;
     return config;
 }

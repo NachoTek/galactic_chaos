@@ -11,6 +11,7 @@
 // snapshot map to QML while the selection rules stay directly testable.
 #pragma once
 
+#include "core/stellar.h"
 #include "core/viewmodel.h"
 #include "core/world.h"
 
@@ -150,6 +151,14 @@ private:
                            std::hypot(star.velocity.x, star.velocity.y));
                 map.insert(QStringLiteral("hasMass"), true);
                 map.insert(QStringLiteral("mass"), star.mass);
+                const auto stellar = galactic::stellarProperties(star);
+                map.insert(QStringLiteral("stellarClass"),
+                           QString::fromLatin1(galactic::stellarClassName(stellar.stellarClass)));
+                map.insert(QStringLiteral("lifeStage"),
+                           QString::fromLatin1(galactic::stellarStageName(stellar.stage)));
+                map.insert(QStringLiteral("radius"), stellar.radius);
+                map.insert(QStringLiteral("luminosity"), stellar.luminosity);
+                map.insert(QStringLiteral("surfaceTemperature"), stellar.temperature);
                 map.insert(QStringLiteral("age"), star.age);
                 map.insert(QStringLiteral("lifeExpectancy"), star.lifeExpectancy);
                 map.insert(QStringLiteral("massive"), star.lifeExpectancy > 0.0);

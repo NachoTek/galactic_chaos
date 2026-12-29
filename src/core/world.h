@@ -18,6 +18,8 @@
 
 #include <cstdint>
 #include <map>
+#include <set>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -29,7 +31,7 @@ inline constexpr double kFixedTimestepSeconds = 1.0 / 120.0;
 // Version of the engine inputs that determine a Run's state and ordered
 // events. Advance this whenever a change can alter results for an existing
 // Run's inputs, including how a scene preset resolves those inputs.
-inline constexpr int kPhysicsVersion = 4;
+inline constexpr int kPhysicsVersion = 6;
 
 // Gravitational constant in internal simulation units (logical pixels, seconds).
 inline constexpr double kGravitationalConstant = 1.0;
@@ -50,14 +52,14 @@ struct WorldConfig {
     // More massive stars live proportionally shorter; lower-mass stars never
     // go supernova.
     double massiveStarLifespan = 900.0;
-    // Star mass range.
-    double minStarMass = 0.2;
+    // Stellar mass range, in solar masses.
+    double minStarMass = 0.035;
     double maxStarMass = 12.0;
     // Central mass range (varied per galaxy).
     double minCentralMass = 1200.0;
     double maxCentralMass = 4800.0;
-    // Supernova blast: radius as a fraction of the host galaxy radius, and the
-    // peak outward impulse in logical pixels per second.
+    // Multipliers for the progenitor-derived blast radius and peak kick.
+    // The impulse sets the reference kick in logical pixels per second.
     double supernovaBlastRadiusFactor = 0.55;
     double supernovaImpulse = 120.0;
     // How long the visual dust cloud lives, in simulation seconds.
@@ -208,10 +210,22 @@ inline double blackHoleHorizonRadius(const BlackHole &blackHole, const WorldConf
 // radius to decide whether two Stars touch.
 double starContactRadius(double mass, const WorldConfig &config);
 
-// Physical size used by the tidal response (#81/#82): a Star's drawn body
-// radius and a dense core's compact radius, both in World units.
+// Effective radii for the tidal response (#81/#82), in World units. The
+// stellar radius used for display is compressed separately for readability.
 double tidalStarRadius(double mass);
 double tidalDenseCoreRadius(double mass);
+
+// A front is anchored at the projected point of collapse in the World.
+struct ShockFront {
+    std::uint64_t id = 0;
+    Vec2 position;
+    double radius = 0.0;
+    double maxRadius = 0.0;
+    double peakImpulse = 0.0;
+    std::uint64_t ejectaId = 0;
+    std::uint64_t sourceRemnantStarId = 0;
+    std::set<std::uint64_t> contactedStars;
+};
 
 class World {
 public:
@@ -290,6 +304,7 @@ public:
     std::uint64_t starsFormed() const { return starsFormed_; }
 
     // --- Supernovae (#7) --------------------------------------------------
+    const std::vector<ShockFront> &shockFronts() const { return shockFronts_; }
     std::uint64_t supernovaCount() const { return supernovaCount_; }
     std::size_t remnantCount() const;
 
@@ -362,6 +377,9 @@ private:
     void stepGalaxyDynamics(double dtSeconds);
     // #7/#8: integrate every swarm and run stellar evolution.
     void stepSwarms(double dtSeconds);
+    struct ShockPositions;
+    void stepShockFronts(double dtSeconds, std::size_t activeCount,
+                         const ShockPositions &previousPositions);
     // #8/#9/#78/#79: drift, feeding, shrinkage and swept horizon capture of
     // Stars, dense cores and Nebula dust for roaming and central black holes.
     void stepBlackHoles(double dtSeconds,
@@ -506,6 +524,7 @@ private:
     double initialDust_ = 0.0;
     double dustCaptured_ = 0.0;
     std::uint64_t starsFormed_ = 0;
+    std::vector<ShockFront> shockFronts_;
     std::uint64_t supernovaCount_ = 0;
     std::uint64_t blackHolesFormed_ = 0;
     std::uint64_t blackHoleMergers_ = 0;

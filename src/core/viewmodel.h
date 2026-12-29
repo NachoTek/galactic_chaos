@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -20,6 +21,7 @@ enum class RenderKind : std::uint8_t {
     SupernovaRemnant = 3,
     BlackHole = 4,
     Debris = 5,
+    ShockFront = 6,
 };
 
 // Optical light below the resolution of individual Stars. It shares the
@@ -36,6 +38,17 @@ struct GalaxyLight {
     {
         return morphology == other.morphology && radius == other.radius && opacity == other.opacity
             && orientation == other.orientation && axisRatio == other.axisRatio && spin == other.spin;
+    }
+};
+
+struct SupernovaLight {
+    std::uint64_t seed = 0;
+    double flash = 0.0;
+    std::array<double, SupernovaRemnant::sectorCount> litSectors{};
+
+    bool operator==(const SupernovaLight &other) const
+    {
+        return seed == other.seed && flash == other.flash && litSectors == other.litSectors;
     }
 };
 
@@ -71,6 +84,8 @@ struct RenderObject {
     double stretch = 1.0;
     double narrow = 1.0;
     double stretchAngle = 0.0;
+    // Sparse: only live Supernova ejecta carry phase and angular lighting.
+    std::shared_ptr<const SupernovaLight> supernovaLight;
 };
 
 // A complete frame of the World, unclipped. One frame serves every view:
@@ -82,7 +97,7 @@ struct RenderFrame {
     WorldBounds worldBounds;
     // Stars and central masses (the original object stream).
     std::vector<RenderObject> objects;
-    // Faint visual matter drawn separately: nebulae and supernova dust clouds.
+    // Nebulae, supernova remnants and advancing Shock fronts.
     std::vector<RenderObject> clouds;
     // Finite cosmic-dust budget snapshot (#6).
     double dustRemaining = 0.0;

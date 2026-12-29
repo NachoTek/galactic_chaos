@@ -10,7 +10,9 @@ Status: accepted
   drawn extent intersects the View's rectangle, so a body straddling the seam
   between two displays is drawn on both. The rule is one `.pragma library`
   predicate, `ViewClip.js`, beside the paint modules, and `StarLayer`,
-  `NebulaLayer` and `CentralMassLayer` count and paint through it. Before
+  `NebulaLayer` and `CentralMassLayer` count and paint through it. The native
+  dense Star batch applies the same strict overlap against its point and halo
+  bounds, with the shared View clipping the resulting geometry. Before
   this decision the rule was written eight times with two answers, and
   `CentralMassLayer` counted a straddling mass and then dropped it.
 - **The core clips nothing.** `buildViewModel(world, displayIndex)` is

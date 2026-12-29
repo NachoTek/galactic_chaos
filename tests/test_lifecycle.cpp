@@ -252,6 +252,7 @@ void testSupernovaRemoval()
 void testBlackHoleLifecycle()
 {
     WorldConfig config;
+    config.minStarMass = 18.0;
     config.maxStarMass = 30.0;
     config.massiveStarLifespan = 1.0;
     config.blackHoleStarMassThreshold = 18.0;

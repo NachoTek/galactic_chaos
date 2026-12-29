@@ -65,6 +65,7 @@ WorldConfig collapseConfig()
     config.dust.dustPerLogicalPixelSquared = 0.0; // isolate the collapse
     config.density.starsPerLogicalPixelSquared = 1.0 / 5000.0; // dense swarms
     config.blackHoleStarMassThreshold = 18.0;
+    config.enableStarMergers = false;
     config.blackHoleInitialDriftSpeed = 0.0;
     config.blackHoleGalaxyPull = 0.0;
     config.blackHoleIdleSeconds = 1.0e9;
@@ -119,8 +120,10 @@ int main()
         CHECK(initialStars > 0);
         CHECK(world.blackHoleCount() == 0); // nothing exists at t=0
 
+        // Keep this fixture focused on roaming collapse and capture.
         std::set<std::uint64_t> initialIds;
-        for (const Galaxy &galaxy : world.galaxies()) {
+        for (Galaxy &galaxy : world.galaxies()) {
+            galaxy.central.type = CentralMassType::DenseCore;
             CHECK(galaxy.central.position.x == galaxy.center.x);
             for (const Star &star : galaxy.stars) {
                 initialIds.insert(star.id);

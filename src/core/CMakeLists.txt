@@ -3,6 +3,8 @@ add_library(galactic-core STATIC
     world_sizing.cpp
     galaxy_catalog.cpp
     cycle.cpp
+    stellar.cpp
+    starprojection.cpp
     world.cpp
     viewmodel.cpp
     speed.cpp

@@ -23,6 +23,7 @@ import json
 import math
 import re
 import statistics
+import time
 from pathlib import Path
 
 ADVANCE_PREFIX = "galacticchaos.pacing.advance: "
@@ -267,6 +268,31 @@ def load_windows(path: Path, expected_count: int):
     if [row["speed"] for row in windows] != expected_speeds:
         raise AnalysisError(f"expected {expected_count} windows at 4x followed by {expected_count} at 20x")
     return windows
+
+
+def wait_for_bracket(run_dir: Path, seconds: float):
+    """Wait for live traces to cover the recorded windows before analysis."""
+    meta = json.loads((run_dir / "meta.json").read_text())
+    windows = load_windows(run_dir / "windows.tsv", meta["windows"])
+    start = min(window["start_mono_ns"] for window in windows)
+    end = max(window["end_mono_ns"] for window in windows)
+    deadline = time.monotonic() + seconds
+    while True:
+        world, _, advances = _load_traces(run_dir / "service.log")
+        cpu, props, _ = load_monitor(run_dir / "monitor.jsonl")
+        streams = {
+            "World": [row[0] for row in world],
+            "advance": [row[0] for row in advances],
+            "CPU": [row["mono_ns"] for row in cpu],
+            "properties": [row["mono_ns"] for row in props],
+        }
+        missing = [name for name, times in streams.items()
+                   if not times or times[0] > start or times[-1] < end]
+        if not missing:
+            return
+        if time.monotonic() >= deadline:
+            raise AnalysisError("traces did not bracket the windows: " + ", ".join(missing))
+        time.sleep(0.1)
 
 
 def _analyze_window(window, world_series, advance_series, pubs, cpu_series, props):

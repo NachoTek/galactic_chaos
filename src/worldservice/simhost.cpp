@@ -49,7 +49,9 @@ bool sameState(const galactic::RenderObject &a, const galactic::RenderObject &b)
         && a.nebulaType == b.nebulaType && a.nebulaSeed == b.nebulaSeed
         && a.nebulaRotation == b.nebulaRotation
         && a.galaxyLight == b.galaxyLight && a.stretch == b.stretch
-        && a.narrow == b.narrow && a.stretchAngle == b.stretchAngle;
+        && a.narrow == b.narrow && a.stretchAngle == b.stretchAngle
+        && (a.supernovaLight == b.supernovaLight
+            || (a.supernovaLight && b.supernovaLight && *a.supernovaLight == *b.supernovaLight));
 }
 
 } // namespace
@@ -69,6 +71,8 @@ const char *kindName(galactic::RenderKind kind)
         return "blackhole";
     case galactic::RenderKind::Debris:
         return "debris";
+    case galactic::RenderKind::ShockFront:
+        return "shock-front";
     }
     return "star";
 }
@@ -99,6 +103,15 @@ QVariantMap objectToMap(const galactic::RenderObject &object)
         map.insert(QStringLiteral("nebulaSeed"),
                    QString::number(static_cast<qulonglong>(object.nebulaSeed)));
         map.insert(QStringLiteral("nebulaRotation"), object.nebulaRotation);
+    }
+    if (object.supernovaLight) {
+        const auto &light = *object.supernovaLight;
+        map.insert(QStringLiteral("ejectaSeed"), QString::number(light.seed));
+        map.insert(QStringLiteral("flash"), light.flash);
+        QVariantList litSectors;
+        for (double value : light.litSectors)
+            litSectors.append(value);
+        map.insert(QStringLiteral("litSectors"), litSectors);
     }
     if (object.galaxyLight) {
         const galactic::GalaxyLight &light = *object.galaxyLight;

@@ -77,7 +77,7 @@ def main():
         else:
             first = arm(world, max(4, round(0.5 * args.speed * TICKS_PER_SECOND)))
         capture_state(world, plasma, views, args.evidence, first, "motion-before",
-                      time.monotonic() + 20)
+                      time.monotonic() + (45 if reference else 20))
         if args.freeze:
             time.sleep(args.seconds)
             second = first
@@ -86,7 +86,7 @@ def main():
             if not world.SetCaptureTick(second):
                 raise RuntimeError(f"could not arm the second render tick {second}")
         capture_state(world, plasma, views, args.evidence, second, "motion-after",
-                      time.monotonic() + max(20, args.seconds * 4))
+                      time.monotonic() + max(30, args.seconds * 4))
     finally:
         world.SetCaptureTick(0)
         world.SetSpeed(1.0)

@@ -16,6 +16,7 @@ from plasma_pace_analysis import (  # noqa: E402
     AnalysisError,
     analyze_run,
     format_report,
+    wait_for_bracket,
 )
 
 
@@ -24,9 +25,12 @@ def main() -> int:
     parser.add_argument("run_dir")
     parser.add_argument("--json-out")
     parser.add_argument("--text-out")
+    parser.add_argument("--wait-for-bracket", type=float, default=0, metavar="SECONDS")
     args = parser.parse_args()
     run_dir = Path(args.run_dir)
     try:
+        if args.wait_for_bracket > 0:
+            wait_for_bracket(run_dir, args.wait_for_bracket)
         result = analyze_run(run_dir)
         meta = result["meta"]
         report = format_report(

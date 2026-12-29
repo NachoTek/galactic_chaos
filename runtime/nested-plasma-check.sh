@@ -877,10 +877,13 @@ else
 fi
 
 export QT_LOGGING_RULES='galacticchaos.pacing.paint.debug=true;galacticchaos.pacing.world.debug=true;galacticchaos.pacing.publication.debug=true;galacticchaos.pacing.advance.debug=true'
-start_group worldservice timeout 240s env GALACTIC_CHAOS_CAPTURE=1 "$STAGE/bin/galactic-chaos-worldservice" \
-    --topology "$TOPO" --seed 24301 --speed 1
-SVC_PID=$LAST_PID
-if wait_for_owner org.nachotek.GalacticChaos.WorldService 80; then
+start_capture_world() { # start_capture_world <log> <seed>
+    start_group "$1" timeout 240s env GALACTIC_CHAOS_CAPTURE=1 "$STAGE/bin/galactic-chaos-worldservice" \
+        --topology "$TOPO" --seed "$2" --speed 1
+    SVC_PID=$LAST_PID
+    wait_for_owner org.nachotek.GalacticChaos.WorldService 80
+}
+if start_capture_world worldservice 24301; then
     record PASS "real WorldService owns org.nachotek.GalacticChaos.WorldService on the private bus"
 else
     record FAIL "real WorldService did not register (see worldservice.log)"
@@ -1026,16 +1029,34 @@ if [ "$SCREEN_COUNT" -ne 2 ]; then
     record_skip "real seam crossing needs two outputs (got $SCREEN_COUNT)"
 else
     phase "real seam crossing: a simulated body spans both views"
-    timeout 120s python3 "$HARNESS/real-seam-crossing.py" \
-        --layout "$EV/probe-layout.json" --evidence "$EV" > "$EV/real-seam.log" 2>&1
-    seam_status=$?
+    seam_args=()
+    seam_ready=1
+    if [ "$(cat "$EV/views.txt")" = "$(printf 'Virtual-0 1920 1080 1 0 0\nVirtual-1 1920 1080 1 1920 0')" ]; then
+        # Survey seed 107 has dense core 16 at (1920.013, 858.254) on Tick 450.
+        # Use a fresh service so motion and pace keep their stock seed 24301.
+        stop_group "$SVC_PID"
+        start_capture_world worldservice-seam 107 || seam_ready=0
+        seam_args=(--reference-tick 450)
+    fi
+    seam_status=1
+    if [ "$seam_ready" = 1 ]; then
+        timeout 80s python3 "$HARNESS/real-seam-crossing.py" \
+            --layout "$EV/probe-layout.json" --evidence "$EV" "${seam_args[@]}" > "$EV/real-seam.log" 2>&1
+        seam_status=$?
+    else
+        echo "Seam fixture WorldService did not register" > "$EV/real-seam.log"
+    fi
     cat "$EV/real-seam.log"
     case "$seam_status" in
         0) record PASS "real seam crossing: same-tick containments align at the body (see real-seam-pixels.log)" ;;
         2) record_skip "real seam crossing: no qualifying live body reached the seam in the bounded search (#43)" ;;
         *) record FAIL "real seam crossing: same-tick pixel proof failed (see real-seam.log)" ;;
     esac
-    svc_set_speed 1.0
+    if [ "${#seam_args[@]}" -gt 0 ]; then
+        stop_group "$SVC_PID"
+        mv "$EV/worldservice.log" "$EV/worldservice-motion.log"
+        start_capture_world worldservice 24301 || record FAIL "pace WorldService did not register"
+    fi
 fi
 
 # ---------------------------------------------------------------------------
@@ -1108,8 +1129,13 @@ if [ -n "$SVC_PACE_PID" ]; then
     PACE_MON_PID=$LAST_PID
 fi
 pace_monitor_ready=0
-for _ in $(seq 1 50); do
-    [ -s "$PACE_DIR/monitor.jsonl" ] && { pace_monitor_ready=1; break; }
+for _ in $(seq 1 120); do
+    # CPU sampling may start while the first public property call is still
+    # queued behind a dense advance. Wait for a successful reply as well.
+    if grep -q '"kind": "props".*"worldTick":' "$PACE_DIR/monitor.jsonl" 2>/dev/null; then
+        pace_monitor_ready=1
+        break
+    fi
     sleep 0.1
 done
 if [ "$pace_monitor_ready" = 1 ]; then
@@ -1145,10 +1171,6 @@ if [ "$pace_monitor_ready" = 1 ]; then
     sleep 0.5
     record_pace_window "20x-w1" 20
     record_pace_window "20x-w2" 20
-    # Let the monitor bracket the final window endpoint before stopping it.
-    sleep 0.3
-    stop_group "$PACE_MON_PID"
-    PACE_MON_PID=""
 fi
 note "service speed after settings: ${speed_after:-?}x"
 
@@ -1161,11 +1183,16 @@ fi
 
 pace_rc=1
 if [ "$pace_monitor_ready" = 1 ] && [ -s "$PACE_DIR/monitor.jsonl" ] \
-        && [ -s "$PACE_DIR/windows.tsv" ] && [ -s "$EV/worldservice.log" ]; then
+        && [ -s "$PACE_DIR/windows.tsv" ] && [ -s "$PACE_DIR/service.log" ]; then
     python3 "$HARNESS/analyze-plasma-pace.py" "$PACE_DIR" \
+        --wait-for-bracket 8 \
         --json-out "$PACE_DIR/analysis.json" \
         --text-out "$PACE_DIR/analysis.txt" > "$PACE_DIR/analysis.stdout" 2>&1
     pace_rc=$?
+fi
+if [ -n "$PACE_MON_PID" ]; then
+    stop_group "$PACE_MON_PID"
+    PACE_MON_PID=""
 fi
 
 world_before=NA

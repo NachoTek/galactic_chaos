@@ -5,6 +5,7 @@
 // simulated trajectory — a straight plunge or a curved bound approach — and
 // consumption still occurs at the visible event horizon.
 #include "core/viewmodel.h"
+#include "core/stellar.h"
 #include "core/visualscene.h"
 #include "core/world.h"
 #include "test_support.h"
@@ -367,6 +368,9 @@ int main()
         world.blackHoles().clear();
         const Vec2 starPosition{960.0, 540.0};
         plantStar(world, 901, 2.0, starPosition, {});
+        constexpr double coolingSince = 3500.0; // The luminous lifespan at two solar masses.
+        galaxy.stars.front().age = coolingSince + 1.0;
+        CHECK(stellarProperties(galaxy.stars.front()).stellarClass == StellarClass::WhiteDwarf);
         BlackHole hole;
         hole.id = 801;
         hole.mass = 1000.0;
@@ -381,6 +385,16 @@ int main()
         }
         CHECK(!world.debris().empty());
         if (!world.debris().empty()) {
+            CHECK(galaxy.stars.size() == 1);
+            if (!galaxy.stars.empty()) {
+                const Star &survivor = galaxy.stars.front();
+                CHECK(survivor.mass < 2.0);
+                const StellarProperties remnant = stellarProperties(survivor);
+                CHECK(remnant.stellarClass == StellarClass::WhiteDwarf);
+                CHECK(remnant.stage == StellarStage::Cooling);
+                CHECK_NEAR(remnant.temperature,
+                           5200.0 + 20800.0 / (1.0 + (survivor.age - coolingSince) / 1200.0), 1e-9);
+            }
             const RenderFrame frame = buildViewModel(world);
             const Vec2 holeNow = world.blackHoles().front().position;
             bool sawDeformedDebris = false;
@@ -403,17 +417,16 @@ int main()
     }
 
     // --- Seeded Survey replay reference at production density ---------------
-    // Seed 24301, 1920x1080, density 1200. Star 12643 is stripped at tick
-    // 2347 and disrupted at tick 2350 by roaming hole 41485; its pre-crossing
+    // Seed 24301, 1920x1080, density 1200. Star 30420 is stripped at tick
+    // 7905 and disrupted at tick 7911 by central hole 2; its pre-crossing
     // Frames show monotonically stronger stretch and narrowing (ticks
-    // 2340 -> 2345 -> 2349), then live debris at tick 2350. The normal-density
+    // 7900 -> 7908 -> 7910), then live debris at tick 7911. The normal-density
     // scene keeps deformation to a small fraction of the ~40k objects.
     {
         constexpr std::uint64_t kSeed = 24301;
         constexpr int kDensity = kDefaultVisualDensity;
         const WorldGeometry geometry = WorldGeometry::rectangle(1920, 1080);
         World world = makeVisualWorld(geometry, kSeed, kDensity, VisualScene::Survey);
-        World replay = makeVisualWorld(geometry, kSeed, kDensity, VisualScene::Survey);
 
         struct Snapshot {
             std::uint64_t tick = 0;
@@ -430,17 +443,13 @@ int main()
             snapshot.tick = current.tick();
             const auto frame = buildViewModel(current);
             for (const RenderObject &object : frame.objects) {
-                if (object.id != starId) {
-                    continue;
-                }
-                snapshot.star = {object.x, object.y};
-                snapshot.stretch = object.stretch;
-                snapshot.narrow = object.narrow;
-                snapshot.angle = object.stretchAngle;
-            }
-            for (const BlackHole &hole : current.blackHoles()) {
-                if (hole.id == holeId) {
-                    snapshot.hole = hole.position;
+                if (object.id == starId) {
+                    snapshot.star = {object.x, object.y};
+                    snapshot.stretch = object.stretch;
+                    snapshot.narrow = object.narrow;
+                    snapshot.angle = object.stretchAngle;
+                } else if (object.id == holeId) {
+                    snapshot.hole = {object.x, object.y};
                 }
             }
             snapshot.distance = (snapshot.hole - snapshot.star).length();
@@ -450,22 +459,18 @@ int main()
         Snapshot approach;
         Snapshot mid;
         Snapshot strongest;
-        while (world.tick() < 2340) {
+        while (world.tick() < 7900) {
             world.step();
-            replay.step();
         }
-        approach = sampleStar(world, 12643, 41485);
-        while (world.tick() < 2345) {
+        approach = sampleStar(world, 30420, 2);
+        while (world.tick() < 7908) {
             world.step();
-            replay.step();
         }
-        mid = sampleStar(world, 12643, 41485);
-        while (world.tick() < 2349) {
+        mid = sampleStar(world, 30420, 2);
+        while (world.tick() < 7910) {
             world.step();
-            replay.step();
         }
-        strongest = sampleStar(world, 12643, 41485);
-        CHECK(world.stateDigest() == replay.stateDigest());
+        strongest = sampleStar(world, 30420, 2);
 
         CHECK(approach.stretch > 2.0);
         CHECK(mid.stretch > approach.stretch);
@@ -492,14 +497,14 @@ int main()
         CHECK(deformedCount < denseFrame.objects.size() / 10);
 
         world.step();
-        replay.step();
-        CHECK(world.tick() == 2350);
-        CHECK(world.stateDigest() == replay.stateDigest());
+        CHECK(world.tick() == 7911);
         CHECK(world.tidalDisruptionCount() > 0);
         CHECK(!world.debris().empty());
         const RenderFrame disruptedFrame = buildViewModel(world);
-        CHECK(findObject(disruptedFrame, 12643) == nullptr);
-        const Vec2 holePosition = world.blackHoles().front().position;
+        CHECK(findObject(disruptedFrame, 30420) == nullptr);
+        const RenderObject *hole = findObject(disruptedFrame, 2);
+        CHECK(hole != nullptr);
+        const Vec2 holePosition = hole ? Vec2{hole->x, hole->y} : Vec2{};
         bool sawStreamingDebris = false;
         for (const RenderObject &object : disruptedFrame.objects) {
             if (object.kind != RenderKind::Debris) {

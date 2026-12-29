@@ -1,11 +1,11 @@
 # Viewer visual references
 
-This page separates the retired scripted-preset captures kept for history from
-the current ordinary seeded Survey references under physics version 4. See the
+This page identifies the physics version for each ordinary seeded Survey
+reference and preserves earlier scripted-preset captures. See the
 [seeded encounter references](../verification/seeded-encounter-references.md)
 for the verified ordinary Viewer Runs and the exact-Tick Timeline workflow.
 
-## Current ordinary Survey references
+## Ordinary Survey references
 
 Ordinary Viewer Runs are seeded Survey Runs with default effective settings.
 For a 1080p reference use a 1920×1080 World, density 1200×, quality Q0, DPR 1×
@@ -19,8 +19,8 @@ Tick.
 | Starburst and merger | 8 | 1920×1080, density 1200, Q0 | 4 | 1317–1500, merger 7860–8027 | Nearby Nebula activates at 1317 and a Galaxy merger is recorded at 7907 | `survey-{1317,1500,7860,7907,8027}.png` |
 | Dust-poor encounter | 19 | 1920×1080, density 1200, Q0 | 4 | 3261–3981 | Encounter begins inside a Nebula with 345.667 dust (1037 shared by three Nebulae), below the 400-unit trigger, and produces no Starburst | `survey-{3261,3441,3981}.png` |
 | Passage across a seam | 8 | Same World and settings, with Views split at x = 640 | 4 | 1200–1500 | Encounter begins at 1317, near the View seam at x = 640 | `survey-dual-{1200,1317,1500}.png` |
-| Tidal deformation replay | 24301 | 1920×1080, density 1200, Q0 | 4 | 2340, 2345, 2349, 2350, 3000 | First tidal strip at 2347; first tidal disruption at 2350; live debris at 3000 | Automated tests `core-tidal-survey`, `core-tidal-deformation`, `viewer-deformation-replay` |
-| Central black-hole coalescence | 24301 | 1920×1080, density 0 (standard configuration) | 4 | 425546, 425547 | Two central horizons before contact; one combined horizon at contact | Automated test `viewer-single-window-seek` |
+| Tidal deformation replay | 24301 | 1920×1080, density 1200, Q0 | 6 | 7900, 7908, 7910, 7911, 8000 | First tidal strip at 7905, first tidal disruption at 7911, and live debris at 8000 | Automated tests `core-tidal-survey`, `core-tidal-deformation`, `viewer-deformation-replay` |
+| Central black-hole coalescence | 24301 | 1920×1080, density 0 (standard configuration) | 6 | 425578, 425579 | Two central horizons before contact; one combined horizon at contact | Automated test `viewer-single-window-seek` |
 
 The capture host writes the named PNGs to its working directory. Use a separate
 directory per seed to keep the frames and their settings together.
@@ -31,8 +31,7 @@ The files under [`frames/`](frames/) are historical captures from December 2026
 on physics version 3 with the retired scripted Passage, Merger, Starburst and
 Starburst-poor presets and the earlier static Nebula textures. The scripted
 preset options are no longer accepted by the Viewer, WorldService or FrameProbe.
-Keep these images as history and for comparison with the original QA records;
-do not use them as current physics-version-4 replacement references.
+The original QA records refer to these images.
 
 | Historical scene | Key frames | Observations |
 | --- | --- | --- |

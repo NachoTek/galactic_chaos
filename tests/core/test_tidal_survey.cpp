@@ -2,8 +2,8 @@
 //
 // The scenario below is the replay reference for Viewer and installed Survey
 // parity: seed 24301, one 1920x1080 output, density 1200. The first tidal
-// stripping event happens at tick 2347 and the first tidal disruption at tick
-// 2350; at tick 3000 the frame carries a live debris stream, partial survivors
+// stripping event happens at tick 7905 and the first tidal disruption at tick
+// 7911; at tick 8000 the frame carries a live debris stream, partial survivors
 // and captured debris. The same inputs reproduce the same events and digest.
 #include "core/viewmodel.h"
 #include "core/visualscene.h"
@@ -73,7 +73,7 @@ int main()
 {
     constexpr std::uint64_t kSeed = 24301;
     constexpr int kDensity = kDefaultVisualDensity;
-    constexpr std::uint64_t kTick = 3000;
+    constexpr std::uint64_t kTick = 8000;
     const WorldGeometry geometry = WorldGeometry::rectangle(1920, 1080);
 
     VisualScene parsedScene = VisualScene::Survey;
@@ -97,10 +97,12 @@ int main()
 
     CHECK(world.stateDigest() == replay.stateDigest());
     CHECK(sameEvents(worldEvents.events, replayEvents.events));
+    CHECK(worldEvents.firstTick(EventKind::StarSupernova) == 1875);
+    CHECK(worldEvents.firstTick(EventKind::SupernovaDustCloud) == 1875);
 
     // The seeded replay has a reproducible first strip and first disruption.
-    CHECK(worldEvents.firstTick(EventKind::TidalStripped) == 2347);
-    CHECK(worldEvents.firstTick(EventKind::TidalDisrupted) == 2350);
+    CHECK(worldEvents.firstTick(EventKind::TidalStripped) == 7905);
+    CHECK(worldEvents.firstTick(EventKind::TidalDisrupted) == 7911);
     CHECK(world.tidalStripCount() > 0);
     CHECK(world.tidalDisruptionCount() > 0);
     CHECK(worldEvents.count(EventKind::TidalStripped) == world.tidalStripCount());

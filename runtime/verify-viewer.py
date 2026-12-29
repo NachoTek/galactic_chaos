@@ -103,11 +103,11 @@ def run_routine_recording_case(viewer, state, record):
     case_state = state / label
     case_state.mkdir()
     env = {**os.environ, "XDG_STATE_HOME": str(case_state)}
-    args = [str(viewer), "--single-window", "--seed", "8", "--density", "1200",
+    args = [str(viewer), "--single-window", "--seed", "8", "--density", "64",
             "--quality", "0"]
     if record:
         args.append("--record-routine-star-events")
-    expected_events = 2157 if record else 48
+    expected_events = 114 if record else 4
     with (case_state / "viewer.log").open("w+", encoding="utf-8") as log:
         process = subprocess.Popen(args, env=env, stdout=log, stderr=subprocess.STDOUT)
         try:
@@ -127,7 +127,7 @@ def run_routine_recording_case(viewer, state, record):
                            check=True, timeout=5)
             time.sleep(1)
             subprocess.run(["xdotool", "key", "g"], check=True, timeout=5)
-            subprocess.run(["xdotool", "type", "--delay", "30", "1800"],
+            subprocess.run(["xdotool", "type", "--delay", "30", "5000"],
                            check=True, timeout=10)
             subprocess.run(["xdotool", "key", "Return"], check=True, timeout=5)
             deadline = time.monotonic() + 60

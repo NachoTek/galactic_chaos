@@ -130,7 +130,7 @@ Item {
         var w = width / viewZoom, h = height / viewZoom
         for (var i = 0; i < objects.length; ++i) {
             var o = objects[i]
-            if (!isStarLike(o.kind))
+            if (!isStarLike(o.kind) || o.nativeCore === true)
                 continue
             var lx = o.x - viewX, ly = o.y - viewY
             if (!drawsIn(o, lx, ly, w, h))
@@ -164,13 +164,13 @@ Item {
         c.rotate(angle)
         c.scale(stretch, narrow)
         if (o.textured) {
-            if (passes > 0 && brightness > 0.65) {
-                c.fillStyle = layer.tint(col.r, col.g, col.b, 0.15 * brightness)
+            if (passes > 0 && brightness > 0.45) {
+                c.fillStyle = Qt.rgba(col.r, col.g, col.b, 0.36 * (brightness - 0.45))
                 c.beginPath()
                 c.arc(0, 0, core * 2.5, 0, Math.PI * 2)
                 c.fill()
             }
-            c.fillStyle = layer.tint(col.r, col.g, col.b, brightness)
+            c.fillStyle = Qt.rgba(col.r, col.g, col.b, brightness)
             c.beginPath()
             c.arc(0, 0, core * 0.92, 0, Math.PI * 2)
             c.fill()
@@ -216,14 +216,14 @@ Item {
 
         for (var i = 0; i < layer.objects.length; ++i) {
             var o = layer.objects[i]
-            if (!layer.isStarLike(o.kind))
+            if (!layer.isStarLike(o.kind) || o.nativeCore === true)
                 continue
             var lx = o.x - layer.viewX, ly = o.y - layer.viewY
             if (!layer.drawsIn(o, lx, ly, viewW, viewH))
                 continue
 
             var r = o.radius !== undefined ? o.radius : 0.8
-            var core = Math.max(r * scale, 0.7)
+            var core = o.textured && o.kind === "star" ? r * scale : Math.max(r * scale, 0.7)
             var brightness = o.brightness !== undefined ? o.brightness : 1
             brightness = Math.max(o.textured ? 0 : 0.12, Math.min(1, brightness))
             var col = layer.baseColor(o)
@@ -236,16 +236,24 @@ Item {
             }
 
             if (o.textured) {
-                if (passes > 0 && brightness > 0.65) {
-                    c.fillStyle = layer.tint(col.r, col.g, col.b, 0.15 * brightness)
+                if (passes > 0 && brightness > 0.45) {
+                    c.fillStyle = Qt.rgba(col.r, col.g, col.b, 0.36 * (brightness - 0.45))
                     c.beginPath()
                     c.arc(lx, ly, core * 2.5, 0, Math.PI * 2)
                     c.fill()
                 }
-                // At this density the fainter stars are subpixel points.
-                // One rectangle per point avoids an arc path for each star.
-                c.fillStyle = layer.tint(col.r, col.g, col.b, brightness)
-                c.fillRect(lx - core * 0.65, ly - core * 0.65, core * 1.3, core * 1.3)
+                c.fillStyle = brightness < 0.12
+                    ? Qt.rgba(col.r, col.g, col.b, brightness)
+                    : layer.tint(col.r, col.g, col.b, brightness)
+                if (core >= 1.0) {
+                    c.beginPath()
+                    c.arc(lx, ly, core, 0, Math.PI * 2)
+                    c.fill()
+                } else {
+                    // The rectangle has approximately the area of a disc.
+                    const half = core * 0.886
+                    c.fillRect(lx - half, ly - half, half * 2, half * 2)
+                }
                 continue
             }
 

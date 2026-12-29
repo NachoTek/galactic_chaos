@@ -9,7 +9,7 @@ enum class EventKind : std::uint8_t {
     TickAdvanced = 0,       // no longer emitted: World::tick() is the record of time
     StarSupernova = 1,      // a massive star reached the end of its life
     StarFormed = 2,         // dust-gated star formation produced a new star
-    SupernovaDustCloud = 3, // visual dust cloud emitted by a supernova
+    SupernovaDustCloud = 3, // diffuse remnant emitted by a supernova (mass = ejecta)
     NebulaDepleted = 4,     // a nebula's dust reservoir reached zero
     BlackHoleFormed = 5,    // a massive star or a central mass collapsed
     StarConsumed = 6,       // a black hole captured and absorbed a star

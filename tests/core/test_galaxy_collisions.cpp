@@ -311,8 +311,13 @@ int main()
     // Both cores have to spiral into contact before relabelling the system.
     // The final mass includes both central masses and every retained Star.
     {
+        WorldConfig config;
+        // A massive swarm gives this controlled encounter sufficient orbital
+        // friction to reach nuclear contact within the test window.
+        config.minStarMass = 6.0;
+        config.maxStarMass = 6.0;
         World world = gc_fixture::makeScriptedWorld(
-            oneDisplay(), 24301, 1200, gc_fixture::ScriptedScene::Merger);
+            oneDisplay(), 24301, 1200, gc_fixture::ScriptedScene::Merger, config);
         const auto totalMass = [](const World &state) {
             double total = 0.0;
             for (const Galaxy &galaxy : state.galaxies()) {

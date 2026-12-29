@@ -39,3 +39,11 @@ Coalescence keeps each Star's position and world velocity, combines the two
 central masses and retains both stellar populations. The final total mass
 includes both centres and all remaining Stars. The smooth field approximates
 self-gravity without an all-pairs stellar calculation.
+
+## Supernova shock contact
+
+A Supernova's Shock front measures contact in projected World coordinates so
+a Star reacts when the shared visible front reaches it, including in an
+inclined Galaxy. The kick uses the outward direction at that projected
+contact and adds it to the Star's planar velocity. Gravity, orbital binding,
+stellar exchange, and merger criteria continue to use planar positions.

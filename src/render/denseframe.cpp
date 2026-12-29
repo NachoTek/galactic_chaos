@@ -10,14 +10,18 @@ DenseFrame prepareDenseFrame(const galactic::RenderFrame &frame)
     DenseFrame prepared;
     prepared.starPoints.reserve(qsizetype(frame.objects.size() * sizeof(StarPoint)));
     for (const galactic::RenderObject &object : frame.objects) {
-        if (object.kind == galactic::RenderKind::Star
-            && !galactic::hasVisibleTidalDeformation(object)) {
-            appendStarPoint(prepared.starPoints, object.x, object.y, object.brightness,
+        const bool nativeCore = object.kind == galactic::RenderKind::Star
+            && !galactic::hasVisibleTidalDeformation(object);
+        if (nativeCore) {
+            appendStarPoint(prepared.starPoints, object.x, object.y, object.radius, object.brightness,
                             object.red, object.green, object.blue);
             if (object.diffuseRadius <= 0.0)
                 continue;
         }
-        prepared.canvasObjects.append(objectToMap(object));
+        QVariantMap map = objectToMap(object);
+        if (nativeCore)
+            map.insert(QStringLiteral("nativeCore"), true);
+        prepared.canvasObjects.append(std::move(map));
     }
     for (const galactic::RenderObject &cloud : frame.clouds)
         prepared.canvasObjects.append(objectToMap(cloud));

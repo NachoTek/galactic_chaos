@@ -2,7 +2,7 @@
 # Measure completed scene paints in actual Plasma wallpaper containments.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
-usage='usage: measure-dense-plasma.sh BUILD EVIDENCE survey {1|2} [--visual-parity | --publish-hz HZ]'
+usage='usage: measure-dense-plasma.sh BUILD EVIDENCE survey {1|2} [--visual-parity | --publish-hz HZ | --supernova-parity TICK[,TICK...] | --supernova-live TICKS]'
 build=$(realpath "${1:?$usage}")
 evidence=$(realpath -m "${2:?$usage}")
 scene=${3:?$usage}
@@ -13,6 +13,9 @@ shift 4
 if [[ ${1:-} == --visual-parity ]]; then
     [[ $# == 1 ]]
     runs=(parity)
+elif [[ ${1:-} == --supernova-parity || ${1:-} == --supernova-live ]]; then
+    [[ $# == 2 ]]
+    runs=("${1#--}")
 else
     runs=(timing captures)
 fi
@@ -62,6 +65,9 @@ run_evidence="$evidence/$GC_PACING_RUN"
 export WAYLAND_DISPLAY=gc-pacing QT_QPA_PLATFORM=wayland
 export KDE_FULL_SESSION=true XDG_CURRENT_DESKTOP=KDE XDG_SESSION_TYPE=wayland
 export QT_LOGGING_RULES='galacticchaos.pacing.publish.debug=true;galacticchaos.pacing.paint.debug=true'
+if [[ $GC_PACING_RUN == supernova-* ]]; then
+    QT_LOGGING_RULES+=';galacticchaos.pacing.advance.debug=true;galacticchaos.pacing.world.debug=true;galacticchaos.pacing.publication.debug=true'
+fi
 export QT_MESSAGE_PATTERN='%{category}: %{message}' QSG_INFO=1 QT_FORCE_STDERR_LOGGING=1
 unset QML_IMPORT_PATH QML2_IMPORT_PATH QT_QUICK_BACKEND GALACTIC_CHAOS_TOPOLOGY \
     GALACTIC_CHAOS_TOPOLOGY_JSON GALACTIC_CHAOS_SPEED GALACTIC_CHAOS_SEED \
@@ -97,6 +103,13 @@ kscreen-doctor -o >"$run_evidence/outputs.log"
 # Start the installed executable without a topology. The actual WallpaperItem
 # supplies the output layout and selects the persisted 1x speed when ready.
 service_args=("$@")
+seed=${GC_PACING_SEED:-24301}
+if [[ $GC_PACING_RUN == supernova-* ]]; then
+    service_args=(--density 1200)
+fi
+if [[ $GC_PACING_RUN == supernova-parity ]]; then
+    export GALACTIC_CHAOS_CAPTURE=1
+fi
 if [[ $GC_PACING_RUN == parity ]]; then
     service_args=()
     export GALACTIC_CHAOS_CAPTURE=1
@@ -106,7 +119,7 @@ if [[ $GC_PACING_RUN == parity ]]; then
         service_args=(--density 1200 --world-config dust-per-pixel=0.00006,star-formation-interval=1,collapse-seconds=8)
     fi
 fi
-"$GC_PACING_ROOT/stage/bin/galactic-chaos-worldservice" --scene "$scene" --seed 24301 "${service_args[@]}" \
+"$GC_PACING_ROOT/stage/bin/galactic-chaos-worldservice" --scene "$scene" --seed "$seed" "${service_args[@]}" \
     >"$run_evidence/service.log" 2>&1 &
 children+=("$!")
 plasmashell --no-respawn >"$run_evidence/plasmashell.log" 2>&1 &
@@ -204,7 +217,11 @@ capture() {
     printf '%s\t%s\t%s\t%s\t%s\n' "$label" "$view" "$start" "$end" "$image" >>"$run_evidence/calls.tsv"
 }
 
-if [[ $GC_PACING_RUN == parity ]]; then
+if [[ $GC_PACING_RUN == supernova-* ]]; then
+    python3 "$repo/runtime/capture-supernova.py" "$run_evidence" "$outputs" "$seed" \
+        "${GC_PACING_RUN#supernova-}" "$2" | tee "$run_evidence/receipts.log"
+    exit
+elif [[ $GC_PACING_RUN == parity ]]; then
     printf 'phase\tview\tstart_ms\tend_ms\timage\n' >"$run_evidence/calls.tsv"
     if [[ $scene-$outputs == survey-2 ]]; then
         wait_for_tick 520

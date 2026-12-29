@@ -14,10 +14,11 @@
 #include "test_support.h"
 #include "viewerworld.h"
 #include "worldservice/service.h"
+#include "worldservice/simhost.h"
 
 #include <QByteArray>
 #include <QCoreApplication>
-#include <QDir>
+#include <QDataStream>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QVariantList>
@@ -32,17 +33,19 @@ using namespace galactic;
 
 namespace {
 
-QVariantMap outputMap(const char *id, double x, double y, double width, double height,
-                      double dpr = 1.0)
+QVariantMap firstObjectOfKind(const QVariantList &objects, QLatin1String kind)
 {
-    QVariantMap map;
-    map.insert(QStringLiteral("id"), QString::fromLatin1(id));
-    map.insert(QStringLiteral("x"), x);
-    map.insert(QStringLiteral("y"), y);
-    map.insert(QStringLiteral("width"), width);
-    map.insert(QStringLiteral("height"), height);
-    map.insert(QStringLiteral("dpr"), dpr);
-    return map;
+    for (const QVariant &entry : objects) {
+        const QVariantMap map = entry.toMap();
+        if (map.value(QStringLiteral("kind")) == kind)
+            return map;
+    }
+    return {};
+}
+
+QVariantMap shockFront(const QVariantList &objects)
+{
+    return firstObjectOfKind(objects, QLatin1String("shock-front"));
 }
 
 gc::StarPoint pointAt(const QByteArray &points, int index)
@@ -77,7 +80,7 @@ int main(int argc, char **argv)
         pointOnly.kind = RenderKind::Star;
         pointOnly.x = 10.0;
         pointOnly.y = 20.0;
-        pointOnly.radius = 1.5;
+        pointOnly.radius = 0.5;
         pointOnly.brightness = 0.5;
         pointOnly.red = 1.0;
         pointOnly.green = 0.5;
@@ -98,7 +101,7 @@ int main(int argc, char **argv)
         diffuse.id = 2;
         diffuse.x = 30.0;
         diffuse.y = 40.0;
-        diffuse.radius = 2.0;
+        diffuse.radius = 0.52;
         diffuse.brightness = 1.0;
         diffuse.red = 0.25;
         diffuse.green = 0.5;
@@ -160,7 +163,7 @@ int main(int argc, char **argv)
             CHECK(first.green == 43);
             CHECK(first.blue == 21);
             CHECK(first.alpha == 86);
-            CHECK(first.padding == 0);
+            CHECK(first.radius == 0.5f);
 
             const gc::StarPoint second = pointAt(prepared.starPoints, 1);
             CHECK(second.x == 30.0);
@@ -169,7 +172,7 @@ int main(int argc, char **argv)
             CHECK(second.green == 86);
             CHECK(second.blue == 130);
             CHECK(second.alpha == 173);
-            CHECK(second.padding == 0);
+            CHECK(second.radius == 0.52f);
         }
 
         // Point-only Stars leave Canvas; other objects keep their Frame
@@ -191,7 +194,7 @@ int main(int argc, char **argv)
         expectedDiffuse.insert(QStringLiteral("kind"), QStringLiteral("star"));
         expectedDiffuse.insert(QStringLiteral("x"), 30.0);
         expectedDiffuse.insert(QStringLiteral("y"), 40.0);
-        expectedDiffuse.insert(QStringLiteral("radius"), 2.0);
+        expectedDiffuse.insert(QStringLiteral("radius"), 0.52);
         expectedDiffuse.insert(QStringLiteral("brightness"), 1.0);
         expectedDiffuse.insert(QStringLiteral("r"), 0.25);
         expectedDiffuse.insert(QStringLiteral("g"), 0.5);
@@ -201,6 +204,7 @@ int main(int argc, char **argv)
         expectedDiffuse.insert(QStringLiteral("diffuseG"), 0.2);
         expectedDiffuse.insert(QStringLiteral("diffuseB"), 0.3);
         expectedDiffuse.insert(QStringLiteral("textured"), true);
+        expectedDiffuse.insert(QStringLiteral("nativeCore"), true);
 
         QVariantMap expectedNebula;
         expectedNebula.insert(QStringLiteral("id"), QStringLiteral("3"));
@@ -250,11 +254,54 @@ int main(int argc, char **argv)
         }
     }
 
+    // Both round Stars carry their radii through the native batch. The
+    // renderer can resolve the giant and keep the small dwarf faint.
+    {
+        RenderObject dwarf;
+        dwarf.kind = RenderKind::Star;
+        dwarf.id = 1;
+        dwarf.radius = 0.15;
+        dwarf.brightness = 0.05;
+        dwarf.red = 1.0;
+        dwarf.green = 0.4;
+        dwarf.blue = 0.2;
+        dwarf.textured = true;
+        RenderObject giant = dwarf;
+        giant.id = 2;
+        giant.radius = 2.4;
+        giant.brightness = 0.85;
+        RenderFrame frame;
+        frame.objects = {dwarf, giant};
+
+        const gc::DenseFrame prepared = gc::prepareDenseFrame(frame);
+        CHECK(prepared.starPoints.size() == qsizetype(2 * sizeof(gc::StarPoint)));
+        CHECK(prepared.canvasObjects.isEmpty());
+        if (prepared.starPoints.size() == qsizetype(2 * sizeof(gc::StarPoint))) {
+            const gc::StarPoint faint = pointAt(prepared.starPoints, 0);
+            const gc::StarPoint bright = pointAt(prepared.starPoints, 1);
+            CHECK(faint.radius == 0.15f);
+            CHECK(bright.radius == 2.4f);
+            CHECK(faint.red > faint.blue);
+            CHECK(faint.alpha > 0 && faint.alpha < 10);
+            CHECK(bright.alpha > faint.alpha);
+        }
+
+        QByteArray points;
+        QVariantList scene;
+        gc::splitStarFrame({gc::objectToMap(dwarf), gc::objectToMap(giant)}, points, scene);
+        CHECK(points == prepared.starPoints);
+        CHECK(scene == prepared.canvasObjects);
+    }
+
     // --- 2. The real publishers agree on a dense Frame ----------------------
     {
         constexpr std::uint64_t kSeed = 24301;
         constexpr int kDensity = kDefaultVisualDensity;
-        constexpr quint64 kCaptureTick = 120;
+        // Compress the waiting time for a natural age-triggered collapse
+        // while keeping Survey's stock density and the real publishers.
+        constexpr quint64 kCaptureTick = 146;
+        WorldConfig config;
+        config.massiveStarLifespan = 55.0; // first collapse at Tick 115
         const Topology topology(
             {DisplayRect{"DP-1", 0.0, 0.0, 1920.0, 1080.0, 1.0}});
 
@@ -277,20 +324,18 @@ int main(int argc, char **argv)
         const QByteArray previousCapture = qgetenv("GALACTIC_CHAOS_CAPTURE");
         qputenv("GALACTIC_CHAOS_CAPTURE", "1");
 
-        ViewerWorld viewer;
-        CHECK(viewer.layoutDir()
-              == QDir(stateDir.path()).filePath(QStringLiteral("galactic-chaos-viewer/layouts")));
-        CHECK(QDir(viewer.layoutDir()).exists());
-        CHECK(viewer.setOutputs({outputMap("DP-1", 0.0, 0.0, 1920.0, 1080.0)}));
+        ViewerWorld viewer(ViewerWorld::Mode::SingleWindow, config);
         viewer.setSeed(kSeed);
         viewer.setVisualScene(VisualScene::Survey, kDensity);
         CHECK(viewer.nativeStars());
+        viewer.setSpeed(60.0);
         CHECK(viewer.runToTick(kCaptureTick));
 
         VisualSceneSettings visual;
         visual.density = kDensity;
         visual.scene = VisualScene::Survey;
-        WorldService service(topology, kSeed, 1.0 / 30.0, 600, 1.0,
+        visual.config = config;
+        WorldService service(topology, kSeed, 1.0 / 30.0, 600, 60.0,
                              WorldService::WorldSettings{visual});
         CHECK(service.SetCaptureTick(kCaptureTick));
 
@@ -332,6 +377,71 @@ int main(int argc, char **argv)
         CHECK(viewerObjects.size() == serviceObjects.size());
         for (int i = 0; i < viewerObjects.size() && i < serviceObjects.size(); ++i)
             CHECK(viewerObjects.at(i).toMap() == serviceObjects.at(i).toMap());
+
+        const QVariantMap front = shockFront(viewerObjects);
+        CHECK(!front.isEmpty());
+        CHECK_NEAR(front.value(QStringLiteral("radius")).toDouble(), 15.8341, 1e-3);
+        CHECK(front == shockFront(serviceObjects));
+        const auto remnantKind = QLatin1String("supernova-remnant");
+        const QVariantMap ejecta = firstObjectOfKind(viewerObjects, remnantKind);
+        CHECK(!ejecta.value(QStringLiteral("ejectaSeed")).toString().isEmpty());
+        CHECK(ejecta.contains(QStringLiteral("flash")));
+        const QVariantList sectors = ejecta.value(QStringLiteral("litSectors")).toList();
+        CHECK(sectors.size() == qsizetype(SupernovaRemnant::sectorCount));
+        bool lit = false;
+        for (const QVariant &sector : sectors)
+            lit = lit || sector.toDouble() > 0.0;
+        CHECK(lit);
+
+        // A joining compatibility client sees the same active phase in its
+        // full Snapshot and its packed equivalent.
+        const QVariantMap snapshot = service.Snapshot();
+        CHECK(snapshot.value(QStringLiteral("tick")).toULongLong() == kCaptureTick);
+        CHECK(shockFront(snapshot.value(QStringLiteral("objects")).toList()) == front);
+        CHECK(firstObjectOfKind(snapshot.value(QStringLiteral("objects")).toList(), remnantKind) == ejecta);
+        const QVariantMap packed = service.SnapshotPacked();
+        CHECK(packed.value(QStringLiteral("tick")).toULongLong() == kCaptureTick);
+        QDataStream stream(packed.value(QStringLiteral("packedObjects")).toByteArray());
+        stream.setVersion(QDataStream::Qt_6_0);
+        QVariantList unpacked;
+        stream >> unpacked;
+        CHECK(stream.status() == QDataStream::Ok);
+        CHECK(shockFront(unpacked) == front);
+        CHECK(firstObjectOfKind(unpacked, remnantKind) == ejecta);
+
+        CHECK(viewer.stepOnce());
+        const QVariantList nextObjects = viewer.objects();
+        const QByteArray nextPoints = viewer.starPoints();
+        CHECK(shockFront(nextObjects).value(QStringLiteral("radius")).toDouble()
+              > front.value(QStringLiteral("radius")).toDouble());
+        CHECK(viewer.seekToTick(kCaptureTick));
+        CHECK(waitUntil([&]() { return !viewer.seeking(); }, 15000));
+        CHECK(viewer.tick() == kCaptureTick);
+        CHECK(viewer.objects() == viewerObjects);
+        CHECK(viewer.starPoints() == viewerPoints);
+        CHECK(viewer.stepOnce());
+        CHECK(viewer.objects() == nextObjects);
+        CHECK(viewer.starPoints() == nextPoints);
+
+        // Compatibility deltas retire the same front that the dense renderer
+        // omits once expansion has finished.
+        constexpr quint64 kAfterFront = 220;
+        CHECK(service.SetCaptureTick(kAfterFront));
+        CHECK(waitUntil([&]() {
+            return service.tick() == kAfterFront
+                && service.SnapshotRender().value(QStringLiteral("tick")).toULongLong() == kAfterFront;
+        }, 15000));
+        CHECK(shockFront(service.SnapshotRender().value(QStringLiteral("objects")).toList()).isEmpty());
+        CHECK(shockFront(service.Snapshot().value(QStringLiteral("objects")).toList()).isEmpty());
+        const QVariantList deltas = service.QueryDelta(kCaptureTick).value(QStringLiteral("deltas")).toList();
+        bool retiredFront = false;
+        for (const QVariant &entry : deltas) {
+            const QVariantMap change = shockFront(entry.toMap().value(QStringLiteral("objects")).toList());
+            if (change.value(QStringLiteral("id")) == front.value(QStringLiteral("id"))
+                && change.value(QStringLiteral("removed")).toBool())
+                retiredFront = true;
+        }
+        CHECK(retiredFront);
 
         int canvasStars = 0;
         int canvasNebulae = 0;

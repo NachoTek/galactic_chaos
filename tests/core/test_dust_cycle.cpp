@@ -88,6 +88,7 @@ int main()
     bool dustNonNegative = true;
     bool starCountMonotone = true;
     std::uint64_t previousStars = world.starCount();
+    std::uint64_t zeroAgeBirths = 0;
     for (int i = 0; i < steps; ++i) {
         world.step();
         const double dust = world.dustRemaining();
@@ -96,8 +97,15 @@ int main()
         dustMonotone = dustMonotone && dust <= world.initialDust() + 1e-9;
         starCountMonotone = starCountMonotone && world.starCount() >= previousStars;
         previousDust = dust;
+        if (world.starCount() > previousStars) {
+            for (const Galaxy &galaxy : world.galaxies()) {
+                for (const Star &star : galaxy.stars)
+                    zeroAgeBirths += star.age == 0.0;
+            }
+        }
         previousStars = world.starCount();
     }
+    CHECK(zeroAgeBirths == world.starsFormed());
     CHECK(dustMonotone);
     CHECK(dustNonNegative);
     CHECK(starCountMonotone);

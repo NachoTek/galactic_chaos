@@ -256,7 +256,7 @@ int main(int argc, char **argv)
         CHECK(header.value(QStringLiteral("density")).toInt() == 0);
         CHECK(!header.value(QStringLiteral("buildRevision")).toString().isEmpty());
         CHECK(header.value(QStringLiteral("physicsVersion")).isDouble());
-        CHECK(header.value(QStringLiteral("physicsVersion")).toInt() == 4);
+        CHECK(header.value(QStringLiteral("physicsVersion")).toInt() == galactic::kPhysicsVersion);
         CHECK(header.value(QStringLiteral("physicsVersion")).toInt()
               == galactic::kPhysicsVersion);
         CHECK(header.value(QStringLiteral("recordRoutineStarEvents")).toBool());
@@ -302,22 +302,23 @@ int main(int argc, char **argv)
     }
 
     // --- Recording policy changes events only, never physics or state ------
+    // Seed 8 at native density 64 produces all four routine kinds by 5000.
     {
         const galactic::WorldGeometry geometry =
             galactic::WorldGeometry::rectangle(1920, 1080);
         galactic::World full = galactic::makeVisualWorld(
-            geometry, 8, 1200, galactic::VisualScene::Survey);
+            geometry, 8, 64, galactic::VisualScene::Survey);
         CHECK(full.recordRoutineStarEvents());
         galactic::World quiet = full;
         quiet.setRecordRoutineStarEvents(false);
         CHECK(!quiet.recordRoutineStarEvents());
 
-        for (int i = 0; i < 1800; ++i) {
+        for (int i = 0; i < 5000; ++i) {
             full.step();
             quiet.step();
         }
-        CHECK(full.tick() == 1800);
-        CHECK(quiet.tick() == 1800);
+        CHECK(full.tick() == 5000);
+        CHECK(quiet.tick() == 5000);
         // The policy only skips event appends: state, statistics, orbits and
         // therefore the deterministic digest stay identical.
         CHECK(full.stateDigest() == quiet.stateDigest());
@@ -335,10 +336,10 @@ int main(int argc, char **argv)
         CHECK(full.blackHoleMergers() == quiet.blackHoleMergers());
         CHECK(full.denseCoresConsumed() == quiet.denseCoresConsumed());
 
-        CHECK(full.eventCursor() == 2157);
-        CHECK(quiet.eventCursor() == 48);
-        CHECK(full.events().size() == 2157);
-        CHECK(quiet.events().size() == 48);
+        CHECK(full.eventCursor() == 114);
+        CHECK(quiet.eventCursor() == 4);
+        CHECK(full.events().size() == 114);
+        CHECK(quiet.events().size() == 4);
 
         auto sameEvent = [](const galactic::Event &a, const galactic::Event &b) {
             return a.kind == b.kind && a.tick == b.tick && a.objectId == b.objectId
@@ -431,14 +432,14 @@ int main(int argc, char **argv)
         ViewerWorld quiet(ViewerWorld::Mode::SingleWindow);
         CHECK(!quiet.recordRoutineStarEvents());
         quiet.setSeed(8);
-        quiet.setVisualScene(galactic::VisualScene::Survey, 1200);
-        CHECK(quiet.seekToTick(1800));
+        quiet.setVisualScene(galactic::VisualScene::Survey, 64);
+        CHECK(quiet.seekToTick(5000));
         CHECK(waitForSeek(quiet, 120000));
-        CHECK(quiet.tick() == 1800);
+        CHECK(quiet.tick() == 5000);
         CHECK(quiet.paused());
         const QList<QJsonObject> quietRows = readEvents(quiet.eventLogPath());
-        CHECK(quietRows.size() == 48);
-        CHECK(quiet.eventLog().size() == 48);
+        CHECK(quietRows.size() == 4);
+        CHECK(quiet.eventLog().size() == 4);
         CHECK(!readHeader(quiet.eventLogPath())
                    .value(QStringLiteral("recordRoutineStarEvents")).toBool());
         CHECK(quiet.eventLogGapCount() == 0);
@@ -453,17 +454,17 @@ int main(int argc, char **argv)
         ViewerWorld full(ViewerWorld::Mode::SingleWindow);
         full.setRecordRoutineStarEvents(true);
         CHECK(full.recordRoutineStarEvents());
-        full.setVisualScene(galactic::VisualScene::Survey, 1200);
+        full.setVisualScene(galactic::VisualScene::Survey, 64);
         // Re-seeding keeps the session policy.
         full.setSeed(8);
         CHECK(full.recordRoutineStarEvents());
-        CHECK(full.seekToTick(1800));
+        CHECK(full.seekToTick(5000));
         CHECK(waitForSeek(full, 120000));
-        CHECK(full.tick() == 1800);
+        CHECK(full.tick() == 5000);
         CHECK(full.paused());
         const QList<QJsonObject> fullRows = readEvents(full.eventLogPath());
-        CHECK(fullRows.size() == 2157);
-        CHECK(full.eventLog().size() == 2157);
+        CHECK(fullRows.size() == 114);
+        CHECK(full.eventLog().size() == 114);
         CHECK(readHeader(full.eventLogPath())
                   .value(QStringLiteral("recordRoutineStarEvents")).toBool());
         CHECK(full.eventLogGapCount() == 0);
@@ -981,7 +982,7 @@ int main(int argc, char **argv)
         const QJsonObject header = readHeader(secondPath);
         CHECK(header.value(QStringLiteral("run")).toInt() == 2);
         CHECK(header.value(QStringLiteral("version")).toInt() == 1);
-        CHECK(header.value(QStringLiteral("physicsVersion")).toInt() == 4);
+        CHECK(header.value(QStringLiteral("physicsVersion")).toInt() == galactic::kPhysicsVersion);
         CHECK(header.value(QStringLiteral("physicsVersion")).toInt()
               == galactic::kPhysicsVersion);
         CHECK(header.value(QStringLiteral("recordRoutineStarEvents")).toBool());

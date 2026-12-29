@@ -6,6 +6,7 @@
 
 #include "core/vec2.h"
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -59,20 +60,22 @@ struct Star {
     double age = 0.0;   // seconds since formation, always >= 0
     Vec2 position;
     Vec2 velocity;
-    bool supernovaEmitted = false;
     // Age at which a massive star ends its life. 0 means the star is not
     // massive enough ever to go supernova. Derived from mass, so the trigger
     // depends on both age and size.
     double lifeExpectancy = 0.0;
-    // A galaxy encounter flung this star out of its orbit. Set once so the
-    // encounter can report it exactly once (#10).
-    bool flung = false;
-    bool bornInStarburst = false;
+    // Once tides alter a white dwarf's mass, cool from the original endpoint.
+    double whiteDwarfSince = 0.0;
     // The sampled diffuse light travels with the Star through a change of host.
     float diffuseHostRadius = 0.0f;
     float diffuseRadialFraction = 0.0f;
     GalaxyMorphology diffuseMorphology = GalaxyMorphology::Dwarf;
-    GalaxyColor diffusePopulation = GalaxyColor::White;
+    bool supernovaEmitted = false;
+    // A galaxy encounter flung this star out of its orbit. Set once so the
+    // encounter can report it exactly once (#10).
+    bool flung = false;
+    bool bornInStarburst = false;
+    bool neutronStar = false;
 };
 
 struct CentralMass {
@@ -82,14 +85,21 @@ struct CentralMass {
     Vec2 position;
 };
 
-// A visual dust cloud left by a supernova. It fades out over its lifetime and
+// Ejecta left by a supernova. They fade over their lifetime and
 // never adds anything back to the finite cosmic-dust budget.
 struct SupernovaRemnant {
+    static constexpr std::size_t sectorCount = 12;
     std::uint64_t id = 0;
     Vec2 position;
-    double radius = 0.0;   // current visual radius in logical pixels
+    double radius = 0.0;   // characteristic ejecta scale in logical pixels
     double age = 0.0;      // seconds since the supernova
     double lifetime = 0.0; // seconds until it fades away
+    double explosionEnergy = 0.0; // relative to collapse at the minimum progenitor mass
+    double ejectedMass = 0.0;      // solar masses, outside the star-forming dust budget
+    double blastRadius = 0.0;     // effective kick range in World units
+    // First material encounter in each angular sector. Zero is unlit;
+    // lit sectors store one plus the age in seconds at contact.
+    std::array<double, sectorCount> ignition{};
 
     bool alive() const { return age < lifetime; }
     double brightness() const

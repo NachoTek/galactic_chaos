@@ -114,6 +114,51 @@ int main(int argc, char **argv)
     CHECK(stateDir.isValid());
     qputenv("XDG_STATE_HOME", stateDir.path().toUtf8());
 
+    // This ordinary Survey's Sun-like giant becomes a white dwarf in the
+    // first Cycle. Backward seeks reproduce the Frames and inspector details.
+    {
+        ViewerWorld world(ViewerWorld::Mode::SingleWindow);
+        world.setSeed(68);
+        world.setVisualScene(galactic::VisualScene::Survey, 1);
+        constexpr quint64 transitionTick = 20070;
+        const QString starId = QStringLiteral("38");
+        const auto details = [&]() {
+            return world.objectInspector().value(QStringLiteral("details")).toMap();
+        };
+
+        CHECK(world.seekToTick(transitionTick - 1));
+        CHECK(waitForSeek(world));
+        CHECK(world.tick() == transitionTick - 1);
+        CHECK(world.selectObject(starId));
+        const QVariantMap giant = details();
+        const QVariantList giantFrame = world.objects();
+        CHECK(giant.value(QStringLiteral("stellarClass")).toString() == QStringLiteral("Sun-like"));
+        CHECK(giant.value(QStringLiteral("lifeStage")).toString() == QStringLiteral("Giant"));
+
+        CHECK(world.stepOnce());
+        CHECK(world.tick() == transitionTick);
+        const QVariantMap dwarf = details();
+        const QVariantList dwarfFrame = world.objects();
+        CHECK(dwarf.value(QStringLiteral("stellarClass")).toString() == QStringLiteral("White dwarf"));
+        CHECK(dwarf.value(QStringLiteral("lifeStage")).toString() == QStringLiteral("Cooling"));
+        CHECK(dwarf.value(QStringLiteral("mass")) == giant.value(QStringLiteral("mass")));
+
+        CHECK(world.stepOnce());
+        CHECK(world.seekToTick(transitionTick));
+        CHECK(waitForSeek(world));
+        CHECK(world.tick() == transitionTick);
+        CHECK(world.selectObject(starId));
+        CHECK(details() == dwarf);
+        CHECK(world.objects() == dwarfFrame);
+
+        CHECK(world.seekToTick(transitionTick - 1));
+        CHECK(waitForSeek(world));
+        CHECK(world.tick() == transitionTick - 1);
+        CHECK(world.selectObject(starId));
+        CHECK(details() == giant);
+        CHECK(world.objects() == giantFrame);
+    }
+
     // --- Forward seek by exact tick lands paused and matches playback ------
     {
         ViewerWorld world(ViewerWorld::Mode::SingleWindow);
@@ -432,7 +477,7 @@ int main(int argc, char **argv)
             reference.step();
         checkCountersMatchWorld(world, reference);
         const QVariantMap afterForward = world.counters();
-        CHECK(afterForward.value(QStringLiteral("starCount")).toULongLong() == 33);
+        CHECK(afterForward.value(QStringLiteral("starCount")).toULongLong() == 35);
         CHECK(afterForward != initial);
 
         // Backward seek refreshes the counters to the earlier Frame.
@@ -446,7 +491,7 @@ int main(int argc, char **argv)
             earlier.step();
         checkCountersMatchWorld(world, earlier);
         CHECK(world.counters() != afterForward);
-        CHECK(world.counters().value(QStringLiteral("starCount")).toULongLong() == 33);
+        CHECK(world.counters().value(QStringLiteral("starCount")).toULongLong() == 35);
 
         // A forward replay refreshes them back to the later Frame.
         CHECK(world.seekToTick(9700));
@@ -522,13 +567,13 @@ int main(int argc, char **argv)
 
     // --- Exact replay shows pre-contact and contact black-hole Frames ------
     // Canonical Survey seed 24301, 1920x1080, density 0: the two central
-    // black holes reach horizon contact and coalesce at tick 425547. Seeking to the tick before contact
+    // black holes reach horizon contact and coalesce at tick 425579. Seeking to the tick before contact
     // shows both visible horizons; the contact tick shows one combined hole
     // whose Frame radius is the World horizon for the event's combined mass.
     {
         const quint64 seed = 24301;
-        const quint64 preContactTick = 425546;
-        const quint64 contactTick = 425547;
+        const quint64 preContactTick = 425578;
+        const quint64 contactTick = 425579;
         ViewerWorld world(ViewerWorld::Mode::SingleWindow);
         world.setSeed(seed);
         world.setVisualScene(galactic::VisualScene::Survey, 0);

@@ -279,7 +279,7 @@ per-run event log, ordered same-tick records, replay dedupe, buffer draining
 and gaps, cancellation, reseeding and I/O visibility, the default routine Star
 recording policy versus `--record-routine-star-events`, identical physics/state
 with either policy, policy persistence across reseed/seek/Cycle, and the seed 8
-density 1200 tick 1800 48-of-2157 / full-2157 JSONL counts,
+density 64, tick 5000, with 4 default and 114 opt-in JSONL events,
 `viewer-single-window-timeline-ui` covers opening the timeline, conditional
 routine Star controls when rows were recorded or recording was requested at
 startup, default show plus optional visibility filtering, persistence across

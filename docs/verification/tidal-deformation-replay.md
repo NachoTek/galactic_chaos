@@ -1,12 +1,9 @@
 # Tidal deformation replay (#82)
 
 This note records the exact inputs for the visible spaghettification change
-(`stretch` toward a black hole, `narrow` across that axis). The deformation is
-a render-only projection of the same tidal field used by #81: the World state,
-ordered events, horizon capture, and black-hole coalescence behavior are
-unchanged. `kPhysicsVersion` was `3` when these inputs were recorded; it is
-`4` after the seeded Nebula count and appearance decision (ADR-0010), and the
-replay below still reproduces unchanged on `4`.
+(`stretch` toward a black hole, `narrow` across that axis). The rendering
+projects the same tidal field used by #81. The reference uses physics version
+6, with the stellar population, core collapse, and advancing Shock fronts from #87.
 
 ## Production Viewer and installed Survey replay
 
@@ -17,7 +14,7 @@ replay below still reproduces unchanged on `4`.
 | Density | `1200` |
 | View / World | one 1920×1080 output, 1× zoom (`WorldGeometry::rectangle(1920, 1080)`) |
 | Quality | `0` |
-| Physics version | `3` (recorded baseline; `4` current) |
+| Physics version | `6` |
 
 The same inputs run in the Single-window Viewer and in the installed Survey
 wallpaper (both take the shared core Frame through the dense Frame path). Exact
@@ -25,22 +22,16 @@ reference ticks:
 
 | Trajectory | Object / attractor | Approach frames | Strongest pre-crossing frame | Horizon crossing / loss |
 |---|---|---|---|---|
-| Direct plunge | Star `32375` into central black hole `10` | tick `0` (`stretch=2.264`, `narrow=0.671`) | tick `10` (`stretch=2.519`, `narrow=0.605`, distance decreasing) | tick `11`, Star absent from the Frame |
-| Bound approach | Star `21659` around central black hole `6` | tick `500` (`stretch=1.435`, `narrow=0.887`, distance `7.123`) | tick `525` (`stretch=3.079`, `narrow=0.460`, distance `2.927`) and tick `529` (`stretch=3.192`, `narrow=0.430`, distance `2.598`) | tick `530`, Star absent from the Frame |
-| Tidal stream / disruption (#81) | Star `12643` by roaming hole `41485` | tick `2340` (`stretch=2.399`, `narrow=0.636`), tick `2345` (`stretch=2.918`, `narrow=0.501`) | tick `2349` (`stretch=3.410`, `narrow=0.373`) | star disrupted at tick `2350` outside the horizon; deformed live debris at tick `3000` |
+| Direct plunge | Star `32375` into central black hole `10` | tick `0` | tick `10` | tick `11`, Star absent from the Frame |
+| Bound approach | Star `38721` around central black hole `10` | tick `176` (`stretch=2.313`, `narrow=0.659`), tick `201` (`stretch=3.163`, `narrow=0.438`) | tick `205` (`stretch=3.200`, `narrow=0.428`) | tick `206`, Star absent from the Frame |
+| Tidal stream / disruption (#81) | Star `30420` by central black hole `2` | tick `7900` (`stretch=2.808`, `narrow=0.530`), tick `7908` (`stretch=3.217`, `narrow=0.423`) | tick `7910` (`stretch=3.483`, `narrow=0.354`) | tick `7911`, Star disrupted outside the horizon |
 
-In every row the long axis is `atan2(hole.y - body.y, hole.x - body.x)` and
-the measured stretch increases while narrow decreases as the body approaches.
-The last visible frame in each trajectory remains outside the published horizon
-radius: the direct plunge at tick `10` is `5.445` from hole `10` (radius
-`5.403`), and the bound approach at tick `529` is `2.598` from hole `6`
-(radius `2.595`). Capture uses the same final published radius at the end of
-the tick, and the galaxy projection never pulls a Star inside a horizon before
-that capture; both bodies are absent on ticks `11` and `530`.
-The #81 reference `TidalStripped` events remain at tick `2347` and
-`TidalDisrupted` at tick `2350`; at tick `3000` the Survey Frame still carries
-the live debris stream. Deformation remains confined to a small fraction
-(well under 10%) of the ~40k normal-density objects.
+In every row the long axis is `atan2(hole.y - body.y, hole.x - body.x)`.
+Stretch increases and the body narrows as it approaches. The captured Stars
+remain outside the published horizon in their last visible Frame. The first
+tidal strip occurs at tick `7905`, the first disruption at tick `7911`, and
+the live debris stream is still visible at tick `8000`. Fewer than 10% of
+the objects in the pre-disruption Frame show deformation.
 
 Replay in the production Viewer:
 
@@ -49,8 +40,7 @@ Replay in the production Viewer:
   --density 1200 --quality 0
 ```
 
-Use `G` (seek) to land paused on the exact ticks above: `0`, `10`, `11`, `500`,
-`525`, `529`, `530`, `2340`, `2345`, `2349`, `2350`, `3000`. The automated
+Use `G` (seek) to land paused on the exact ticks above. The automated
 equivalents are `viewer-deformation-replay`,
 `worldservice-deformation-transport`, and `core-tidal-deformation`.
 

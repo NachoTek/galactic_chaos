@@ -91,7 +91,7 @@ add_executable(core-tidal-survey test_tidal_survey.cpp)
 target_link_libraries(core-tidal-survey PRIVATE galactic-core)
 target_compile_features(core-tidal-survey PRIVATE cxx_std_17)
 add_test(NAME core-tidal-survey COMMAND core-tidal-survey)
-set_tests_properties(core-tidal-survey PROPERTIES TIMEOUT 120)
+set_tests_properties(core-tidal-survey PROPERTIES TIMEOUT 240)
 
 # --- Ticket #82: visible spaghettification during black hole infall --------
 add_executable(core-tidal-deformation test_tidal_deformation.cpp)

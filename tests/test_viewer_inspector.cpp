@@ -6,6 +6,7 @@
 // marked gone and follow is released. Object identity includes the run and
 // Cycle so a reused id in a later Cycle never reattaches the inspector.
 #include "core/viewmodel.h"
+#include "core/visualscene.h"
 #include "core/world.h"
 #include "objectinspector.h"
 #include "test_support.h"
@@ -115,6 +116,89 @@ int main(int argc, char **argv)
 
         CHECK(inspector.setFollowing(false));
         CHECK(!inspector.following());
+    }
+
+    // A one-solar-mass Star early in life has solar radius, luminosity and
+    // temperature. The inspector reports the same properties as its light.
+    {
+        WorldConfig config;
+        config.minStarMass = 1.0;
+        config.maxStarMass = 1.0;
+        World world = World::generate(singleWindowGeometry(), 24301, config);
+        const auto &stars = world.galaxies().front().stars;
+        const Star &star = *std::min_element(stars.begin(), stars.end(),
+            [](const Star &a, const Star &b) { return a.age < b.age; });
+        ViewerObjectInspector inspector;
+        inspector.sync(world, 7);
+        CHECK(inspector.selectObject(QString::number(star.id)));
+        const QVariantMap details = inspector.details();
+        CHECK(details.value(QStringLiteral("stellarClass")).toString() == QStringLiteral("Sun-like"));
+        CHECK(details.value(QStringLiteral("lifeStage")).toString() == QStringLiteral("Main sequence"));
+        CHECK(details.value(QStringLiteral("age")).toDouble() == star.age);
+        CHECK_NEAR(details.value(QStringLiteral("radius")).toDouble(), 1.0, 1e-9);
+        CHECK_NEAR(details.value(QStringLiteral("luminosity")).toDouble(), 1.0, 1e-9);
+        CHECK_NEAR(details.value(QStringLiteral("surfaceTemperature")).toDouble(), 5772.0, 1e-9);
+    }
+
+    // A late giant stays selected through a quiet transition and cools in orbit.
+    {
+        WorldConfig config;
+        config.dust.starFormationMeanIntervalSeconds = 0.0;
+        config.enableBlackHoles = false;
+        config.enableGalaxyDynamics = false;
+        config.enableStarMergers = false;
+        World world = World::generate(singleWindowGeometry(), 4242, config);
+        Galaxy &galaxy = world.galaxies().front();
+        world.galaxies().resize(1);
+        galaxy.stars.resize(1);
+        Star &star = galaxy.stars.front();
+        const auto starId = star.id;
+        star.mass = 1.0;
+        star.lifeExpectancy = 0.0;
+        star.age = 14000.0 - 0.5 * kFixedTimestepSeconds;
+        const double dust = world.dustRemaining();
+        const auto cursor = world.eventCursor();
+
+        ViewerObjectInspector inspector;
+        inspector.sync(world, 1);
+        CHECK(inspector.selectObject(QString::number(starId)));
+        CHECK(inspector.toggleFollow());
+        const QVariantMap giant = inspector.details();
+        CHECK(giant.value(QStringLiteral("stellarClass")).toString() == QStringLiteral("Sun-like"));
+        CHECK(giant.value(QStringLiteral("lifeStage")).toString() == QStringLiteral("Giant"));
+        CHECK(giant.value(QStringLiteral("radius")).toDouble() > 10.0);
+
+        world.step();
+        CHECK(inspector.sync(world, 1));
+        const QVariantMap dwarf = inspector.details();
+        CHECK(inspector.selectedId() == QString::number(starId));
+        CHECK(inspector.following());
+        CHECK(!inspector.gone());
+        CHECK(dwarf.value(QStringLiteral("stellarClass")).toString() == QStringLiteral("White dwarf"));
+        CHECK(dwarf.value(QStringLiteral("lifeStage")).toString() == QStringLiteral("Cooling"));
+        CHECK(dwarf.value(QStringLiteral("mass")) == giant.value(QStringLiteral("mass")));
+        CHECK(dwarf.value(QStringLiteral("radius")).toDouble() < 0.02);
+        CHECK(dwarf.value(QStringLiteral("age")).toDouble() > giant.value(QStringLiteral("age")).toDouble());
+        CHECK(dwarf.value(QStringLiteral("luminosity")).toDouble() < giant.value(QStringLiteral("luminosity")).toDouble());
+        CHECK(dwarf.value(QStringLiteral("surfaceTemperature")).toDouble()
+              > giant.value(QStringLiteral("surfaceTemperature")).toDouble());
+        CHECK(dwarf.value(QStringLiteral("x")) != giant.value(QStringLiteral("x"))
+              || dwarf.value(QStringLiteral("y")) != giant.value(QStringLiteral("y")));
+        CHECK(world.cycleIndex() == 0);
+        CHECK(world.eventsSince(cursor).empty());
+        CHECK(world.supernovaCount() == 0);
+        CHECK(galaxy.remnants.empty());
+        CHECK(world.dustRemaining() == dust);
+
+        for (int i = 0; i < 120; ++i) {
+            world.step();
+        }
+        CHECK(inspector.sync(world, 1));
+        const QVariantMap cooled = inspector.details();
+        CHECK(cooled.value(QStringLiteral("surfaceTemperature")).toDouble()
+              < dwarf.value(QStringLiteral("surfaceTemperature")).toDouble());
+        CHECK(cooled.value(QStringLiteral("luminosity")).toDouble()
+              < dwarf.value(QStringLiteral("luminosity")).toDouble());
     }
 
     // --- Other inspectable kinds expose their available state --------------
@@ -319,6 +403,62 @@ int main(int argc, char **argv)
         CHECK(!inspector.following());
         CHECK(!inspector.gone());
         CHECK(inspector.details().isEmpty());
+    }
+
+    // A seeded compact body appears in an ordinary Survey's inspector and
+    // Frame, follows an orbit, and is consumed on crossing an event horizon.
+    {
+        World world = makeVisualWorld(singleWindowGeometry(), 24301, kDefaultVisualDensity,
+                                      VisualScene::Survey);
+        ViewerObjectInspector inspector;
+        inspector.sync(world, 22);
+        std::uint64_t coreId = 0;
+        for (const Galaxy &galaxy : world.galaxies()) {
+            for (const Star &star : galaxy.stars) {
+                if (!star.neutronStar)
+                    continue;
+                CHECK(inspector.selectObject(QString::number(star.id)));
+                CHECK(inspector.details().value(QStringLiteral("stellarClass")).toString()
+                      == QStringLiteral("Neutron star"));
+                coreId = star.id;
+                break;
+            }
+            if (coreId != 0)
+                break;
+        }
+        CHECK(coreId != 0);
+        if (coreId != 0) {
+            const QVariantMap details = inspector.details();
+            CHECK(details.value(QStringLiteral("lifeStage")).toString() == QStringLiteral("Cooling"));
+            CHECK(details.value(QStringLiteral("mass")).toDouble() > 1.0);
+            CHECK(details.value(QStringLiteral("radius")).toDouble() < 0.001);
+            CHECK(details.value(QStringLiteral("speed")).toDouble() > 0.0);
+            CHECK(hasRenderedId(world, coreId));
+            Star before;
+            CHECK(findStar(world, coreId, &before));
+            world.step();
+            Star after;
+            CHECK(findStar(world, coreId, &after));
+            CHECK((after.position - before.position).length() > 0.0);
+            CHECK_NEAR(after.mass, before.mass, 0.0);
+
+            for (Galaxy &galaxy : world.galaxies()) {
+                for (Star &star : galaxy.stars) {
+                    if (star.id == coreId) {
+                        galaxy.central.type = CentralMassType::BlackHole;
+                        star.position = galaxy.central.position;
+                    }
+                }
+            }
+            world.step();
+            CHECK(!findStar(world, coreId, nullptr));
+            CHECK(inspector.sync(world, 22));
+            CHECK(inspector.gone());
+            CHECK(std::any_of(world.events().begin(), world.events().end(), [&](const Event &event) {
+                return event.kind == EventKind::StarConsumed && event.objectId == coreId
+                    && event.mass == before.mass;
+            }));
+        }
     }
 
     return gctest::report("viewer-object-inspector");
