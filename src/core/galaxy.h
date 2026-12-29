@@ -90,7 +90,12 @@ struct CentralMass {
 struct SupernovaRemnant {
     static constexpr std::size_t sectorCount = 12;
     std::uint64_t id = 0;
+    // Physical World position and orbital velocity at/after collapse. In a
+    // physical (Survey) Run velocity is inertial; otherwise it is relative to
+    // the host Galaxy's bulk motion, matching Star. Rendering applies the
+    // host Galaxy's World-to-display StarProjection at each Frame.
     Vec2 position;
+    Vec2 velocity;
     double radius = 0.0;   // characteristic ejecta scale in logical pixels
     double age = 0.0;      // seconds since the supernova
     double lifetime = 0.0; // seconds until it fades away

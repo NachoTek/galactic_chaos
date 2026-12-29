@@ -135,12 +135,16 @@ TestCase {
         var c = {
             globalCompositeOperation: "", globalAlpha: 1,
             fillStyle: "", strokeStyle: "", lineWidth: 1,
-            centres: [],
+            centres: [], strokes: [],
             beginPath: function() {},
+            moveTo: function() {},
+            quadraticCurveTo: function() {},
             arc: function(x, y) { c.centres.push({ x: x, y: y }) },
             fillRect: function(x, y, w, h) { c.centres.push({ x: x + w / 2, y: y + h / 2 }) },
             fill: function() {},
-            stroke: function() {},
+            stroke: function() {
+                c.strokes.push({ width: c.lineWidth, style: String(c.strokeStyle) })
+            },
             createRadialGradient: function() { return { addColorStop: function() {} } }
         }
         return c
@@ -201,6 +205,35 @@ TestCase {
             nebulae.paintContent(context, viewW, viewH)
             compare(arcs.length, 1)
             compare(arcs[0], { x: 1908 - viewX, y: 540, radius: 31 })
+        }
+    }
+
+    // The presentation-only optical tail after the physical sweep must keep
+    // the same ring identity/extent and paint the same fading arc on both
+    // sides of the seam.
+    function test_shock_ring_tail_paints_matching_fading_arc_on_both_sides() {
+        const tail = { id: "101", kind: "shock-front", x: 1908, y: 540,
+                       radius: 22, brightness: 0.17553377279886193 }
+        nebulae.objects = [tail]
+        var referenceStyle = ""
+        for (const viewX of [leftX, rightX]) {
+            nebulae.viewX = viewX
+            compare(nebulae.drawnCount, 1)
+            const context = recordingContext()
+            const arcs = []
+            context.arc = (x, y, radius) => arcs.push({ x: x, y: y, radius: radius })
+            nebulae.paintContent(context, viewW, viewH)
+            compare(arcs.length, 1)
+            compare(arcs[0].radius, 22)
+            fuzzyCompare(arcs[0].x, 1908 - viewX, 1e-9)
+            compare(arcs[0].y, 540)
+            compare(context.strokes.length, 1)
+            fuzzyCompare(context.strokes[0].width, 2.0, 1e-9)
+            if (referenceStyle.length === 0)
+                referenceStyle = context.strokes[0].style
+            else
+                compare(context.strokes[0].style, referenceStyle,
+                        "same tail opacity on both sides of the seam")
         }
     }
 }

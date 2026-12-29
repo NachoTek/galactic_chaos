@@ -418,7 +418,7 @@ int main()
 
     // --- Seeded Survey replay reference at production density ---------------
     // Seed 24301, 1920x1080, density 1200. Star 30420 is stripped at tick
-    // 7905 and disrupted at tick 7911 by central hole 2; its pre-crossing
+    // 7906 and disrupted at tick 7911 by central hole 2; its pre-crossing
     // Frames show monotonically stronger stretch and narrowing (ticks
     // 7900 -> 7908 -> 7910), then live debris at tick 7911. The normal-density
     // scene keeps deformation to a small fraction of the ~40k objects.

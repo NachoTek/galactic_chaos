@@ -1667,6 +1667,9 @@ void World::mergeGalaxyPair(std::size_t i, std::size_t j, double massA, double m
     if (!physical) {
         for (Star &star : a.stars)
             star.velocity += previousVelocityA - a.velocity;
+        // Diffuse remnants keep their own World orbits across the merge.
+        for (SupernovaRemnant &remnant : a.remnants)
+            remnant.velocity += previousVelocityA - a.velocity;
     }
     const double flingReach = std::max(a.radius, b.radius) * 2.0;
     for (Star &star : b.stars) {
@@ -1684,7 +1687,10 @@ void World::mergeGalaxyPair(std::size_t i, std::size_t j, double massA, double m
     tidalStates_.erase(b.central.id);
     b.stars.clear();
     for (const SupernovaRemnant &remnant : b.remnants) {
-        a.remnants.push_back(remnant);
+        SupernovaRemnant moved = remnant;
+        if (!physical)
+            moved.velocity += previousVelocityB - a.velocity;
+        a.remnants.push_back(moved);
     }
     b.remnants.clear();
     b.central.mass = 0.0;
@@ -3435,6 +3441,45 @@ void World::stepSwarms(double dtSeconds)
             star.age += dtSeconds;
         }
 
+        // Diffuse remnants share the same gravity snapshot and integrator as
+        // the Stars, but own their state independently of any compact core.
+        for (SupernovaRemnant &remnant : galaxy.remnants) {
+            if (physical) {
+                Vec2 acceleration;
+                for (const GalacticField &field : fields)
+                    acceleration += field.pull(remnant.position);
+                for (std::size_t i = 0; i < blackHoles_.size(); ++i) {
+                    const BlackHole &hole = blackHoles_[i];
+                    acceleration += softenedPull(hole.position - remnant.position,
+                                                 hole.mass, holeScales[i]);
+                }
+                remnant.velocity += acceleration * dtSeconds;
+                remnant.position += remnant.velocity * dtSeconds;
+            } else {
+                const Vec2 delta = remnant.position - center;
+                const double r2 = delta.lengthSquared();
+                if (r2 > 1e-18) {
+                    const double denom = r2 + softeningSquared;
+                    const Vec2 accel = delta * (-gm / (denom * std::sqrt(denom)));
+                    remnant.velocity += accel * dtSeconds;
+                }
+                for (const BlackHole *hole : nearbyHoles) {
+                    const Vec2 toHole = remnant.position - hole->position;
+                    const double d2 = toHole.lengthSquared();
+                    if (d2 <= 1e-18) {
+                        continue;
+                    }
+                    const double holeSoft =
+                        std::max(blackHoleHorizonRadius(hole->mass, config_), 1.0);
+                    const double denom = d2 + holeSoft * holeSoft;
+                    remnant.velocity +=
+                        toHole * (-kGravitationalConstant * hole->mass
+                                  / (denom * std::sqrt(denom))) * dtSeconds;
+                }
+                remnant.position += (remnant.velocity + galaxy.velocity) * dtSeconds;
+            }
+        }
+
         // Stellar evolution: age AND size decide, never a schedule.
         std::vector<std::size_t> doomed;
         for (std::size_t i = 0; i < galaxy.stars.size(); ++i) {
@@ -3454,13 +3499,19 @@ void World::stepSwarms(double dtSeconds)
             states[idx] = CollapseState::Progenitor;
 
         const StarProjection projection(*this, galaxy);
+        const auto horizons = projectionHorizons(*this);
         for (std::size_t idx : doomed) {
             const Star &star = galaxy.stars[idx];
             tidalStates_.erase(star.id);
 
+            // The blast stays anchored at the displayed collapse point, while
+            // the diffuse remnant inherits and integrates the progenitor's
+            // actual physical position and velocity.
+            const Vec2 collapsePosition = projection.position(star.position, horizons);
             SupernovaRemnant remnant;
             remnant.id = nextObjectId_++;
-            remnant.position = projection.position(star.position, projectionHorizons(*this));
+            remnant.position = star.position;
+            remnant.velocity = star.velocity;
             remnant.lifetime = config_.supernovaRemnantLifetime;
             // Effective energy relative to collapse at the minimum progenitor
             // mass. Cap the response even for massive merger products.
@@ -3479,14 +3530,14 @@ void World::stepSwarms(double dtSeconds)
 
             ShockFront front;
             front.id = nextObjectId_++;
-            front.position = remnant.position;
+            front.position = collapsePosition;
             front.maxRadius = remnant.blastRadius;
             front.peakImpulse = config_.supernovaImpulse * remnant.explosionEnergy;
             front.ejectaId = remnant.id;
 
             const double progenitorMass = star.mass;
-            events_.push_back(Event{EventKind::StarSupernova, tick_, star.id, remnant.position.x,
-                                    remnant.position.y, progenitorMass, remnant.blastRadius});
+            events_.push_back(Event{EventKind::StarSupernova, tick_, star.id, collapsePosition.x,
+                                    collapsePosition.y, progenitorMass, remnant.blastRadius});
             ++supernovaCount_;
 
             double retainedMass = 0.0;
@@ -3513,8 +3564,9 @@ void World::stepSwarms(double dtSeconds)
                 * (0.48 + 0.20 * std::clamp(remnant.ejectedMass / 12.0, 0.0, 1.0));
             galaxy.remnants.push_back(remnant);
             shockFronts_.push_back(std::move(front));
-            events_.push_back(Event{EventKind::SupernovaDustCloud, tick_, remnant.id, remnant.position.x,
-                                    remnant.position.y, remnant.ejectedMass, remnant.radius});
+            events_.push_back(Event{EventKind::SupernovaDustCloud, tick_, remnant.id,
+                                    collapsePosition.x, collapsePosition.y,
+                                    remnant.ejectedMass, remnant.radius});
         }
 
         std::size_t survivors = 0;
@@ -3581,7 +3633,7 @@ struct World::ShockPositions {
 void World::stepShockFronts(double dtSeconds, std::size_t activeCount,
                             const ShockPositions &previousPositions)
 {
-    constexpr double expansionSeconds = 0.8;
+    constexpr double expansionSeconds = kShockExpansionSeconds;
     struct FrontSweep {
         ShockFront &front;
         SupernovaRemnant *ejecta;
@@ -3594,6 +3646,7 @@ void World::stepShockFronts(double dtSeconds, std::size_t activeCount,
     for (std::size_t i = 0; i < activeCount; ++i) {
         ShockFront &front = shockFronts_[i];
         const double innerRadius = front.radius;
+        front.age += dtSeconds;
         const double travel = front.maxRadius * (dtSeconds / expansionSeconds);
         front.radius = std::min(front.maxRadius, innerRadius + travel);
         const double growth = front.radius - innerRadius;
@@ -3949,14 +4002,31 @@ void World::step(double dtSeconds)
     if (dtSeconds <= 0.0) {
         return;
     }
-    if (galaxies_.empty() && blackHoles_.empty() && shockFronts_.empty()) {
+    if (galaxies_.empty() && blackHoles_.empty() && shockFronts_.empty()
+        && shockGlows_.empty()) {
         return;
     }
 
     // Retain the final radius for the Frame on the Tick that reaches it.
-    shockFronts_.erase(std::remove_if(shockFronts_.begin(), shockFronts_.end(),
-                                    [](const ShockFront &front) { return front.radius >= front.maxRadius; }),
-                       shockFronts_.end());
+    // Finished physical fronts hand off to the presentation-only ring tail,
+    // which keeps the same id and frozen reach without sweeping Stars.
+    for (auto it = shockFronts_.begin(); it != shockFronts_.end();) {
+        if (it->radius >= it->maxRadius) {
+            shockGlows_.push_back(ShockGlow{it->id, it->position, it->maxRadius,
+                                            it->age});
+            it = shockFronts_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (ShockGlow &glow : shockGlows_) {
+        glow.age += dtSeconds;
+    }
+    shockGlows_.erase(std::remove_if(shockGlows_.begin(), shockGlows_.end(),
+                                     [](const ShockGlow &glow) {
+                                         return glow.age >= kShockVisualSeconds;
+                                     }),
+                      shockGlows_.end());
     const std::size_t activeFronts = shockFronts_.size();
     ShockPositions previousPositions;
     if (activeFronts > 0) {
@@ -4239,6 +4309,8 @@ std::uint64_t World::stateDigest() const
             hash = fnvMixU64(hash, remnant.id);
             hash = fnvMixDouble(hash, remnant.position.x);
             hash = fnvMixDouble(hash, remnant.position.y);
+            hash = fnvMixDouble(hash, remnant.velocity.x);
+            hash = fnvMixDouble(hash, remnant.velocity.y);
             hash = fnvMixDouble(hash, remnant.radius);
             hash = fnvMixDouble(hash, remnant.age);
             hash = fnvMixDouble(hash, remnant.lifetime);
@@ -4257,12 +4329,21 @@ std::uint64_t World::stateDigest() const
         hash = fnvMixDouble(hash, front.position.y);
         hash = fnvMixDouble(hash, front.radius);
         hash = fnvMixDouble(hash, front.maxRadius);
+        hash = fnvMixDouble(hash, front.age);
         hash = fnvMixDouble(hash, front.peakImpulse);
         hash = fnvMixU64(hash, front.ejectaId);
         hash = fnvMixU64(hash, front.sourceRemnantStarId);
         hash = fnvMixU64(hash, front.contactedStars.size());
         for (const std::uint64_t id : front.contactedStars)
             hash = fnvMixU64(hash, id);
+    }
+    hash = fnvMixU64(hash, shockGlows_.size());
+    for (const ShockGlow &glow : shockGlows_) {
+        hash = fnvMixU64(hash, glow.id);
+        hash = fnvMixDouble(hash, glow.position.x);
+        hash = fnvMixDouble(hash, glow.position.y);
+        hash = fnvMixDouble(hash, glow.radius);
+        hash = fnvMixDouble(hash, glow.age);
     }
 
     for (const Nebula &nebula : nebulae_) {

@@ -205,15 +205,19 @@ void appendGalaxy(RenderFrame &frame, const World &world, const Galaxy &galaxy,
         RenderObject cloud;
         cloud.id = remnant.id;
         cloud.kind = RenderKind::SupernovaRemnant;
-        cloud.x = remnant.position.x;
-        cloud.y = remnant.position.y;
+        const Vec2 projected = projection.position(remnant.position, targets);
+        cloud.x = projected.x;
+        cloud.y = projected.y;
         // The ejecta start compact and decelerate as they expand past the
         // short-lived front. The progenitor sets both scales.
         const double ageSquared = remnant.age * remnant.age;
         cloud.radius = 0.12 * remnant.blastRadius
             + 2.45 * remnant.radius * (ageSquared / (ageSquared + 0.81));
         const double fade = std::clamp(remnant.brightness(), 0.0, 1.0);
-        cloud.brightness = fade * fade * std::clamp((remnant.age - 0.12) / 0.52, 0.0, 1.0);
+        // Ease the settled dust out with zero slope at both ends of its life
+        // while keeping the existing ignition entrance and flash timing.
+        const double easedFade = fade * fade * (3.0 - 2.0 * fade);
+        cloud.brightness = easedFade * std::clamp((remnant.age - 0.12) / 0.52, 0.0, 1.0);
         SupernovaLight light;
         light.seed = world.seed() ^ (remnant.id * 0x9e3779b97f4a7c15ULL);
         const double flash = std::clamp(1.0 - (remnant.age - 0.20) / 0.52, 0.0, 1.0);
@@ -354,6 +358,38 @@ void appendDustBudget(RenderFrame &frame, const World &world)
         : 0.0;
 }
 
+// Visual shock-ring opacity over simulated seconds since collapse. The early
+// expansion keeps the stock falloff; fading starts at 0.48 s and eases to
+// exact zero at the end of the presentation lifetime, including the tail
+// after the physical sweep has finished.
+double shockRingBrightness(double elapsedSeconds)
+{
+    constexpr double fadeStartSeconds = 0.48;
+    const double travel = std::clamp(elapsedSeconds / kShockExpansionSeconds, 0.0, 1.0);
+    const double base = 0.85 - 0.53 * travel;
+    const double fadeProgress = std::clamp(
+        (elapsedSeconds - fadeStartSeconds) / (kShockVisualSeconds - fadeStartSeconds),
+        0.0, 1.0);
+    const double fade = 1.0 - fadeProgress * fadeProgress * (3.0 - 2.0 * fadeProgress);
+    return base * fade;
+}
+
+void appendShockRing(RenderFrame &frame, std::uint64_t id, double x, double y,
+                     double radius, double brightness)
+{
+    RenderObject ring;
+    ring.id = id;
+    ring.kind = RenderKind::ShockFront;
+    ring.x = x;
+    ring.y = y;
+    ring.radius = radius;
+    ring.brightness = brightness;
+    ring.red = 1.0;
+    ring.green = 0.81;
+    ring.blue = 0.62;
+    frame.clouds.push_back(ring);
+}
+
 } // namespace
 
 RenderFrame buildViewModel(const World &world)
@@ -381,17 +417,12 @@ RenderFrame buildViewModel(const World &world)
     appendDebris(frame, world, targets);
     appendNebulae(frame, world);
     for (const ShockFront &front : world.shockFronts()) {
-        RenderObject ring;
-        ring.id = front.id;
-        ring.kind = RenderKind::ShockFront;
-        ring.x = front.position.x;
-        ring.y = front.position.y;
-        ring.radius = front.radius;
-        ring.brightness = 0.85 - 0.53 * (front.radius / front.maxRadius);
-        ring.red = 1.0;
-        ring.green = 0.81;
-        ring.blue = 0.62;
-        frame.clouds.push_back(ring);
+        appendShockRing(frame, front.id, front.position.x, front.position.y,
+                        front.radius, shockRingBrightness(front.age));
+    }
+    for (const ShockGlow &glow : world.shockGlows()) {
+        appendShockRing(frame, glow.id, glow.position.x, glow.position.y,
+                        glow.radius, shockRingBrightness(glow.age));
     }
     appendDustBudget(frame, world);
     return frame;

@@ -29,7 +29,10 @@ The explosive end of a massive star, driven by its age and size. Only the most m
 _Avoid_: Nova, explosion
 
 **Supernova remnant**:
-The expanding gas and dust left behind by a **Supernova**.
+The expanding gas and dust left behind by a **Supernova**. It inherits the
+progenitor's physical orbit and outlives any compact core; it is not tethered
+to a neutron star's identity. The blast shock stays anchored at the collapse
+origin.
 
 **Cosmic dust**:
 The solid grains in a nebula that star formation consumes. It is the reservoir that limits how many stars a cloud can make.

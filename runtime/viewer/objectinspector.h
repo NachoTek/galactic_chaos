@@ -173,6 +173,11 @@ private:
                     continue;
                 QVariantMap map = baseDetails(world, remnant.id, "supernova-remnant",
                                               remnant.position.x, remnant.position.y);
+                map.insert(QStringLiteral("hasVelocity"), true);
+                map.insert(QStringLiteral("vx"), remnant.velocity.x);
+                map.insert(QStringLiteral("vy"), remnant.velocity.y);
+                map.insert(QStringLiteral("speed"),
+                           std::hypot(remnant.velocity.x, remnant.velocity.y));
                 map.insert(QStringLiteral("radius"), remnant.radius);
                 map.insert(QStringLiteral("age"), remnant.age);
                 map.insert(QStringLiteral("lifetime"), remnant.lifetime);

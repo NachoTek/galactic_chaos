@@ -3,7 +3,7 @@
 This note records the exact inputs for the visible spaghettification change
 (`stretch` toward a black hole, `narrow` across that axis). The rendering
 projects the same tidal field used by #81. The reference uses physics version
-6, with the stellar population, core collapse, and advancing Shock fronts from #87.
+8, with the stellar population, core collapse, and advancing Shock fronts from #87.
 
 ## Production Viewer and installed Survey replay
 
@@ -14,7 +14,7 @@ projects the same tidal field used by #81. The reference uses physics version
 | Density | `1200` |
 | View / World | one 1920×1080 output, 1× zoom (`WorldGeometry::rectangle(1920, 1080)`) |
 | Quality | `0` |
-| Physics version | `6` |
+| Physics version | `8` |
 
 The same inputs run in the Single-window Viewer and in the installed Survey
 wallpaper (both take the shared core Frame through the dense Frame path). Exact
@@ -24,12 +24,12 @@ reference ticks:
 |---|---|---|---|---|
 | Direct plunge | Star `32375` into central black hole `10` | tick `0` | tick `10` | tick `11`, Star absent from the Frame |
 | Bound approach | Star `38721` around central black hole `10` | tick `176` (`stretch=2.313`, `narrow=0.659`), tick `201` (`stretch=3.163`, `narrow=0.438`) | tick `205` (`stretch=3.200`, `narrow=0.428`) | tick `206`, Star absent from the Frame |
-| Tidal stream / disruption (#81) | Star `30420` by central black hole `2` | tick `7900` (`stretch=2.808`, `narrow=0.530`), tick `7908` (`stretch=3.217`, `narrow=0.423`) | tick `7910` (`stretch=3.483`, `narrow=0.354`) | tick `7911`, Star disrupted outside the horizon |
+| Tidal stream / disruption (#81) | Star `30420` by central black hole `2` | tick `7900` (`stretch=2.801`, `narrow=0.532`), tick `7908` (`stretch=3.086`, `narrow=0.458`) | tick `7910` (`stretch=3.251`, `narrow=0.415`) | tick `7911`, Star disrupted outside the horizon |
 
 In every row the long axis is `atan2(hole.y - body.y, hole.x - body.x)`.
 Stretch increases and the body narrows as it approaches. The captured Stars
 remain outside the published horizon in their last visible Frame. The first
-tidal strip occurs at tick `7905`, the first disruption at tick `7911`, and
+tidal strip occurs at tick `6848`, the first disruption at tick `6850`, and
 the live debris stream is still visible at tick `8000`. Fewer than 10% of
 the objects in the pre-disruption Frame show deformation.
 

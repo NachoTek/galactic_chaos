@@ -26,6 +26,10 @@ inline constexpr int kDefaultNebulaTextureSize = 512;
 QImage generateNebulaTexture(std::uint64_t seed, galactic::NebulaType type,
                              int size = kDefaultNebulaTextureSize);
 
+// Generate one deterministic RGBA diffuse remnant texture: draped smoky
+// filaments, translucent mottled interior and irregular broken shells.
+QImage generateRemnantTexture(std::uint64_t seed, int size = kDefaultNebulaTextureSize);
+
 // QML image provider for `image://galacticchaos-nebula/<type>/<decimal-seed>`.
 // Images are cached per full seed and type; the provider reports how many
 // distinct textures it generated (tests use that to prove reuse).
@@ -37,6 +41,7 @@ public:
     QImage requestImage(const QString &id, QSize *size, const QSize &requestedSize) override;
 
     static QString imageUrl(std::uint64_t seed, galactic::NebulaType type);
+    static QString remnantImageUrl(std::uint64_t seed);
     static bool parseUrlId(const QString &id, std::uint64_t *seed, galactic::NebulaType *type);
 
     int generatedCount() const;

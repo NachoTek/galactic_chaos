@@ -835,6 +835,247 @@ Sample bipolarShell(float x, float y, std::uint64_t seed)
     return finishSample(layer, x, y);
 }
 
+// -------------------------------------------------------------------------
+// Supernova remnant: a diffuse translucent gas body with draped smoky
+// filaments, irregular ribbons or a broken mottled shell. Three seeded
+// structural modes echo the visual language of real remnants without copying
+// any single image: layered sheets, turbulent interior tendrils and fragmented
+// shell material, all carved from continuous noise rather than repeated discs.
+// -------------------------------------------------------------------------
+Sample supernovaRemnant(float x, float y, std::uint64_t seed)
+{
+    const NoiseField n1(splitMix(seed ^ 0xc7a1ULL));
+    const NoiseField n2(splitMix(seed ^ 0xd8b2ULL));
+    const NoiseField n3(splitMix(seed ^ 0xe9c3ULL));
+    const NoiseField n4(splitMix(seed ^ 0xfad4ULL));
+    SeedStream p(splitMix(seed ^ 0x2be5ULL));
+
+    const int style = static_cast<int>(p.next() * 3.0f) % 3;
+    const int palette = static_cast<int>(p.next() * 4.0f) & 3;
+    const float phase = p.range(0.0f, 2.0f * kPi);
+    const float angle = p.range(0.0f, 2.0f * kPi);
+    const float warpAmt = p.range(0.16f, 0.30f);
+    const float aspect = p.range(0.80f, 1.18f);
+
+    Color warm = {1.0f, 0.48f, 0.26f};
+    Color hot = {1.0f, 0.78f, 0.50f};
+    Color cool = {0.30f, 0.68f, 1.0f};
+    Color lace = {0.55f, 0.90f, 0.95f};
+    Color pale = {1.0f, 0.90f, 0.84f};
+    Color dust = {0.18f, 0.07f, 0.06f};
+    switch (palette) {
+    case 1:
+        warm = {0.96f, 0.36f, 0.48f};
+        hot = {1.0f, 0.72f, 0.68f};
+        cool = {0.30f, 0.62f, 1.0f};
+        lace = {0.55f, 0.85f, 1.0f};
+        pale = {1.0f, 0.90f, 0.95f};
+        dust = {0.16f, 0.05f, 0.12f};
+        break;
+    case 2:
+        warm = {1.0f, 0.60f, 0.25f};
+        hot = {1.0f, 0.86f, 0.58f};
+        cool = {0.22f, 0.70f, 0.84f};
+        lace = {0.48f, 0.95f, 0.92f};
+        pale = {0.95f, 0.98f, 0.90f};
+        dust = {0.08f, 0.12f, 0.13f};
+        break;
+    case 3:
+        warm = {1.0f, 0.42f, 0.32f};
+        hot = {1.0f, 0.74f, 0.56f};
+        cool = {0.38f, 0.50f, 1.0f};
+        lace = {0.62f, 0.80f, 1.0f};
+        pale = {1.0f, 0.88f, 0.86f};
+        dust = {0.10f, 0.06f, 0.15f};
+        break;
+    default:
+        break;
+    }
+
+    const float wx = x
+        + warpAmt * (n1.fbm(x * 1.6f + 3.4f, y * 1.6f - 5.1f, 3) - 0.5f)
+        + 0.09f * (n2.fbm(x * 4.2f - 2.3f, y * 4.2f + 6.7f, 2) - 0.5f);
+    const float wy = y
+        + warpAmt * (n1.fbm(x * 1.6f - 6.2f, y * 1.6f + 1.8f, 3) - 0.5f)
+        + 0.09f * (n2.fbm(x * 4.2f + 5.5f, y * 4.2f - 3.4f, 2) - 0.5f);
+
+    const float broad = n2.fbm(wx * 2.15f + 1.7f, wy * 2.15f - 4.2f, 3);
+    const float detail = n3.fbm(wx * 6.3f + 4.1f, wy * 6.3f - 2.8f, 3);
+    const float ridges = n3.ridged(wx * 4.9f + 2.7f, wy * 4.9f - 1.3f, 3);
+    const float fine = n1.ridged(wx * 8.4f + 5.2f, wy * 8.4f - 4.7f, 2);
+    const float mottled = n4.fbm(wx * 8.8f - 3.6f, wy * 8.8f + 5.4f, 3);
+
+    const float ca = std::cos(angle);
+    const float sa = std::sin(angle);
+    const float lx = ca * wx + sa * wy;
+    const float ly = -sa * wx + ca * wy;
+    const float polarAngle = std::atan2(ly, lx);
+    const float radial = std::hypot(lx, ly / aspect);
+    const float raggedRadius = radial
+        + 0.24f * (broad - 0.5f) + 0.11f * (detail - 0.5f)
+        + 0.045f * (ridges - 0.5f);
+    const float envelope = 1.0f - smoothstep(0.46f, 1.02f, raggedRadius);
+    const float gasDensity = smoothstep(0.12f, 0.82f,
+        0.46f * broad + 0.32f * detail + 0.22f * ridges);
+
+    Layer layer;
+    // Soft translucent gas floor; the structures below sculpt its uneven
+    // density instead of laying down a circular gradient.
+    const Color interiorColor = mixColor(
+        scaleColor(cool, 0.62f), scaleColor(warm, 0.74f),
+        smoothstep(0.16f, 0.86f, 0.48f * detail + 0.30f * ridges + 0.22f * mottled));
+    layer.add(interiorColor, envelope * (0.18f + 0.30f * gasDensity));
+
+    // Break up the body with smoky, elongated variations rather than a flat
+    // haze. Applying a noise-driven scale before adding filaments leaves
+    // darker lanes between the brighter wisps.
+    const float smoke = softBand(0.50f * broad + 0.50f * detail, 0.46f, 0.22f);
+    layer.scale(1.0f - 0.28f * smoke * envelope);
+
+    if (style == 0) {
+        // --- Draped translucent veil ------------------------------------
+        const float sheetShift = p.range(-0.16f, 0.16f);
+        const float fold = p.range(0.10f, 0.20f);
+        const float vc = ly - sheetShift * lx
+            - fold * std::sin(lx * 2.5f + phase)
+            - 0.07f * std::sin(lx * 5.1f - phase * 1.3f)
+            - 0.11f * (broad - 0.5f);
+        const float width = 0.22f + 0.10f * (detail - 0.3f);
+        const float along = 1.0f - smoothstep(0.50f, 0.98f,
+            std::fabs(lx) + 0.18f * (detail - 0.5f));
+        const float q = vc / std::max(width, 0.05f);
+        const float sheet = softBand(q, 0.0f, 1.0f) * along;
+        const float ragged = 0.26f + 0.74f * smoothstep(0.18f, 0.72f,
+            0.42f * ridges + 0.34f * detail + 0.24f * fine);
+
+        layer.add(mixColor(interiorColor, warm, 0.22f),
+            envelope * sheet * ragged * (0.16f + 0.24f * gasDensity));
+
+        const auto filament = [&](float center, float tight, float offset) {
+            const float line = softBand(q + offset, center, tight)
+                * along;
+            const float broken = smoothstep(0.16f, 0.72f,
+                0.44f * ridges + 0.32f * detail + 0.24f * fine);
+            return line * broken;
+        };
+        const float edgeA = filament(0.0f, 0.14f + 0.07f * fine, 0.78f);
+        const float edgeB = filament(0.0f, 0.17f + 0.08f * detail, -0.86f);
+        const float inner = filament(0.0f, 0.10f + 0.05f * ridges, 0.12f);
+        const Color ribbonColor = mixColor(
+            mixColor(lace, pale, smoothstep(0.35f, 0.85f, detail)),
+            hot, smoothstep(0.52f, 0.92f, mottled) * 0.55f);
+        layer.add(mixColor(cool, lace, 0.55f),
+            envelope * softBand(q, 0.0f, 0.48f) * along
+                * (0.10f + 0.22f * ridges));
+        layer.add(ribbonColor, envelope * (edgeA * 0.62f + edgeB * 0.46f));
+        layer.add(mixColor(ribbonColor, warm, 0.38f),
+            envelope * inner * (0.28f + 0.34f * fine));
+        layer.add(mixColor(warm, hot, 0.45f),
+            envelope * softBand(q, 0.34f, 0.55f) * along * ragged * 0.20f);
+        layer.add(dust, envelope * softBand(q, -0.18f, 0.22f) * along
+            * (0.14f + 0.18f * (1.0f - gasDensity)));
+    } else if (style == 1) {
+        // --- Turbulent diffuse interior with irregular ribbons ----------
+        const float turbulence = smoothstep(0.16f, 0.82f,
+            0.40f * broad + 0.32f * mottled + 0.28f * ridges);
+        layer.add(mixColor(cool, warm, turbulence * 0.60f),
+            envelope * (0.12f + 0.34f * turbulence)
+                * (0.62f + 0.38f * gasDensity));
+        // Soft smoky ribbons loop through the interior at broken, uneven
+        // radii. Each has its own warp and angular gaps, so no concentric or
+        // evenly spaced pattern forms.
+        const int ribbons = 2 + (p.next() < 0.58f ? 1 : 0);
+        for (int i = 0; i < ribbons; ++i) {
+            const float cx = p.range(-0.20f, 0.20f);
+            const float cy = p.range(-0.16f, 0.16f);
+            const float rx = p.range(0.42f, 0.72f);
+            const float ry = rx * p.range(0.68f, 1.08f);
+            const float rot = p.range(-0.8f, 0.8f);
+            const float caR = std::cos(rot);
+            const float saR = std::sin(rot);
+            const float dx = wx - cx;
+            const float dy = wy - cy;
+            const float ex = caR * dx + saR * dy;
+            const float ey = -saR * dx + caR * dy;
+            const float localR = std::hypot(ex / rx, ey / ry)
+                + 0.20f * (broad - 0.5f) + 0.11f * (detail - 0.5f);
+            const float localAngle = std::atan2(ey, ex);
+            const float swirl = localAngle * (1.0f + float(i % 2))
+                + phase + 1.7f * (detail - 0.5f) + float(i) * 2.3f;
+            const float arc = smoothstep(0.10f, 0.58f,
+                0.50f + 0.50f * std::sin(swirl));
+            const float centre = 0.60f + 0.17f * std::sin(localAngle * 2.0f
+                + phase * 0.7f + float(i));
+            const float band = softBand(localR, centre, 0.12f + 0.05f * fine);
+            const float core = softBand(localR, centre, 0.035f + 0.030f * ridges);
+            const float breakup = smoothstep(0.18f, 0.74f,
+                0.42f * ridges + 0.34f * detail + 0.24f * mottled);
+            const Color ribbonColor = mixColor(lace, pale,
+                smoothstep(0.25f, 0.84f, mottled * 0.55f + detail * 0.45f));
+            layer.add(mixColor(ribbonColor, warm, 0.28f + 0.18f * float(i % 2)),
+                envelope * band * arc * breakup * (0.22f + 0.34f * core));
+            layer.add(ribbonColor, envelope * core * arc * breakup * 0.48f);
+            layer.add(mixColor(dust, warm, 0.25f),
+                envelope * softBand(localR, centre - 0.18f, 0.10f)
+                    * arc * (0.10f + 0.12f * (1.0f - gasDensity)));
+        }
+        // A loose wispy plume crosses the diffuse body on one side.
+        const float plumeShift = p.range(-0.22f, 0.22f);
+        const float plume = softBand(ly - plumeShift * lx
+            - 0.17f * std::sin(lx * 3.1f + phase) - 0.12f * (broad - 0.5f),
+            0.0f, 0.085f + 0.06f * detail)
+            * (1.0f - smoothstep(0.35f, 0.95f, std::fabs(lx)));
+        layer.add(mixColor(hot, lace, 0.45f),
+            envelope * plume * smoothstep(0.20f, 0.80f, ridges) * 0.34f);
+    } else {
+        // --- Broken mottled shell ---------------------------------------
+        const float shellR = radial
+            + 0.20f * (broad - 0.5f) + 0.10f * (detail - 0.5f)
+            + 0.06f * std::sin(polarAngle * 3.0f + phase);
+        const float lumpy = smoothstep(0.14f, 0.72f,
+            0.38f * ridges + 0.34f * detail + 0.28f * mottled);
+        const float shell = softBand(shellR, 0.62f, 0.17f + 0.05f * (detail - 0.4f));
+        const float broken = smoothstep(0.16f, 0.78f,
+            0.34f * ridges + 0.34f * detail + 0.32f * mottled);
+        const float knots = softBand(shellR, 0.61f, 0.070f + 0.035f * fine)
+            * (0.28f + 0.72f * lumpy) * broken;
+        const float outsideVeil = softBand(shellR, 0.76f, 0.22f)
+            * (0.45f + 0.55f * gasDensity) * (1.0f - 0.55f * smoothstep(0.55f, 0.9f, detail));
+        layer.add(mixColor(warm, cool, smoothstep(0.20f, 0.85f, detail * 0.55f + mottled * 0.45f)),
+            envelope * shell * broken * (0.22f + 0.36f * lumpy));
+        layer.add(mixColor(pale, hot, smoothstep(0.15f, 0.85f, mottled)),
+            envelope * knots * 0.54f);
+        layer.add(mixColor(cool, lace, 0.55f),
+            envelope * outsideVeil * 0.24f);
+        const float cavity = 1.0f - smoothstep(0.10f, 0.58f, shellR);
+        layer.scale(1.0f - 0.22f * cavity * (0.55f + 0.45f * mottled));
+        const float wisps = std::pow(ridges, 2.3f) * (0.25f + 0.75f * fine);
+        layer.add(mixColor(cool, warm, 0.42f + 0.30f * broad),
+            envelope * wisps * (0.16f + 0.14f * cavity));
+        layer.add(mixColor(hot, pale, 0.35f),
+            envelope * softBand(shellR, 0.54f, 0.075f)
+                * smoothstep(0.35f, 0.88f, mottled) * broken * 0.26f);
+    }
+
+    // Fine mottling and translucent filaments tie the structures together.
+    const float wisps = std::pow(ridges, 2.5f) * (0.20f + 0.80f * fine);
+    const float mottle = smoothstep(0.22f, 0.86f, mottled);
+    layer.add(mixColor(cool, warm, smoothstep(0.20f, 0.85f, broad)),
+        envelope * gasDensity * (0.10f + 0.18f * mottle));
+    layer.add(mixColor(cool, lace, 0.45f),
+        envelope * wisps * (0.16f + 0.22f * mottle));
+    layer.add(mixColor(warm, hot, 0.40f),
+        envelope * softBand(mottled, 0.56f, 0.16f) * gasDensity * 0.28f);
+    layer.add(mixColor(dust, cool, 0.30f),
+        envelope * softBand(mottled, 0.34f, 0.11f)
+            * (1.0f - 0.6f * detail) * 0.12f);
+
+    // Keep the brightest filaments legible in a bright Galaxy at 1x while
+    // still fading to transparent at every edge.
+    layer.scale(1.15f);
+    return finishSample(layer, x, y);
+}
+
 } // namespace
 
 QImage generateNebulaTexture(std::uint64_t seed, galactic::NebulaType type, int size)
@@ -874,6 +1115,32 @@ QImage generateNebulaTexture(std::uint64_t seed, galactic::NebulaType type, int 
     return image;
 }
 
+QImage generateRemnantTexture(std::uint64_t seed, int size)
+{
+    if (size <= 0) {
+        size = kDefaultNebulaTextureSize;
+    }
+    QImage image(size, size, QImage::Format_RGBA8888);
+    if (image.isNull()) {
+        return image;
+    }
+    const float inv = 2.0f / static_cast<float>(size);
+    for (int row = 0; row < size; ++row) {
+        uchar *line = image.scanLine(row);
+        const float y = (static_cast<float>(row) + 0.5f) * inv - 1.0f;
+        for (int col = 0; col < size; ++col) {
+            const float x = (static_cast<float>(col) + 0.5f) * inv - 1.0f;
+            const Sample sample = supernovaRemnant(x, y, seed);
+            const float alpha = clamp01(sample.alpha);
+            line[col * 4 + 0] = static_cast<uchar>(clamp01(sample.color.r) * 255.0f + 0.5f);
+            line[col * 4 + 1] = static_cast<uchar>(clamp01(sample.color.g) * 255.0f + 0.5f);
+            line[col * 4 + 2] = static_cast<uchar>(clamp01(sample.color.b) * 255.0f + 0.5f);
+            line[col * 4 + 3] = static_cast<uchar>(alpha * 255.0f + 0.5f);
+        }
+    }
+    return image;
+}
+
 NebulaTextureProvider::NebulaTextureProvider(int maxCached)
     : QQuickImageProvider(QQuickImageProvider::Image,
                           QQuickImageProvider::ForceAsynchronousImageLoading)
@@ -885,6 +1152,12 @@ QString NebulaTextureProvider::imageUrl(std::uint64_t seed, galactic::NebulaType
 {
     return QStringLiteral("image://galacticchaos-nebula/%1/%2")
         .arg(static_cast<int>(type))
+        .arg(static_cast<qulonglong>(seed));
+}
+
+QString NebulaTextureProvider::remnantImageUrl(std::uint64_t seed)
+{
+    return QStringLiteral("image://galacticchaos-nebula/remnant/%1")
         .arg(static_cast<qulonglong>(seed));
 }
 
@@ -923,16 +1196,34 @@ QImage NebulaTextureProvider::requestImage(const QString &id, QSize *size,
                                            const QSize &requestedSize)
 {
     Q_UNUSED(requestedSize)
+    QString clean = id;
+    if (clean.startsWith(QLatin1Char('/'))) {
+        clean.remove(0, 1);
+    }
     std::uint64_t seed = 0;
     galactic::NebulaType type = galactic::NebulaType::EmissionFront;
-    if (!parseUrlId(id, &seed, &type)) {
+    bool remnant = false;
+    if (clean.startsWith(QLatin1String("remnant/"))) {
+        bool seedOk = false;
+        const qulonglong parsed = clean.mid(8).toULongLong(&seedOk, 10);
+        if (!seedOk) {
+            if (size) {
+                *size = QSize();
+            }
+            return {};
+        }
+        seed = static_cast<std::uint64_t>(parsed);
+        remnant = true;
+    } else if (!parseUrlId(clean, &seed, &type)) {
         if (size) {
             *size = QSize();
         }
         return {};
     }
-    const QString cacheKey = QStringLiteral("%1/%2").arg(static_cast<int>(type)).arg(
-        static_cast<qulonglong>(seed));
+    const QString cacheKey = remnant
+        ? QStringLiteral("remnant/%1").arg(static_cast<qulonglong>(seed))
+        : QStringLiteral("%1/%2").arg(static_cast<int>(type)).arg(
+              static_cast<qulonglong>(seed));
     QMutexLocker locker(&mutex_);
     auto it = cache_.constFind(cacheKey);
     if (it != cache_.constEnd()) {
@@ -943,7 +1234,8 @@ QImage NebulaTextureProvider::requestImage(const QString &id, QSize *size,
         }
         return it.value();
     }
-    QImage image = generateNebulaTexture(seed, type);
+    QImage image = remnant ? generateRemnantTexture(seed)
+                           : generateNebulaTexture(seed, type);
     ++generatedCount_;
     if (!image.isNull()) {
         cache_.insert(cacheKey, image);

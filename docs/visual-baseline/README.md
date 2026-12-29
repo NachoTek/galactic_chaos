@@ -19,8 +19,9 @@ Tick.
 | Starburst and merger | 8 | 1920×1080, density 1200, Q0 | 4 | 1317–1500, merger 7860–8027 | Nearby Nebula activates at 1317 and a Galaxy merger is recorded at 7907 | `survey-{1317,1500,7860,7907,8027}.png` |
 | Dust-poor encounter | 19 | 1920×1080, density 1200, Q0 | 4 | 3261–3981 | Encounter begins inside a Nebula with 345.667 dust (1037 shared by three Nebulae), below the 400-unit trigger, and produces no Starburst | `survey-{3261,3441,3981}.png` |
 | Passage across a seam | 8 | Same World and settings, with Views split at x = 640 | 4 | 1200–1500 | Encounter begins at 1317, near the View seam at x = 640 | `survey-dual-{1200,1317,1500}.png` |
-| Tidal deformation replay | 24301 | 1920×1080, density 1200, Q0 | 6 | 7900, 7908, 7910, 7911, 8000 | First tidal strip at 7905, first tidal disruption at 7911, and live debris at 8000 | Automated tests `core-tidal-survey`, `core-tidal-deformation`, `viewer-deformation-replay` |
-| Central black-hole coalescence | 24301 | 1920×1080, density 0 (standard configuration) | 6 | 425578, 425579 | Two central horizons before contact; one combined horizon at contact | Automated test `viewer-single-window-seek` |
+| Tidal deformation replay | 24301 | 1920×1080, density 1200, Q0 | 8 | 7900, 7908, 7910, 7911, 8000 | First tidal strip at 6848, first tidal disruption at 6850, star 30420 disrupted at 7911, and live debris at 8000 | Automated tests `core-tidal-survey`, `core-tidal-deformation`, `viewer-deformation-replay` |
+| Central black-hole coalescence | 24301 | 1920×1080, density 0 (standard configuration) | 8 | 425578, 425579 | Two central horizons before contact; one combined horizon at contact | Automated test `viewer-single-window-seek` |
+| Supernova remnant orbit | 24301 | 1920×1080, density 1200, Q0 | 8 | 1875, 1995, 2475, 3315, 4035, 4755, 5355, 5475 | The shock stays centered at the collapse point while the diffuse remnant inherits the progenitor orbit and follows the StarProjection curve | Automated test `core-supernovae`; matched Viewer captures |
 
 The capture host writes the named PNGs to its working directory. Use a separate
 directory per seed to keep the frames and their settings together.
@@ -102,8 +103,9 @@ composition and encounter milestones on physics version 3. Native Plasma parity
 and pacing belong to the verification lanes; see [`VERIFICATION.md`](../../VERIFICATION.md).
 
 The packaged Galaxy and legacy fallback Nebula textures can be checked without
-overwriting the working tree. Production Nebula appearances are generated
-procedurally by the shared QML image provider (`src/render/nebulatexture.cpp`).
+overwriting the working tree. Production Nebula appearances and Supernova
+remnant diffuse bodies are generated procedurally by the shared QML image
+provider (`src/render/nebulatexture.cpp`).
 
 ```sh
 (

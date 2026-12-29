@@ -60,9 +60,8 @@ Item {
         var urls = []
         for (var i = 0; i < objects.length; ++i) {
             var o = objects[i]
-            if (o.kind !== "nebula")
-                continue
-            var url = nebulaTextureUrl(o)
+            var url = o.kind === "nebula" ? nebulaTextureUrl(o)
+                    : (o.kind === "supernova-remnant" ? remnantTextureUrl(o) : "")
             if (url.length > 0 && urls.indexOf(url) < 0)
                 urls.push(url)
         }
@@ -119,6 +118,16 @@ Item {
             type = 0
         return "image://galacticchaos-nebula/" + Math.floor(type) % 3
                 + "/" + String(o.nebulaSeed)
+    }
+
+    function remnantTextureUrl(o) {
+        if (!o || o.kind !== "supernova-remnant")
+            return ""
+        var seed = (o.ejectaSeed !== undefined && o.ejectaSeed !== null)
+                ? String(o.ejectaSeed) : String(o.id)
+        if (seed.length === 0 || seed === "undefined")
+            return ""
+        return "image://galacticchaos-nebula/remnant/" + seed
     }
 
     function ensureTexture(url) {
@@ -277,63 +286,91 @@ Item {
             state = Math.imul(state ^ seed.charCodeAt(i), 16777619)
 
         var gradients = 0
+        var textured = 0
         var fade = o.brightness
         var radius = o.radius
         var warm = {r: 1, g: 0.49, b: 0.25}
         var cool = {r: 0.40, g: 0.78, b: 1}
-        if (fade > 0 && level <= 1) {
-            paintGlow(c, x, y, radius, cool, 0.09 * fade)
-            ++gradients
-        }
-
-        // Material encounters light strands and form small knots in gaps.
-        var sectors = o.litSectors || []
-        var sectorCount = sectors.length || defaultEjectaSectorCount
-        var sectorWidth = 2 * Math.PI / sectorCount
-        for (var j = 0; fade > 0 && j < sectorCount; ++j) {
-            state = Math.imul(state, 1664525) + 1013904223 | 0
-            var contact = sectors[j] || 0
-            var gap = (state & 7) < 3
-            if (gap && contact < 0.10)
-                continue
-            var theta = (j + (((state >>> 4) & 15) / 15 - 0.5) * 0.54) * sectorWidth
-            var sweep = sectorWidth * (gap ? 0.13 : 0.30 + ((state >>> 8) & 15) / 26)
-            var rim = radius * (0.63 + ((state >>> 12) & 15) / 52)
-            var curl = (((state >>> 16) & 15) / 15 - 0.5) * radius * 0.23
-            var col = state & 0x100000 ? warm : cool
-            var knotX = x + Math.cos(theta) * rim
-            var knotY = y + Math.sin(theta) * rim
-            var strength = fade * (0.34 + 0.58 * contact)
-
-            if (level <= 1 && !gap) {
-                c.strokeStyle = Qt.rgba(col.r, col.g, col.b, strength * 0.27)
-                c.lineWidth = 2.6
-                c.beginPath()
-                c.moveTo(knotX, knotY)
-                c.quadraticCurveTo(x + Math.cos(theta + sweep) * (rim + curl),
-                                   y + Math.sin(theta + sweep) * (rim + curl),
-                                   x + Math.cos(theta + sweep * 0.76) * (rim + radius * 0.07),
-                                   y + Math.sin(theta + sweep * 0.76) * (rim + radius * 0.07))
-                c.stroke()
+        // Compress the late brightness fade so the settled diffuse body and
+        // filaments remain legible while still reaching exact zero at the
+        // lifetime end.
+        var presence = fade > 0 ? Math.min(1, 1.2 * fade / (fade + 0.08)) : 0
+        if (presence > 0) {
+            var texture = remnantTextureUrl(o)
+            if (texture.length > 0) {
+                if (!textureCanvas.isImageLoaded(texture)) {
+                    // The flash below still renders immediately; the diffuse
+                    // body waits for its cached procedural texture instead of
+                    // popping from a placeholder disc.
+                    ensureTexture(texture)
+                } else {
+                    var nativeSize = layer.proceduralTextureSize
+                    var textureScale = (radius * 2) / nativeSize
+                    c.save()
+                    c.translate(x, y)
+                    c.scale(textureScale, textureScale)
+                    c.globalAlpha = presence
+                    c.drawImage(texture, -nativeSize / 2, -nativeSize / 2,
+                                nativeSize, nativeSize)
+                    c.restore()
+                    textured += 1
+                }
             }
 
-            c.strokeStyle = Qt.rgba(col.r, col.g, col.b, strength)
-            c.lineWidth = 1.15 + 0.95 * contact
-            c.beginPath()
-            c.moveTo(x + Math.cos(theta - sweep / 2) * (rim - curl),
-                     y + Math.sin(theta - sweep / 2) * (rim - curl))
-            c.quadraticCurveTo(x + Math.cos(theta - sweep / 4) * (rim + curl),
-                               y + Math.sin(theta - sweep / 4) * (rim + curl), knotX, knotY)
-            c.quadraticCurveTo(x + Math.cos(theta + sweep / 4) * (rim - curl * 1.4),
-                               y + Math.sin(theta + sweep / 4) * (rim - curl * 1.4),
-                               x + Math.cos(theta + sweep / 2) * (rim + curl * 0.6),
-                               y + Math.sin(theta + sweep / 2) * (rim + curl * 0.6))
-            c.stroke()
-
-            c.fillStyle = Qt.rgba(1, 0.80, 0.62, strength * 0.84)
-            c.beginPath()
-            c.arc(knotX, knotY, 0.8 + 1.35 * contact, 0, Math.PI * 2)
-            c.fill()
+            // Material encounters light only the local sectors they cross.
+            // Show the strongest few as irregular, tapered smoky wisps rather
+            // than a ring of evenly spaced chunks or filled discs.
+            var sectors = o.litSectors || []
+            var sectorCount = sectors.length
+            if (sectorCount > 0) {
+                var best = []
+                for (var j = 0; j < sectorCount; ++j) {
+                    var contact = Number(sectors[j]) || 0
+                    if (contact <= 0.04)
+                        continue
+                    var slot = { index: j, weight: contact }
+                    if (best.length < 3) {
+                        best.push(slot)
+                        best.sort(function(a, b) {
+                            return (b.weight - a.weight) || (a.index - b.index)
+                        })
+                    } else if (contact > best[2].weight) {
+                        best[2] = slot
+                        best.sort(function(a, b) {
+                            return (b.weight - a.weight) || (a.index - b.index)
+                        })
+                    }
+                }
+                var sectorWidth = 2 * Math.PI / sectorCount
+                for (var k = 0; k < best.length; ++k) {
+                    state = Math.imul(state, 1664525) + 1013904223 | 0
+                    var tangential = ((state >>> 8) & 255) / 255 - 0.5
+                    var radial = ((state >>> 16) & 255) / 255
+                    var theta = (best[k].index + 0.5 + tangential * 0.52) * sectorWidth
+                    var sweep = sectorWidth * (0.34 + 0.40 * radial)
+                    var rim = radius * (0.42 + 0.30 * radial)
+                    var curl = radius * (0.10 + 0.13 * radial) * (state & 1 ? 1 : -1)
+                    var col = state & 2 ? warm : cool
+                    var strength = Math.min(1, presence * (0.35 + 0.70 * best[k].weight))
+                    var startX = x + Math.cos(theta - sweep / 2) * (rim - curl)
+                    var startY = y + Math.sin(theta - sweep / 2) * (rim - curl)
+                    var midX = x + Math.cos(theta + sweep * 0.15) * (rim + curl)
+                    var midY = y + Math.sin(theta + sweep * 0.15) * (rim + curl)
+                    var endX = x + Math.cos(theta + sweep / 2) * (rim - curl * 0.35)
+                    var endY = y + Math.sin(theta + sweep / 2) * (rim - curl * 0.35)
+                    var widths = [radius * 0.16, radius * 0.075, radius * 0.030]
+                    var alphas = [0.10, 0.16, 0.34]
+                    for (var band = 0; band < 3; ++band) {
+                        c.strokeStyle = Qt.rgba(col.r, col.g, col.b,
+                                                strength * alphas[band])
+                        c.lineWidth = Math.max(0.7, widths[band])
+                        c.beginPath()
+                        c.moveTo(startX, startY)
+                        c.quadraticCurveTo(midX, midY, endX, endY)
+                        c.stroke()
+                    }
+                }
+            }
         }
 
         if (o.flash > 0) {
@@ -345,7 +382,7 @@ Item {
             c.arc(x, y, 2.8, 0, Math.PI * 2)
             c.fill()
         }
-        return gradients
+        return { gradients: gradients, textured: textured }
     }
 
     // Draw this layer's objects into `c`, the 2D context of whichever Canvas
@@ -390,7 +427,9 @@ Item {
                 continue
             }
             if (o.kind === "supernova-remnant") {
-                gradients += paintEjecta(c, lx, ly, o, level)
+                var painted = paintEjecta(c, lx, ly, o, level)
+                gradients += painted.gradients
+                textures += painted.textured
                 continue
             }
 

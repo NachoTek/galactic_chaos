@@ -13,6 +13,7 @@
 //   owner    #19: the service is killed mid-stream; the client discards its
 //            cursor and stale objects, and refetches a Snapshot when a new
 //            owner registers.
+#include "core/starprojection.h"
 #include "core/world.h"
 #include "dbusdecode.h"
 #include "worldserviceclient.h"
@@ -416,9 +417,15 @@ public:
             for (const galactic::Star &star : galaxy.stars) {
                 add(star.id, "star", star.position.x, star.position.y);
             }
+        }
+        const auto horizons = galactic::projectionHorizons(world_);
+        for (const galactic::Galaxy &galaxy : world_.galaxies()) {
+            const galactic::StarProjection projection(world_, galaxy);
             for (const galactic::SupernovaRemnant &remnant : galaxy.remnants) {
                 if (remnant.alive()) {
-                    add(remnant.id, "supernova-remnant", remnant.position.x, remnant.position.y);
+                    const galactic::Vec2 drawn =
+                        projection.position(remnant.position, horizons);
+                    add(remnant.id, "supernova-remnant", drawn.x, drawn.y);
                 }
             }
         }

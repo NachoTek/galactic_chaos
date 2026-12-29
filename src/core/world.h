@@ -31,7 +31,7 @@ inline constexpr double kFixedTimestepSeconds = 1.0 / 120.0;
 // Version of the engine inputs that determine a Run's state and ordered
 // events. Advance this whenever a change can alter results for an existing
 // Run's inputs, including how a scene preset resolves those inputs.
-inline constexpr int kPhysicsVersion = 6;
+inline constexpr int kPhysicsVersion = 8;
 
 // Gravitational constant in internal simulation units (logical pixels, seconds).
 inline constexpr double kGravitationalConstant = 1.0;
@@ -59,11 +59,13 @@ struct WorldConfig {
     double minCentralMass = 1200.0;
     double maxCentralMass = 4800.0;
     // Multipliers for the progenitor-derived blast radius and peak kick.
-    // The impulse sets the reference kick in logical pixels per second.
-    double supernovaBlastRadiusFactor = 0.55;
-    double supernovaImpulse = 120.0;
+    // The impulse sets the reference kick in World units per second. The
+    // defaults keep a representative collapse local to a few percent of a
+    // Galaxy: a 10-unit stock shock reach and 10-unit/s reference impulse.
+    double supernovaBlastRadiusFactor = 0.125;
+    double supernovaImpulse = 10.0;
     // How long the visual dust cloud lives, in simulation seconds.
-    double supernovaRemnantLifetime = 18.0;
+    double supernovaRemnantLifetime = 30.0;
     // Place the curated real anchors before procedural fillers (#5).
     bool includeAnchors = true;
 
@@ -215,16 +217,31 @@ double starContactRadius(double mass, const WorldConfig &config);
 double tidalStarRadius(double mass);
 double tidalDenseCoreRadius(double mass);
 
+// Physical shock expansion time and the longer visual ring lifetime, both in
+// simulated seconds from collapse. The extra tail is presentation-only.
+inline constexpr double kShockExpansionSeconds = 0.8;
+inline constexpr double kShockVisualSeconds = 1.2;
+
 // A front is anchored at the projected point of collapse in the World.
 struct ShockFront {
     std::uint64_t id = 0;
     Vec2 position;
     double radius = 0.0;
     double maxRadius = 0.0;
+    double age = 0.0; // simulated seconds since collapse, for presentation
     double peakImpulse = 0.0;
     std::uint64_t ejectaId = 0;
     std::uint64_t sourceRemnantStarId = 0;
     std::set<std::uint64_t> contactedStars;
+};
+
+// Presentation-only afterglow of a finished ShockFront. It keeps the ring's
+// identity and frozen final reach while fading to zero, never sweeping Stars.
+struct ShockGlow {
+    std::uint64_t id = 0;
+    Vec2 position;
+    double radius = 0.0;
+    double age = 0.0; // simulated seconds since collapse
 };
 
 class World {
@@ -305,6 +322,8 @@ public:
 
     // --- Supernovae (#7) --------------------------------------------------
     const std::vector<ShockFront> &shockFronts() const { return shockFronts_; }
+    // Presentation-only ring tails for fronts that finished expanding.
+    const std::vector<ShockGlow> &shockGlows() const { return shockGlows_; }
     std::uint64_t supernovaCount() const { return supernovaCount_; }
     std::size_t remnantCount() const;
 
@@ -371,7 +390,8 @@ private:
     void formStar(Nebula &nebula, bool starburst);
     void triggerStarbursts(Encounter &encounter, const Vec2 &midpoint);
     void stepStarbursts();
-    // #7: fade supernova dust clouds.
+    // #7: age and retire supernova dust clouds; their orbital motion shares
+    // the swarm gravity fields and integrator in stepSwarms().
     void stepRemnants(double dtSeconds);
     // #10: galaxy bulk motion, encounter tides and merges.
     void stepGalaxyDynamics(double dtSeconds);
@@ -525,6 +545,7 @@ private:
     double dustCaptured_ = 0.0;
     std::uint64_t starsFormed_ = 0;
     std::vector<ShockFront> shockFronts_;
+    std::vector<ShockGlow> shockGlows_;
     std::uint64_t supernovaCount_ = 0;
     std::uint64_t blackHolesFormed_ = 0;
     std::uint64_t blackHoleMergers_ = 0;

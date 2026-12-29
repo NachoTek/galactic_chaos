@@ -48,6 +48,17 @@ QVariantMap shockFront(const QVariantList &objects)
     return firstObjectOfKind(objects, QLatin1String("shock-front"));
 }
 
+QVariantMap shockFrontById(const QVariantList &objects, const QString &id)
+{
+    for (const QVariant &entry : objects) {
+        const QVariantMap map = entry.toMap();
+        if (map.value(QStringLiteral("kind")) == QLatin1String("shock-front")
+            && map.value(QStringLiteral("id")).toString() == id)
+            return map;
+    }
+    return {};
+}
+
 gc::StarPoint pointAt(const QByteArray &points, int index)
 {
     gc::StarPoint point{};
@@ -380,7 +391,7 @@ int main(int argc, char **argv)
 
         const QVariantMap front = shockFront(viewerObjects);
         CHECK(!front.isEmpty());
-        CHECK_NEAR(front.value(QStringLiteral("radius")).toDouble(), 15.8341, 1e-3);
+        CHECK_NEAR(front.value(QStringLiteral("radius")).toDouble(), 3.5986, 1e-3);
         CHECK(front == shockFront(serviceObjects));
         const auto remnantKind = QLatin1String("supernova-remnant");
         const QVariantMap ejecta = firstObjectOfKind(viewerObjects, remnantKind);
@@ -423,16 +434,38 @@ int main(int argc, char **argv)
         CHECK(viewer.objects() == nextObjects);
         CHECK(viewer.starPoints() == nextPoints);
 
+        // The physical front finished its sweep, but the presentation-only
+        // ring tail keeps the same identity and frozen reach while fading.
+        constexpr quint64 kTailTick = 230;
+        CHECK(service.SetCaptureTick(kTailTick));
+        CHECK(waitUntil([&]() {
+            return service.tick() == kTailTick
+                && service.SnapshotRender().value(QStringLiteral("tick")).toULongLong() == kTailTick;
+        }, 15000));
+        const QVariantMap tailFront =
+            shockFront(service.SnapshotRender().value(QStringLiteral("objects")).toList());
+        CHECK(!tailFront.isEmpty());
+        CHECK(tailFront.value(QStringLiteral("id")) == front.value(QStringLiteral("id")));
+        CHECK(tailFront.value(QStringLiteral("radius")).toDouble()
+              > front.value(QStringLiteral("radius")).toDouble());
+        const double tailBrightness = tailFront.value(QStringLiteral("brightness")).toDouble();
+        CHECK(tailBrightness > 0.0 && tailBrightness < 0.2);
+        CHECK(tailFront == shockFront(service.Snapshot().value(QStringLiteral("objects")).toList()));
+
         // Compatibility deltas retire the same front that the dense renderer
-        // omits once expansion has finished.
-        constexpr quint64 kAfterFront = 220;
+        // omits once expansion and its short optical tail have finished. A
+        // second collapse has started by now, so match the first front's id.
+        constexpr quint64 kAfterFront = 262;
         CHECK(service.SetCaptureTick(kAfterFront));
         CHECK(waitUntil([&]() {
             return service.tick() == kAfterFront
                 && service.SnapshotRender().value(QStringLiteral("tick")).toULongLong() == kAfterFront;
         }, 15000));
-        CHECK(shockFront(service.SnapshotRender().value(QStringLiteral("objects")).toList()).isEmpty());
-        CHECK(shockFront(service.Snapshot().value(QStringLiteral("objects")).toList()).isEmpty());
+        const QString firstFrontId = front.value(QStringLiteral("id")).toString();
+        CHECK(shockFrontById(service.SnapshotRender().value(QStringLiteral("objects")).toList(),
+                             firstFrontId).isEmpty());
+        CHECK(shockFrontById(service.Snapshot().value(QStringLiteral("objects")).toList(),
+                             firstFrontId).isEmpty());
         const QVariantList deltas = service.QueryDelta(kCaptureTick).value(QStringLiteral("deltas")).toList();
         bool retiredFront = false;
         for (const QVariant &entry : deltas) {

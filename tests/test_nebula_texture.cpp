@@ -1,5 +1,6 @@
-// Procedural Nebula textures: deterministic full-width seeding, distinct
-// silhouettes, transparent borders and one-time cached provider reuse.
+// Procedural Nebula and supernova-remnant textures: deterministic full-width
+// seeding, distinct silhouettes, transparent borders and one-time cached
+// provider reuse.
 #include "render/nebulatexture.h"
 #include "test_support.h"
 
@@ -171,6 +172,33 @@ int main(int argc, char **argv)
         CHECK(maxIoU < 0.75);
     }
 
+    // Diffuse supernova-remnant textures: deterministic, transparent-bordered,
+    // full-64-bit seeded and structurally distinct across seeds.
+    {
+        QImage remnant = gc::generateRemnantTexture(0x0123456789abcdefULL, kSize);
+        QImage remnantRepeat = gc::generateRemnantTexture(0x0123456789abcdefULL, kSize);
+        CHECK(!remnant.isNull());
+        CHECK(remnant.size() == QSize(kSize, kSize));
+        CHECK(remnant.format() == QImage::Format_RGBA8888);
+        CHECK(differingPixels(remnant, remnantRepeat) == 0);
+        CHECK(visiblePixels(remnant) > kSize * kSize / 20);
+        CHECK(visiblePixels(remnant) < kSize * kSize * 9 / 10);
+        CHECK(maxAlpha(remnant) > 120);
+        const QImage remnantRgba = remnant.convertToFormat(QImage::Format_RGBA8888);
+        for (int i = 0; i < kSize; ++i) {
+            CHECK(remnantRgba.pixelColor(i, 0).alpha() <= 1);
+            CHECK(remnantRgba.pixelColor(i, kSize - 1).alpha() <= 1);
+            CHECK(remnantRgba.pixelColor(0, i).alpha() <= 1);
+            CHECK(remnantRgba.pixelColor(kSize - 1, i).alpha() <= 1);
+        }
+        const QImage remnantHigh =
+            gc::generateRemnantTexture(0x8123456789abcdefULL, kSize);
+        CHECK(differingPixels(remnant, remnantHigh) > kSize * kSize / 20);
+        const QImage remnantOther =
+            gc::generateRemnantTexture(0x0123456789abcdeeULL, kSize);
+        CHECK(differingPixels(remnant, remnantOther) > kSize * kSize / 10);
+    }
+
     // Provider: URL carries the full decimal seed, request parses it, and the
     // generated image is cached and reused rather than regenerated per frame.
     gc::NebulaTextureProvider provider(2);
@@ -212,6 +240,29 @@ int main(int argc, char **argv)
                                                  &reported, QSize());
     CHECK(invalid.isNull());
     CHECK(provider.generatedCount() == 3);
+
+    // Remnant URLs share the same bounded provider cache under their own key.
+    gc::NebulaTextureProvider remnantProvider(2);
+    const QString remnantUrl = gc::NebulaTextureProvider::remnantImageUrl(maxSeed);
+    CHECK(remnantUrl
+          == QStringLiteral("image://galacticchaos-nebula/remnant/18446744073709551615"));
+    const QImage firstRemnant = remnantProvider.requestImage(
+        QStringLiteral("remnant/18446744073709551614"), &reported, QSize());
+    CHECK(!firstRemnant.isNull());
+    CHECK(reported == firstRemnant.size());
+    CHECK(remnantProvider.generatedCount() == 1);
+    const QImage repeatedRemnant = remnantProvider.requestImage(
+        QStringLiteral("/remnant/18446744073709551614"), &reported, QSize());
+    CHECK(differingPixels(firstRemnant, repeatedRemnant) == 0);
+    CHECK(remnantProvider.generatedCount() == 1);
+    const QImage secondRemnant = remnantProvider.requestImage(
+        QStringLiteral("remnant/18446744073709551613"), &reported, QSize());
+    CHECK(!secondRemnant.isNull());
+    CHECK(remnantProvider.generatedCount() == 2);
+    const QImage badRemnant = remnantProvider.requestImage(
+        QStringLiteral("remnant/not-a-seed"), &reported, QSize());
+    CHECK(badRemnant.isNull());
+    CHECK(remnantProvider.generatedCount() == 2);
 
     return gctest::report("render-nebula-texture");
 }

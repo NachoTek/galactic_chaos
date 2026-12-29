@@ -2,9 +2,10 @@ import QtQuick
 import QtTest
 import "../../package/contents/ui/components"
 
-// Procedural Nebula rendering through the shared NebulaLayer: the full-width
-// seed selects a cached image-provider texture, quality 1 keeps the same
-// opacity/scale texture path, and Supernova remnants keep their own renderer.
+// Procedural Nebula and Supernova-remnant rendering through the shared
+// NebulaLayer: the full-width seed selects a cached image-provider texture,
+// quality 1 keeps the same opacity/scale texture path, and remnants use their
+// own seeded diffuse-remnant texture family.
 TestCase {
     name: "NebulaLayerProcedural"
     when: windowShown
@@ -46,16 +47,23 @@ TestCase {
         layer.qualityLevel = 0
         layer.objects = [seededNebula(), remnant()]
         compare(layer.drawnCount, 2)
-        compare(layer.cloudTextures.length, 1)
+        compare(layer.cloudTextures.length, 2)
         verify(layer.cloudTextures[0].indexOf("18446744073709551615") >= 0)
+        verify(layer.cloudTextures.some(function(url) {
+            return url.indexOf("/remnant/") >= 0
+        }))
         layer.refresh()
         tryVerify(function() {
-            return layer.textureCanvas.isImageLoaded(layer.cloudTextures[0])
-        }, 3000, "procedural texture loaded from the image provider")
+            for (var i = 0; i < layer.cloudTextures.length; ++i) {
+                if (!layer.textureCanvas.isImageLoaded(layer.cloudTextures[i]))
+                    return false
+            }
+            return true
+        }, 3000, "procedural cloud textures load from the image provider")
         layer.refresh()
         tryVerify(function() {
-            return layer.texturedDrawCount === 1 && layer.gradientCount >= 1
-        }, 3000, "one procedural texture plus one non-nebula cloud")
+            return layer.texturedDrawCount === 2 && layer.gradientCount === 0
+        }, 3000, "two procedural cloud textures and no placeholder disc")
     }
 
     function test_02_quality_one_keeps_texture_scale_and_opacity() {
@@ -81,14 +89,15 @@ TestCase {
         compare(c.gradients, 0)
     }
 
-    function test_04_supernova_remnant_keeps_its_own_renderer() {
+    function test_04_supernova_remnant_uses_its_own_procedural_texture() {
         layer.qualityLevel = 0
         layer.objects = [remnant()]
-        compare(layer.cloudTextures.length, 0)
+        compare(layer.cloudTextures.length, 1)
+        verify(layer.cloudTextures[0].indexOf("/remnant/") >= 0)
         layer.refresh()
         tryVerify(function() {
-            return layer.gradientCount > 0 && layer.texturedDrawCount === 0
-        }, 3000, "Supernova remnant uses filaments, not a Nebula texture")
+            return layer.gradientCount === 0 && layer.texturedDrawCount === 1
+        }, 3000, "Supernova remnant uses its seeded diffuse-remnant texture")
     }
 
     function test_05_seam_views_keep_same_opacity_and_scale() {
@@ -197,11 +206,131 @@ TestCase {
         verify(layer.textureCanvas.smooth)
     }
 
+    function settledRemnant(brightness, id) {
+        return {
+            id: id || "18", kind: "supernova-remnant", x: 90, y: 80, radius: 18.33,
+            brightness: brightness, r: 1.0, g: 0.55, b: 0.4, textured: true,
+            ejectaSeed: "41485"
+        }
+    }
+
+    function waitForRemnantTexture(cloud) {
+        layer.objects = [cloud]
+        var url = layer.remnantTextureUrl(cloud)
+        verify(url.indexOf("/remnant/") >= 0)
+        tryVerify(function() { return layer.textureCanvas.isImageLoaded(url) },
+                  3000, "remnant texture loaded")
+    }
+
+    function maxColourAlpha(colours) {
+        var result = 0
+        for (var i = 0; i < colours.length; ++i) {
+            var value = colours[i]
+            if (value === undefined || value === null)
+                continue
+            var alpha = 1
+            if (typeof value === "object" && value.a !== undefined) {
+                alpha = Number(value.a)
+            } else {
+                var text = String(value)
+                var match = text.match(/rgba\([^,]+,[^,]+,[^,]+,\s*([0-9.]+)\)/)
+                if (match) {
+                    alpha = parseFloat(match[1])
+                } else if (/^#[0-9a-fA-F]{8}$/.test(text)) {
+                    alpha = parseInt(text.slice(1, 3), 16) / 255
+                }
+            }
+            if (isFinite(alpha) && alpha > result)
+                result = alpha
+        }
+        return result
+    }
+
+    function test_09_settled_remnant_body_visible_across_quality() {
+        // Brightness values from the 30 s remnant at ages 5, 12, 18, 24 and 29.
+        const brightnesses = [0.7716, 0.648, 0.352, 0.104, 0.003259]
+        const minimumAlpha = [0.25, 0.22, 0.14, 0.08, 0.002]
+        waitForRemnantTexture(settledRemnant(0.7716))
+        for (var level = 0; level <= 2; ++level) {
+            layer.qualityLevel = level
+            for (var i = 0; i < brightnesses.length; ++i) {
+                layer.objects = [settledRemnant(brightnesses[i])]
+                const c = recordingContext()
+                layer.paintContent(c, 400, 300)
+                compare(c.gradients, 0)
+                compare(c.draws, 1)
+                compare(c.fills, 0, "no isolated bright discs")
+                compare(c.arcRadii.length, 0, "no filled circular chunks")
+                verify(c.lastImageWidth === layer.proceduralTextureSize
+                       && c.lastImageHeight === layer.proceduralTextureSize)
+                const peak = maxColourAlpha(c.colours)
+                verify(peak > minimumAlpha[i],
+                       "age index " + i + " Q" + level + " peak alpha " + peak)
+            }
+            // Exact zero brightness paints nothing (smooth terminal fade).
+            layer.objects = [settledRemnant(0.0)]
+            const terminal = recordingContext()
+            layer.paintContent(terminal, 400, 300)
+            compare(terminal.gradients, 0)
+            compare(terminal.draws, 0)
+            compare(terminal.fills, 0)
+            compare(terminal.strokes, 0)
+        }
+    }
+
+    function test_09b_local_ignition_wisps_are_smoky_not_discs() {
+        const lit = settledRemnant(0.85, "21")
+        lit.litSectors = [0.0, 0.82, 0.0, 0.35, 0.0, 0.0, 0.0, 0.64, 0.0, 0.0, 0.0, 0.0]
+        waitForRemnantTexture(lit)
+        for (var level = 0; level <= 2; ++level) {
+            layer.qualityLevel = level
+            layer.objects = [lit]
+            const c = recordingContext()
+            layer.paintContent(c, 400, 300)
+            compare(c.draws, 1)
+            verify(c.strokes > 0, "local lit sectors paint smoky wisps at Q" + level)
+            compare(c.fills, 0)
+            compare(c.arcRadii.length, 0)
+        }
+    }
+
+    function test_10_settled_remnant_cloud_matches_across_seam() {
+        const seam = settledRemnant(0.104, "19")
+        seam.x = 400
+        seam.y = 150
+        leftView.qualityLevel = 0
+        rightView.qualityLevel = 0
+        leftView.objects = [seam]
+        rightView.objects = [seam]
+        compare(leftView.drawnCount, 1)
+        compare(rightView.drawnCount, 1)
+        const url = leftView.remnantTextureUrl(seam)
+        tryVerify(function() {
+            return leftView.textureCanvas.isImageLoaded(url)
+                && rightView.textureCanvas.isImageLoaded(url)
+        }, 3000, "both seam Views load the same remnant texture")
+        const cl = recordingContext()
+        const cr = recordingContext()
+        leftView.paintContent(cl, 400, 300)
+        rightView.paintContent(cr, 400, 300)
+        compare(cl.draws, cr.draws)
+        compare(cl.gradients, cr.gradients)
+        compare(cl.fills, cr.fills)
+        compare(cl.strokes, cr.strokes)
+        compare(cl.arcRadii, cr.arcRadii)
+        compare(cl.strokeWidths, cr.strokeWidths)
+        compare(maxColourAlpha(cl.colours), maxColourAlpha(cr.colours))
+        fuzzyCompare(cl.lastScaleX, cr.lastScaleX, 1e-9)
+        fuzzyCompare(cl.lastScaleY, cr.lastScaleY, 1e-9)
+    }
+
     function recordingContext() {
         var c = {
-            draws: 0, gradients: 0, tx: 0, ty: 0, scaleX: 1, scaleY: 1,
+            draws: 0, gradients: 0, strokes: 0, fills: 0,
+            tx: 0, ty: 0, scaleX: 1, scaleY: 1,
             globalCompositeOperation: "", globalAlpha: 1,
-            fillStyle: "",
+            fillStyle: "", strokeStyle: "", lineWidth: 1,
+            colours: [], strokeWidths: [], arcRadii: [],
             lastAlpha: 0, lastWidth: 0, lastHeight: 0,
             lastImageWidth: 0, lastImageHeight: 0,
             lastScaleX: 1, lastScaleY: 1,
@@ -209,13 +338,15 @@ TestCase {
             _stack: [],
             save: function() {
                 c._stack.push({ tx: c.tx, ty: c.ty,
-                                scaleX: c.scaleX, scaleY: c.scaleY })
+                                scaleX: c.scaleX, scaleY: c.scaleY,
+                                globalAlpha: c.globalAlpha })
             },
             restore: function() {
                 var saved = c._stack.pop()
                 if (saved) {
                     c.tx = saved.tx; c.ty = saved.ty
                     c.scaleX = saved.scaleX; c.scaleY = saved.scaleY
+                    c.globalAlpha = saved.globalAlpha
                 }
             },
             translate: function(x, y) {
@@ -227,15 +358,34 @@ TestCase {
                 c.scaleX *= sx
                 c.scaleY *= sy
             },
-            beginPath: function() {}, arc: function() {}, fill: function() {},
+            beginPath: function() {},
+            moveTo: function() {},
+            quadraticCurveTo: function() {},
+            arc: function(x, y, radius) {
+                c.arcRadii.push(radius)
+            },
+            fill: function() {
+                c.fills++
+                c.colours.push(c.fillStyle)
+            },
+            stroke: function() {
+                c.strokes++
+                c.colours.push(c.strokeStyle)
+                c.strokeWidths.push(c.lineWidth)
+            },
             fillRect: function() {},
             createRadialGradient: function() {
                 c.gradients++
-                return { addColorStop: function() {} }
+                return {
+                    addColorStop: function(offset, colour) {
+                        c.colours.push(colour)
+                    }
+                }
             },
             drawImage: function(url, dx, dy, dw, dh) {
                 c.draws++
                 c.lastAlpha = c.globalAlpha
+                c.colours.push("rgba(255,255,255," + c.globalAlpha + ")")
                 c.lastImageWidth = dw
                 c.lastImageHeight = dh
                 c.lastScaleX = c.scaleX
