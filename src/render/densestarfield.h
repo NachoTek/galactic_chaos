@@ -117,7 +117,12 @@ private:
         geometry->setVertexDataPattern(QSGGeometry::StreamPattern);
         batch->setGeometry(geometry);
         batch->setFlag(QSGNode::OwnsGeometry);
-        batch->setMaterial(new QSGVertexColorMaterial);
+        auto *material = new QSGVertexColorMaterial;
+        // A dense field can produce far more than the 65535 vertices a merged
+        // Qt Quick batch can address with 16-bit indices. Keep each batch
+        // unmerged so it draws its non-indexed geometry directly.
+        material->setFlag(QSGMaterial::NoBatching);
+        batch->setMaterial(material);
         batch->setFlag(QSGNode::OwnsMaterial);
         return batch;
     }
