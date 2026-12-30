@@ -14,6 +14,7 @@
 #include "core/visualscene.h"
 #include "core/world.h"
 #include "render/denseframe.h"
+#include "render/framepublication.h"
 
 #include "arrangement.h"
 
@@ -448,7 +449,20 @@ QVariantList ViewerWorld::outputs() const
 
 bool ViewerWorld::nativeStars() const { return densityMultiplier_ >= galactic::kNativeStarDensity; }
 
-QVariantList ViewerWorld::objects() const { return objects_; }
+QVariant ViewerWorld::frame() const
+{
+    return frame_.isEmpty() ? QVariant::fromValue(nullptr) : QVariant(frame_);
+}
+
+QVariantList ViewerWorld::objects() const
+{
+    return frame_.value(gc::frameCanvasKey).toList();
+}
+
+QByteArray ViewerWorld::starPoints() const
+{
+    return frame_.value(gc::framePointsKey).toByteArray();
+}
 
 QVariantMap ViewerWorld::objectInspector() const { return inspector_->state(); }
 
@@ -555,11 +569,13 @@ void ViewerWorld::regenerate()
         inspector_->detach();
         if (inspector_->clear())
             emit inspectorChanged();
-        objects_.clear();
+        const bool hadFrame = !frame_.isEmpty();
+        frame_.clear();
         counters_.clear();
-        starPoints_.clear();
         objectCount_ = 0;
         emit statusChanged();
+        if (hadFrame)
+            emit frameChanged();
         emit objectsChanged();
         emit countersChanged();
         if (!arrangement_)
@@ -597,7 +613,7 @@ void ViewerWorld::regenerate()
     emit statusChanged();
     if (!arrangement_)
         emit eventLogChanged();
-    renderFrame();
+    renderFrame(true);
 }
 
 void ViewerWorld::publish()
@@ -633,7 +649,7 @@ void ViewerWorld::drainWorldEvents()
         emit eventLogChanged();
 }
 
-void ViewerWorld::renderFrame()
+void ViewerWorld::renderFrame(bool newRun)
 {
     if (!world_)
         return;
@@ -648,19 +664,27 @@ void ViewerWorld::renderFrame()
                         static_cast<qulonglong>(world_->galaxies().size()));
     nextCounters.insert(QStringLiteral("dustRemaining"), frame.dustRemaining);
     counters_ = std::move(nextCounters);
+
+    QVariant points;
+    QVariantList canvasObjects;
     if (nativeStars()) {
         gc::DenseFrame prepared = gc::prepareDenseFrame(frame);
-        starPoints_ = std::move(prepared.starPoints);
-        objects_ = std::move(prepared.canvasObjects);
+        points = std::move(prepared.starPoints);
+        canvasObjects = std::move(prepared.canvasObjects);
     } else {
-        objects_.clear();
-        starPoints_.clear();
+        canvasObjects.reserve(objectCount_);
         for (const galactic::RenderObject &object : frame.objects)
-            objects_.push_back(gc::objectToMap(object));
+            canvasObjects.push_back(gc::objectToMap(object));
         for (const galactic::RenderObject &cloud : frame.clouds)
-            objects_.push_back(gc::objectToMap(cloud));
+            canvasObjects.push_back(gc::objectToMap(cloud));
     }
+    const bool changed = newRun || !gc::sameFrameContents(frame_, canvasObjects, points);
+    if (changed)
+        frame_ = gc::makeFramePublication(frame.tick, canvasObjects, points);
+
     const bool inspectorChangedNow = inspector_->sync(*world_, runSerial_);
+    if (changed)
+        emit frameChanged();
     emit objectsChanged();
     emit countersChanged();
     if (inspectorChangedNow)

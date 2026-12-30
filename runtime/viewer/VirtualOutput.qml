@@ -1,5 +1,4 @@
 import QtQuick
-import "../../package/contents/ui/components"
 
 // VirtualOutput — one simulated monitor of the viewer's Arrangement (see
 // runtime/viewer/README.md). The item is sized in logical output pixels (its
@@ -54,9 +53,6 @@ Item {
     signal panRequested(real dxWorld, real dyWorld)
     signal objectsPainted()
 
-    readonly property Component denseStars: ready && world.nativeStars === true
-        ? Qt.createComponent("DenseStars.qml", Component.PreferSynchronous, out) : null
-
     readonly property bool ready: world !== null && world.ready === true
 
     Rectangle {
@@ -67,12 +63,11 @@ Item {
     // The shipped view: the placeholder until the World is ready, then the
     // shipped ComposedRenderer, repainted once per published frame and never
     // self-animated, with per-view FrameMeter quality adaptation.
-    WorldView {
+    ViewerWorldView {
         id: view
         objectName: "worldView"
         anchors.fill: parent
         frameSource: out.world
-        nativeStarComponent: out.denseStars
         ready: out.ready
         // An output is a View: it always has a rectangle in the World.
         hasView: true
@@ -149,8 +144,8 @@ Item {
         function cancelDrag() {
             if (!out.dragging)
                 return
-            out.dragging = false
             out.canceled()
+            out.dragging = false
         }
 
         onPressed: function(mouse) {
@@ -188,8 +183,8 @@ Item {
         }
         onReleased: function(mouse) {
             if (mouse.button === Qt.LeftButton && out.dragging) {
-                out.dragging = false
                 out.dropRequested()
+                out.dragging = false
             }
         }
     }

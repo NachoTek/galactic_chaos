@@ -1,5 +1,6 @@
 import QtQuick
 import QtTest
+import "../../package/contents/ui/components" as Render
 import "../../runtime/viewer"
 
 // Single-window Frame capture (#63, runtime/viewer/README.md).
@@ -27,12 +28,25 @@ Item {
 
     property var testOverlay: null
 
+    SignalSpy { id: stillPublications; target: stillViewerWorld; signalName: "frameChanged" }
+
     TestCase {
         id: testCase
         name: "SingleWindowCapture"
         when: windowShown
 
+        function initTestCase() {
+            // Keep the backdrop fixed for pixel comparisons across captures.
+            // Its wall clock runs independently of the paused simulation.
+            Render.DeepFieldClock.sampler.stop()
+        }
+
+        function cleanupTestCase() {
+            Render.DeepFieldClock.sampler.start()
+        }
+
         function init() {
+            view.world = viewerWorld
             if (testRoot.testOverlay) {
                 testRoot.testOverlay.destroy()
                 testRoot.testOverlay = null
@@ -420,6 +434,32 @@ Item {
                     "running capture does not write a frame")
             verify(capture.statusText.length > 0)
             viewerWorld.pause()
+        }
+
+        function test_07_capture_records_exact_paused_tick_after_clock_only_step() {
+            view.world = stillViewerWorld
+            compare(stillViewerWorld.tick, 0)
+            verify(stillViewerWorld.frame.canvasObjects.length > 0)
+            const initial = captureNow().lastCaptureDirectory
+            verify(initial.length > 0)
+
+            stillPublications.clear()
+            verify(stillViewerWorld.stepOnce())
+            compare(stillViewerWorld.tick, 1)
+            compare(stillPublications.count, 0)
+            compare(stillViewerWorld.frame.tick, 0)
+
+            const capture = captureNow()
+            verify(capture.lastCaptureDirectory !== initial)
+            compare(capture.lastError, "")
+            compare(stillPublications.count, 0)
+            const meta = viewerTest.readJson(capture.lastCaptureDirectory + "/metadata.json")
+            compare(meta.tick, 1)
+            compare(meta.tickText, "1")
+            fuzzyCompare(meta.elapsedSeconds, stillViewerWorld.elapsedSeconds, 1e-9)
+            verify(meta.elapsedSeconds > 0)
+            compare(viewerTest.differingPixels(initial + "/clean.png",
+                capture.lastCaptureDirectory + "/clean.png", 0, 0, view.width, view.height), 0)
         }
     }
 }

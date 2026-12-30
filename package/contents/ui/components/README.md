@@ -37,6 +37,16 @@ instantiates `ComposedRenderer`. A host supplies the frame source
 rectangle in the World and where it sits (`viewX` / `viewY`), and may
 `deferRepaint`. Nothing is drawn before the scene is ready or without a view.
 
+A Frame source exposes a readable `frame` property and emits `frameChanged()`
+after replacing it. The value is either null or a complete Frame containing
+`canvasObjects` in World coordinates and their `tick`. A native Frame also
+includes `starPoints`, a binary Star batch. An empty batch still selects the
+native renderer. The host supplies that renderer as `nativeStarComponent`,
+whose item accepts `setFrame(starPoints, viewX, viewY)` and may expose
+`viewZoom`. WorldView holds the displayed Frame during a drag and takes the
+latest publication when repaints resume. It also defers quality-driven
+Canvas paints during the drag.
+
 ## Layers
 
 Call `refresh()` on each layer when a new frame arrives; layers do not animate

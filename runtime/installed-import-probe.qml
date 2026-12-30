@@ -33,9 +33,7 @@ TestCase {
         qualityPin: 0
         nativeStarComponent: Component { DenseStarField {} }
         frameSource: QtObject {
-            property bool nativeStars: true
-            property int tick: 120
-            readonly property var starPoints: {
+            readonly property var frame: {
                 const bytes = new ArrayBuffer(48)
                 const points = new DataView(bytes)
                 const nativeLittleEndian = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1
@@ -45,13 +43,15 @@ TestCase {
                     points.setFloat64(offset + 8, 60, nativeLittleEndian)
                     points.setUint32(offset + 16, 0xff00ffff)
                 }
-                return bytes
+                return {
+                    tick: 120,
+                    starPoints: bytes,
+                    canvasObjects: [
+                        { kind: "star", id: "1", x: -155, y: 60, brightness: 1,
+                          diffuseRadius: 24, diffuseR: 0, diffuseG: 1, diffuseB: 0 }
+                    ]
+                }
             }
-            signal objectsChanged()
-            property var sceneObjects: [
-                { kind: "star", id: "1", x: -155, y: 60, brightness: 1,
-                  diffuseRadius: 24, diffuseR: 0, diffuseG: 1, diffuseB: 0 }
-            ]
         }
     }
 

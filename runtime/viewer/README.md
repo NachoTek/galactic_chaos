@@ -201,6 +201,10 @@ settings and seek to the recorded tick. Use the recorded View center, zoom
 and dimensions to match the framing manually. A new capture can render
 differently on another graphics stack.
 
+Capture metadata uses the paused simulation clock. If a step leaves every
+render input identical, the View keeps the existing image and the capture
+records the exact tick and elapsed time reached by the step.
+
 See [the replay decision](../../docs/adr/0008-reproduce-runs-across-supported-machines.md)
 for the physics inputs and the cross-machine verification target.
 

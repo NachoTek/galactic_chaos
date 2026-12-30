@@ -16,10 +16,8 @@ import QtQuick
 //    drawn on both displays;
 //  - the placeholder painter, shown while the scene is not ready;
 //  - the repaint discipline:
-//      * one object repaint per published frame. `frameSource.objectsChanged`
-//        is the publish (the client emits it after merging a delta); a tick
-//        that changes no object repaints nothing, because nothing drawn
-//        depends on the tick;
+//      * one object refresh per frameChanged. A clock update alone does
+//        not request a repaint;
 //      * the background is static per size/quality: a size change repaints
 //        it with the objects, an offset change (the view moved inside the
 //        same World) repaints the objects alone;
@@ -31,10 +29,9 @@ import QtQuick
 Item {
     id: view
 
-    // Where the published frames come from: `objects` are RenderObject-shaped
-    // dictionaries in World coordinates and `objectsChanged` is emitted once
-    // per published frame — WorldServiceClient in the wallpaper, ViewerWorld
-    // in the Viewer.
+    // frameChanged publishes one value: { canvasObjects, tick, starPoints? }.
+    // Canvas objects use World coordinates. Presence of starPoints selects
+    // native rendering, even when the batch has no Stars.
     property var frameSource: null
     property Component nativeStarComponent
     // The scene may be drawn. The host decides what ready means for its
@@ -61,16 +58,9 @@ Item {
     property int qualityPin: -1
     property real nativeObjectPixelScale: 1
 
-    // Materialize the installed client's Canvas objects once per Frame, so
-    // the layers share plain JavaScript data while counting and painting.
-    readonly property var nativeCanvasObjects: {
-        if (!frameSource || frameSource.nativeStars !== true)
-            return null
-        const json = frameSource.canvasObjectsJson
-        if (json !== undefined)
-            return JSON.parse(json)
-        return frameSource.sceneObjects === undefined ? null : frameSource.sceneObjects
-    }
+    property bool _completed: false
+    property var _displayedFrame: null
+    readonly property bool usesNativeStars: _displayedFrame !== null && _displayedFrame.starPoints !== undefined
 
     readonly property int activeQuality: scene.activeQuality
     signal objectsPainted()
@@ -101,27 +91,40 @@ Item {
             placeholder.requestPaint()
     }
     onDeferRepaintChanged: if (!deferRepaint) repaintAll()
+    onFrameSourceChanged: refresh()
+    Component.onCompleted: {
+        // The renderer's layer bindings must be initialized before the first
+        // publication is installed, including when the host starts ready.
+        _completed = true
+        repaintAll()
+    }
 
-    // One repaint per published frame.
     Connections {
         target: view.frameSource
-        function onObjectsChanged() { view.refresh() }
+        function onFrameChanged() { view.refresh() }
     }
 
     // Repaint the object layers: after a published frame, or when only the
     // view's offset moved.
     function refresh() {
-        if (!ready || !hasView || deferRepaint)
+        if (!_completed || !ready || !hasView || deferRepaint)
             return
+        // Hold the publication used by both renderers until the next refresh.
+        // In particular, incoming publications cannot change the displayed
+        // Canvas data or tick while an output is being dragged.
+        const previousBatch = starBatch.item
+        _displayedFrame = frameSource ? frameSource.frame : null
         ++_repaintCount
         scene.refresh()
-        starBatch.sync()
+        // A newly loaded batch has already synchronized in onLoaded.
+        if (starBatch.item === previousBatch)
+            starBatch.sync()
     }
 
     // Repaint the background with the objects: the view's size, readiness
     // or rectangle changed, or deferred repaints were released.
     function repaintAll() {
-        if (!ready || !hasView)
+        if (!_completed || !ready || !hasView || deferRepaint)
             return
         ++_backgroundRepaintCount
         scene.repaintBackground()
@@ -177,8 +180,7 @@ Item {
         objectName: "composedRenderer"
         anchors.fill: parent
         visible: view.ready && view.hasView
-        objects: view.nativeCanvasObjects !== null ? view.nativeCanvasObjects
-                 : view.frameSource ? view.frameSource.objects : []
+        objects: view._displayedFrame ? view._displayedFrame.canvasObjects : []
         viewX: view.viewX
         viewY: view.viewY
         viewZoom: view.viewZoom
@@ -188,9 +190,11 @@ Item {
         objectPixelScale: starBatch.active ? view.nativeObjectPixelScale : 1
         qualityPin: view.qualityPin
         meterRunning: view.autoQuality
+        deferRepaint: view.deferRepaint
         driveFrames: false
         onObjectsPainted: view.objectsPainted()
-        sceneTick: starBatch.active && frameSource.tick !== undefined ? frameSource.tick : -1
+        sceneTick: view._displayedFrame ? view._displayedFrame.tick : -1
+        countObjectsOnRefresh: !starBatch.active
         onScenePainted: (tick, quality) => view.scenePainted(tick, quality)
     }
 
@@ -198,16 +202,16 @@ Item {
         id: starBatch
         anchors.fill: parent
         clip: true
-        active: view.ready && view.hasView && view.frameSource && view.frameSource.nativeStars === true
+        active: view.ready && view.hasView && view.usesNativeStars
         sourceComponent: view.nativeStarComponent
         onLoaded: sync()
 
         function sync() {
-            if (item && view.frameSource.starPoints !== undefined) {
-                if (item.viewZoom !== undefined)
-                    item.viewZoom = view.viewZoom
-                item.setFrame(view.frameSource.starPoints, view.viewX, view.viewY)
-            }
+            if (!item || !view.usesNativeStars)
+                return
+            if (item.viewZoom !== undefined)
+                item.viewZoom = view.viewZoom
+            item.setFrame(view._displayedFrame.starPoints, view.viewX, view.viewY)
         }
     }
 }

@@ -164,6 +164,8 @@ QVariantMap ViewerCapture::beginCaptureAt(QObject *worldObject, double centerX, 
 
     const quint64 seed = world->seed();
     const QString seedText = world->seedText();
+    // Unchanged render data can serve several ticks. The paused World clock
+    // records the exact debugger position that reproduces this scene.
     const quint64 tick = world->tick();
     const QString tickText = QString::number(tick);
 

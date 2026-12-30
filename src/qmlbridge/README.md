@@ -10,7 +10,7 @@ is therefore not available.
 - `WorldServiceClient` — QML-usable D-Bus client for the frozen WorldService v1
   protocol. Properties: `status` (`Disconnected`/`Connecting`/`Ready`), `tick`,
   `elapsedUsec`, `revision`, `objects` (list of object maps, each with a stable
-  string `id`), `cursor`, `lastError`, `serviceName`. Signals: the matching
+  string `id`), `frame`, `cursor`, `lastError`, `serviceName`. Signals: the matching
   `*Changed` signals. Methods: `start()`, `stop()`, `refresh()` (Snapshot),
   `catchUp()` (QueryDelta from `cursor`). A `QDBusServiceWatcher` resets the
   cursor and refetches a Snapshot whenever the well-known name owner changes
@@ -38,6 +38,14 @@ is therefore not available.
   `viewsChanged()`/`boundsChanged()` pair per change). Object coordinates are
   World-space values owned by `WorldServiceClient`; topology changes never
   mutate them.
+
+The read-only `WorldServiceClient.frame` is null until a Frame is available.
+Each `frameChanged()` publishes `{canvasObjects, tick, starPoints?}` as one
+value. The optional binary `starPoints` selects the native renderer even when
+empty. The bridge assembles ordinary Frames from snapshots and deltas, and
+coalesces queued dense inline and FD signals to the newest complete Frame.
+Clock-only changes update the service clock while leaving the Frame and its
+publication tick intact.
 
 ## Topology provider: in-process QScreen
 

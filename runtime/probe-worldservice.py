@@ -14,6 +14,7 @@ the production service; the harness only uses it for the image-coverage check.
 """
 import argparse
 import json
+import os
 import struct
 
 import dbus
@@ -172,6 +173,10 @@ class DenseSeamWorld(ProbeWorld):
         snapshot["starPoints"] = self.points
         return snapshot
 
+    @dbus.service.method(IFACE, in_signature="av", out_signature="b")
+    def SetTopology(self, outputs):
+        return True
+
     @dbus.service.method(IFACE, in_signature="s", out_signature="t")
     def HoldFrame(self, stage):
         x, y = self.positions[stage]
@@ -190,6 +195,32 @@ class DenseSeamWorld(ProbeWorld):
 
     @dbus.service.signal(IFACE, signature="ttayav")
     def RenderFrame(self, tick, elapsed_usec, points, objects):
+        pass
+
+    @dbus.service.method(IFACE, in_signature="", out_signature="")
+    def SendFdBurst(self):
+        # Every update is complete, but only tick 4 should reach the View.
+        # Different positions distinguish both halves of each payload.
+        for tick, x in ((2, 160), (4, 320), (3, 480)):
+            point = struct.pack("=ddBBBBf", x, 160, 240, 0, 240, 255, 0)
+            objects = [object_dict(
+                (f"burst-{tick}", "star", x, 240, 16, 1, 0, 1, 0)
+            )]
+            scene = json.dumps(objects).encode()
+            fd = os.memfd_create("gc-fd-burst")
+            try:
+                os.write(fd, point)
+                self.RenderFrameFd(tick, tick * 8333, dbus.types.UnixFd(fd),
+                                   dbus.ByteArray(scene))
+            finally:
+                os.close(fd)
+            if tick > self.tick:
+                self.tick = tick
+                self.objects = objects
+                self.points = dbus.ByteArray(point)
+
+    @dbus.service.signal(IFACE, signature="tthay")
+    def RenderFrameFd(self, tick, elapsed_usec, points, scene_json):
         pass
 
 

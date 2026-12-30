@@ -1,5 +1,4 @@
 import QtQuick
-import "../../package/contents/ui/components"
 import "SingleWindowView.js" as ViewMath
 
 // SingleWindowView — one View of the running World filling the window
@@ -62,9 +61,6 @@ Item {
     // Seek entry opens with G; its panel lives in SeekOverlay.
     readonly property alias seekEntryOpen: seekOverlay.entryOpen
     readonly property alias seekEntryError: seekOverlay.entryError
-
-    readonly property Component denseStars: ready && world.nativeStars === true
-        ? Qt.createComponent("DenseStars.qml", Component.PreferSynchronous, view) : null
 
     Component.onCompleted: {
         var home = world ? world.singleWindowHome : Qt.point(960, 540)
@@ -293,13 +289,12 @@ Item {
         anchors.fill: parent
         clip: true
 
-        WorldView {
+        ViewerWorldView {
             id: worldView
             objectName: "worldView"
             anchors.fill: parent
             clip: true
             frameSource: view.world
-            nativeStarComponent: view.denseStars
             ready: view.ready
             hasView: true
             viewX: view.viewX

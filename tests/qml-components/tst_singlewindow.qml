@@ -406,6 +406,7 @@ Item {
         }
 
         function test_09_singlewindow_root_loads_without_arrangement_ui() {
+            failOnWarning(/Binding loop detected for property "objects"/)
             var component = Qt.createComponent(
                         "../../runtime/viewer/singlewindow.qml")
             if (component.status === Component.Error)

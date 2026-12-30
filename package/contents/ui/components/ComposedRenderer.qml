@@ -45,6 +45,7 @@ Item {
     property int maxAutoQuality: 2
     property real objectPixelScale: 1
     property bool meterRunning: true
+    property bool deferRepaint: false
     // Test/measurement seam: skip star painting while still counting.
     property bool paintEnabled: true
     // Measurement seam: repaint the object layers on every rendered frame.
@@ -64,8 +65,11 @@ Item {
 
     signal objectsPainted()
     property double sceneTick: -1
+    // Dense scenes skip the diagnostic Canvas counts on every refresh.
+    property bool countObjectsOnRefresh: sceneTick < 0
     signal scenePainted(double tick, int quality)
     property int _objectRevision: 0
+    property int _paintQuality: 0
 
     // Repaint the object layers after a published frame. The background
     // is static per size/quality, so it is not repainted per tick.
@@ -75,8 +79,9 @@ Item {
     // frame cost more in surface churn (clear + 8 MB texture upload each) than
     // in drawing; one surface in the same draw order is one upload.
     function refresh() {
+        _paintQuality = activeQuality
         ++_objectRevision
-        if (sceneTick < 0) {
+        if (countObjectsOnRefresh) {
             nebula.refresh()
             masses.refresh()
             stars.refresh()
@@ -91,12 +96,12 @@ Item {
     onQualityPinChanged: if (qualityPin >= 0) meter.setQuality(qualityPin)
     Component.onCompleted: if (qualityPin >= 0) meter.setQuality(qualityPin)
     // A quality change alters how every object is drawn; one repaint.
-    onActiveQualityChanged: refresh()
+    onActiveQualityChanged: if (!deferRepaint) refresh()
 
     BackgroundLayer {
         id: background
         anchors.fill: parent
-        qualityLevel: comp.activeQuality
+        qualityLevel: comp._paintQuality
         viewX: comp.viewX
         viewY: comp.viewY
         viewZoom: comp.viewZoom
@@ -156,6 +161,12 @@ Item {
         onHeightChanged: requestPaint()
 
         onPaint: {
+            // Canvas can wake for a queued repaint or a texture load during a drag.
+            if (comp.deferRepaint) {
+                paintRevision = -1
+                paintedTick = -1
+                return
+            }
             var c = getContext("2d")
             c.reset()
             c.scale(comp.objectPixelScale, comp.objectPixelScale)
@@ -169,6 +180,8 @@ Item {
 
         // A newer request may already be pending when the texture is ready.
         onPainted: {
+            if (comp.deferRepaint)
+                return
             if (paintRevision === comp._objectRevision)
                 comp.objectsPainted()
             if (paintedTick >= 0)

@@ -122,14 +122,11 @@ int main(int argc, char **argv)
                     QCoreApplication::exit(5);
                     return;
                 }
-                if (!world->property("nativeStars").toBool()) {
-                    fail("chooser-launched dense run is not on the native Stars path");
-                    poll->stop();
-                    QCoreApplication::exit(5);
-                    return;
-                }
-                if (world->property("starPoints").toByteArray().isEmpty()) {
-                    fail("chooser-launched dense run published no Star points");
+                const QVariantMap frame = world->property("frame").toMap();
+                if (frame.value(QStringLiteral("starPoints")).toByteArray().isEmpty()
+                    || frame.value(QStringLiteral("canvasObjects")).toList().isEmpty()
+                    || frame.value(QStringLiteral("tick")) != world->property("tick")) {
+                    fail("chooser-launched dense run published an incomplete Frame");
                     poll->stop();
                     QCoreApplication::exit(5);
                     return;
@@ -137,6 +134,15 @@ int main(int argc, char **argv)
                 QObject *dense = findByObjectName(root, QStringLiteral("denseStarField"));
                 if (!dense)
                     return;
+                QObject *canvas = findByObjectName(root, QStringLiteral("composedRenderer"));
+                if (!canvas || canvas->property("objectPaintCount").toInt() == 0)
+                    return;
+                if (canvas->property("sceneTick").toDouble() != frame.value(QStringLiteral("tick")).toDouble()) {
+                    fail("chooser-launched canvas did not paint the published tick");
+                    poll->stop();
+                    QCoreApplication::exit(5);
+                    return;
+                }
                 const QByteArray denseClass(dense->metaObject()->className());
                 if (!denseClass.contains("DenseStarField") && !dense->inherits("DenseStarField")) {
                     std::fprintf(stderr, "viewer-startup-production: dense item class is %s\n",

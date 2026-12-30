@@ -93,6 +93,7 @@ kscreen-doctor -o >>"$evidence/live-output.log"
 # Start the staged executable by default D-Bus activation, through the
 # installed WallpaperItem. The QML probe checks native pixels and texture draws.
 timeout 70s /usr/lib/qt6/bin/qmltestrunner -input "$GC_SMOKE_ROOT/probes/installed-live-probe.qml" \
+    InstalledLiveWallpaper::test_renderFramesPaint \
     >"$evidence/live-render.log" 2>&1
 timeout 30s /usr/lib/qt6/bin/qmltestrunner -input "$GC_SMOKE_ROOT/probes/installed-import-probe.qml" \
     >"$evidence/signed-render.log" 2>&1
@@ -104,13 +105,6 @@ for _ in {1..40}; do
 done
 rm "$XDG_DATA_HOME/dbus-1/services/$service.service"
 
-# The compositor exposes an adjacent seam plus a gap at mixed DPRs.
-kscreen-doctor output.Virtual-0.position.0,0 \
-    output.Virtual-1.enable output.Virtual-1.position.800,0 output.Virtual-1.scale.1.5 \
-    output.Virtual-2.enable output.Virtual-2.position.1480,120 >"$evidence/configure.log" 2>&1
-kscreen-doctor -o >"$evidence/outputs.log"
-timeout 15s /usr/lib/qt6/bin/qmltestrunner -input "$repo/runtime/output-probe.qml" \
-    >"$evidence/qt-outputs.log" 2>&1
 python3 "$repo/runtime/probe-worldservice.py" --dense-seam >"$evidence/frames.log" 2>&1 &
 children+=("$!")
 for _ in {1..40}; do
@@ -119,7 +113,37 @@ for _ in {1..40}; do
 done
 [[ $(bus_call NameHasOwner "$service") == "(true,)" ]]
 
-plasmashell --no-respawn >"$evidence/plasmashell.log" 2>&1 &
+# Queue all three D-Bus messages before the receiver can dispatch any of them.
+timeout 25s /usr/lib/qt6/bin/qmltestrunner -input "$GC_SMOKE_ROOT/probes/installed-live-probe.qml" \
+    InstalledLiveWallpaper::test_fdBurstPaintsNewestCompleteFrame >"$evidence/fd-burst.log" 2>&1 &
+burst_timeout=$!
+children+=("$burst_timeout")
+for _ in {1..200}; do
+    grep -q 'READY FOR FD BURST' "$evidence/fd-burst.log" && break
+    kill -0 "$burst_timeout" 2>/dev/null || break
+    sleep .05
+done
+grep -q 'READY FOR FD BURST' "$evidence/fd-burst.log"
+burst_client=$(pgrep -P "$burst_timeout" -x qmltestrunner)
+kill -STOP "$burst_client"
+burst_status=0
+gdbus call --session --timeout 5 --dest "$service" --object-path "$world_path" \
+    --method "$interface.SendFdBurst" >"$evidence/fd-burst-send.log" || burst_status=$?
+kill -CONT "$burst_client"
+wait "$burst_timeout"
+[[ $burst_status == 0 ]]
+
+# The compositor exposes an adjacent seam plus a gap at mixed DPRs.
+kscreen-doctor output.Virtual-0.position.0,0 \
+    output.Virtual-1.enable output.Virtual-1.position.800,0 output.Virtual-1.scale.1.5 \
+    output.Virtual-2.enable output.Virtual-2.position.1480,120 >"$evidence/configure.log" 2>&1
+kscreen-doctor -o >"$evidence/outputs.log"
+timeout 15s /usr/lib/qt6/bin/qmltestrunner -input "$repo/runtime/output-probe.qml" \
+    >"$evidence/qt-outputs.log" 2>&1
+
+QT_MESSAGE_PATTERN='%{category}: %{message}' \
+    QT_LOGGING_RULES='galacticchaos.pacing.paint.debug=true' \
+    plasmashell --no-respawn >"$evidence/plasmashell.log" 2>&1 &
 children+=("$!")
 for _ in {1..80}; do
     if shell_call evaluateScript 'print(desktops().length)' 2>/dev/null | grep -q 3; then break; fi
@@ -133,11 +157,18 @@ done
 grep -q 'startup speed=.* applied' "$evidence/plasmashell.log"
 
 for phase in negative before during after gap; do
-    gdbus call --session --timeout 5 --dest "$service" --object-path "$world_path" \
-        --method "$interface.HoldFrame" "$phase"
-    # The shared Canvas uploads asynchronously after receiving the held frame.
-    sleep .2
+    held=$(gdbus call --session --timeout 5 --dest "$service" --object-path "$world_path" \
+        --method "$interface.HoldFrame" "$phase")
+    tick=$(sed -nE 's/^\(uint64 ([0-9]+),\)$/\1/p' <<<"$held")
+    [[ -n $tick ]]
     for screen in Virtual-0 Virtual-1 Virtual-2; do
+        # Grab only after this View finished painting the held publication.
+        paint="^galacticchaos.pacing.paint: [0-9]+ $screen $tick [0-9]+$"
+        for _ in {1..100}; do
+            grep -qE "$paint" "$evidence/plasmashell.log" && break
+            sleep .05
+        done
+        grep -qE "$paint" "$evidence/plasmashell.log"
         shot="$evidence/$phase-$screen.png"
         rm -f "$shot"
         for _ in {1..20}; do

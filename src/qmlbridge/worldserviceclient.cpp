@@ -1,5 +1,6 @@
 #include "worldserviceclient.h"
 #include "dbusdecode.h"
+#include "render/framepublication.h"
 #include "render/starpoints.h"
 #include "topology.h"
 
@@ -12,6 +13,7 @@
 #include <QDBusVariant>
 #include <QFile>
 #include <QGuiApplication>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QMetaObject>
 
@@ -60,11 +62,9 @@ QVariantMap WorldServiceClient::objectById(const QString &id) const
     return index == m_objectIndices.cend() ? QVariantMap{} : m_objects.at(*index).toMap();
 }
 
-QString WorldServiceClient::canvasObjectsJson() const
+QVariant WorldServiceClient::frame() const
 {
-    return m_canvasObjectsJson.isNull()
-        ? QString::fromUtf8(QJsonDocument::fromVariant(m_sceneObjects).toJson(QJsonDocument::Compact))
-        : m_canvasObjectsJson;
+    return m_frame.isEmpty() ? QVariant::fromValue(nullptr) : QVariant(m_frame);
 }
 
 void WorldServiceClient::setStatus(Status status)
@@ -100,14 +100,18 @@ void WorldServiceClient::setCursor(qulonglong cursor)
 
 void WorldServiceClient::clearObjects()
 {
-    if (m_objects.isEmpty() && !m_nativeStars) {
+    if (m_frame.isEmpty()) {
         return;
     }
+    const bool hadObjects = !m_objects.isEmpty() || m_nativeStars;
     m_objects.clear();
     m_objectIndices.clear();
     m_nativeStars = false;
     updateRenderFrame();
-    Q_EMIT objectsChanged();
+    m_frame.clear();
+    Q_EMIT frameChanged();
+    if (hadObjects)
+        Q_EMIT objectsChanged();
 }
 
 void WorldServiceClient::start()
@@ -506,7 +510,6 @@ void WorldServiceClient::onRestoreSpeedError(const QDBusError &error, const QDBu
 void WorldServiceClient::applySnapshot(const QVariantMap &snapshot)
 {
     QVariantList objects;
-    m_canvasObjectsJson.clear();
     if (snapshot.contains(QStringLiteral("packedObjects"))) {
         if (!readPackedObjects(snapshot.value(QStringLiteral("packedObjects")).toByteArray(), objects)) {
             requestSnapshot(QStringLiteral("Snapshot"));
@@ -533,6 +536,7 @@ void WorldServiceClient::applySnapshot(const QVariantMap &snapshot)
 
     setCursor(m_tick);
     setError(QString());
+    publishFrame();
     setStatus(Ready);
     Q_EMIT tickChanged();
     Q_EMIT elapsedUsecChanged();
@@ -590,6 +594,7 @@ void WorldServiceClient::applyDelta(qulonglong tick, qulonglong elapsedUsec,
     }
     if (modified) {
         updateRenderFrame();
+        publishFrame();
         Q_EMIT objectsChanged();
     }
 }
@@ -606,11 +611,22 @@ void WorldServiceClient::updateRenderFrame()
 {
     m_starPoints.clear();
     m_sceneObjects.clear();
-    m_canvasObjectsJson.clear();
     if (!m_nativeStars)
         return;
 
     gc::splitStarFrame(m_objects, m_starPoints, m_sceneObjects);
+}
+
+void WorldServiceClient::publishFrame(const QVariant &canvas)
+{
+    const auto canvasObjects = sceneObjects();
+    const auto points = m_nativeStars ? QVariant(m_starPoints) : QVariant();
+    if (m_status == Ready && gc::sameFrameContents(m_frame, canvasObjects, points))
+        return;
+
+    m_frame = gc::makeFramePublication(m_tick, canvas.isValid() ? canvas : QVariant(canvasObjects),
+                                       points);
+    Q_EMIT frameChanged();
 }
 
 void WorldServiceClient::onSnapshotReply(const QDBusMessage &message)
@@ -764,28 +780,34 @@ void WorldServiceClient::flushRenderFrame()
             file.unmap(data);
         }
     }
+    QVariant canvas;
     if (frame.file.isValid()) {
         const auto document = QJsonDocument::fromJson(frame.sceneJson);
         if (!document.isArray())
             return;
-        m_sceneObjects = document.toVariant().toList();
-        m_canvasObjectsJson = QString::fromUtf8(frame.sceneJson);
+        // Qt Quick materializes a QJsonArray as a JavaScript array. The
+        // paint layers traverse it repeatedly, so avoid converting each
+        // object's properties at every access through a QVariantList.
+        const auto objects = document.array();
+        canvas = objects;
+        m_sceneObjects = objects.toVariantList();
     } else {
         m_sceneObjects = gc::decodeObjectArray(QVariant::fromValue(frame.scene));
-        m_canvasObjectsJson.clear();
     }
     m_starPoints = std::move(frame.points);
     m_objects = m_sceneObjects;
     indexObjects();
-    finishLiveFrame(frame.tick, frame.elapsedUsec);
+    finishLiveFrame(frame.tick, frame.elapsedUsec, canvas);
 }
 
-void WorldServiceClient::finishLiveFrame(qulonglong tick, qulonglong elapsedUsec)
+void WorldServiceClient::finishLiveFrame(qulonglong tick, qulonglong elapsedUsec,
+                                         const QVariant &canvas)
 {
     m_tick = tick;
     m_elapsedUsec = elapsedUsec;
     setCursor(tick);
     Q_EMIT tickChanged();
     Q_EMIT elapsedUsecChanged();
+    publishFrame(canvas);
     Q_EMIT objectsChanged();
 }

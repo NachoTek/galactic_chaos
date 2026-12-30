@@ -21,6 +21,7 @@
 #include <QDBusInterface>
 #include <QDBusReply>
 #include <QDBusVariant>
+#include <QDBusVirtualObject>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QVariantList>
@@ -60,6 +61,118 @@ bool waitUntil(const std::function<bool()> &predicate, int timeoutMs)
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
     }
     return predicate();
+}
+
+class FrameFixture : public QDBusVirtualObject
+{
+public:
+    bool dense = false;
+
+    QString introspect(const QString &) const override { return {}; }
+
+    bool handleMessage(const QDBusMessage &request, const QDBusConnection &bus) override
+    {
+        if (request.member() == QStringLiteral("Get"))
+            return bus.send(request.createReply(QVariant::fromValue(QDBusVariant(1.0))));
+        if (request.member() != QStringLiteral("SnapshotRender")
+            && request.member() != QStringLiteral("Snapshot"))
+            return false;
+
+        QVariantMap snapshot{{QStringLiteral("tick"), 1ULL},
+                             {QStringLiteral("objects"), QVariantList{canvasObject(1)}}};
+        if (dense) {
+            snapshot.insert(QStringLiteral("nativeStars"), true);
+            snapshot.insert(QStringLiteral("starPoints"), QByteArray());
+        }
+        return bus.send(request.createReply(QVariant(snapshot)));
+    }
+
+    static QVariantMap canvasObject(int x)
+    {
+        return {{QStringLiteral("id"), QStringLiteral("fixture-star")},
+                {QStringLiteral("kind"), QStringLiteral("star")}, {QStringLiteral("x"), x}};
+    }
+};
+
+void checkFrameHandoff()
+{
+    auto sender = QDBusConnection::connectToBus(QDBusConnection::SessionBus,
+                                                QStringLiteral("frame-fixture"));
+    FrameFixture fixture;
+    const auto path = QString::fromLatin1(kPath);
+    const auto service = QString::fromLatin1(kService);
+    if (!sender.registerVirtualObject(path, &fixture) || !sender.registerService(service)) {
+        check(false, "registered deterministic World1 Frame fixture");
+        return;
+    }
+    auto send = [&](const QString &signal, qulonglong tick, const QVariantList &scene,
+                    const QVariant &points = {}) {
+        auto message = QDBusMessage::createSignal(path, QString::fromLatin1(kInterface), signal);
+        message << tick << (tick * 8333);
+        if (points.isValid())
+            message << points;
+        message << QVariant(scene);
+        check(sender.send(message), "sent fixture World1 update");
+    };
+
+    {
+        WorldServiceClient receiver;
+        receiver.setProperty("renderOnly", true);
+        QList<QVariantMap> published;
+        QObject::connect(&receiver, &WorldServiceClient::frameChanged,
+                         [&]() { published.append(receiver.frame().toMap()); });
+        receiver.start();
+        check(waitUntil([&]() { return receiver.status() == WorldServiceClient::Ready; }, 3000)
+                  && published.size() == 1
+                  && !published.constFirst().contains(QStringLiteral("starPoints")),
+              "ordinary wallpaper Snapshot publishes a Canvas-only Frame");
+        send(QStringLiteral("Delta"), 2, {});
+        check(waitUntil([&]() { return receiver.tick() == 2; }, 3000) && published.size() == 1
+                  && receiver.frame().toMap().value(QStringLiteral("tick")).toULongLong() == 1,
+              "tick-only Delta advances the clock without publishing a Frame");
+        send(QStringLiteral("Delta"), 3, {FrameFixture::canvasObject(3)});
+        check(waitUntil([&]() { return published.size() >= 2; }, 3000)
+                  && published.size() == 2
+                  && published.constLast().value(QStringLiteral("tick")).toULongLong() == 3
+                  && published.constLast().value(QStringLiteral("canvasObjects")).toList()
+                      == QVariantList{FrameFixture::canvasObject(3)},
+              "ordinary Delta publishes its tick together with the merged Canvas objects");
+    }
+
+    {
+        fixture.dense = true;
+        WorldServiceClient receiver;
+        receiver.setProperty("renderOnly", true);
+        QList<QVariantMap> published;
+        QObject::connect(&receiver, &WorldServiceClient::frameChanged,
+                         [&]() { published.append(receiver.frame().toMap()); });
+        receiver.start();
+        check(waitUntil([&]() { return receiver.status() == WorldServiceClient::Ready; }, 3000)
+                  && published.size() == 1
+                  && published.constFirst().contains(QStringLiteral("starPoints")),
+              "empty native Snapshot still publishes a native Frame");
+        const QByteArray newestPoints(48, '\0');
+        send(QStringLiteral("RenderFrame"), 2, {FrameFixture::canvasObject(2)}, QByteArray(24, '\0'));
+        send(QStringLiteral("RenderFrame"), 4, {FrameFixture::canvasObject(4)}, newestPoints);
+        send(QStringLiteral("RenderFrame"), 3, {FrameFixture::canvasObject(3)}, QByteArray());
+        // A round trip on each connection queues the entire burst before the
+        // receiver's main event loop is allowed to process any of it.
+        const auto barrier = QDBusMessage::createMethodCall(
+            QStringLiteral("org.freedesktop.DBus"), QStringLiteral("/org/freedesktop/DBus"),
+            QStringLiteral("org.freedesktop.DBus"), QStringLiteral("GetId"));
+        sender.call(barrier, QDBus::Block);
+        QDBusConnection::sessionBus().call(barrier, QDBus::Block);
+        check(waitUntil([&]() { return receiver.tick() == 4; }, 3000)
+                  && published.size() == 2
+                  && published.constLast().value(QStringLiteral("tick")).toULongLong() == 4
+                  && published.constLast().value(QStringLiteral("canvasObjects")).toList()
+                      == QVariantList{FrameFixture::canvasObject(4)}
+                  && published.constLast().value(QStringLiteral("starPoints")).toByteArray() == newestPoints,
+              "dense burst publishes only the newest complete Frame");
+    }
+
+    sender.unregisterService(service);
+    QDBusConnection::disconnectFromBus(QStringLiteral("frame-fixture"));
 }
 
 QVariantMap serviceSnapshot()
@@ -274,6 +387,7 @@ bool snapshotMatchesViewerSurvey(const QVariantMap &snapshot, const QVariantList
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
+    checkFrameHandoff();
 
     // The test client itself supplies topology through the real bridge.
     JsonTopologySource topologySource;
@@ -331,11 +445,22 @@ int main(int argc, char **argv)
     renderer.start();
     check(waitUntil([&]() { return renderer.status() == WorldServiceClient::Ready; }, 10000),
           "a wallpaper client joins the same dense World through its render Snapshot");
+    const QVariantMap initialFrame = renderer.frame().toMap();
+    check(initialFrame.value(QStringLiteral("tick")).toULongLong() == renderer.tick()
+              && initialFrame.value(QStringLiteral("canvasObjects")).toList() == renderer.sceneObjects()
+              && initialFrame.value(QStringLiteral("starPoints")).toByteArray() == renderer.starPoints()
+              && initialFrame.contains(QStringLiteral("starPoints")),
+          "the wallpaper Snapshot publishes one coherent native Frame");
     const auto renderTick = renderer.tick();
     check(waitUntil([&]() { return renderer.tick() > renderTick; }, 10000)
               && renderer.nativeStars() && !renderer.starPoints().isEmpty()
               && renderer.sceneObjects().size() < client.objects().size(),
           "the wallpaper receives live native points and the smaller Canvas scene");
+    const QVariantMap liveFrame = renderer.frame().toMap();
+    check(liveFrame.value(QStringLiteral("tick")).toULongLong() == renderer.tick()
+              && liveFrame.value(QStringLiteral("canvasObjects")).toList() == renderer.sceneObjects()
+              && liveFrame.value(QStringLiteral("starPoints")).toByteArray() == renderer.starPoints(),
+          "the live wallpaper Frame joins the Canvas scene, native points and tick");
     renderer.stop();
 
     const qint64 firstPid = servicePid();

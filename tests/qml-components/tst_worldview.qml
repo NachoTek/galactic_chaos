@@ -1,6 +1,7 @@
 import QtQuick
 import QtTest
 import "../../package/contents/ui/components"
+import "../../runtime/viewer" as Viewer
 import "fixtures.js" as Fx
 
 // WorldView — the one view module both hosts load: the wallpaper root
@@ -18,25 +19,70 @@ import "fixtures.js" as Fx
 //  - the projection of World coordinates through the view's offset into the
 //    shipped ComposedRenderer, and the placeholder until the scene is ready.
 //
-// The frame source is a double at the system boundary, behaving as the
-// shipped clients do: WorldServiceClient emits tickChanged BEFORE merging a
-// delta and objectsChanged once after; ViewerWorld emits objectsChanged once
-// per publish.
+// The source publishes a whole Frame. Its separate simulation clock can
+// advance without changing the most recent render publication.
 Item {
     id: host
     width: 700
     height: 480
     readonly property bool sceneReady: true
 
-    QtObject {
+    FrameSource {
         id: frames
-        property var objects: []
-        property int tick: 0
+    }
 
-        // One published frame: the tick advances first, then the objects.
-        function publish(list) {
-            ++tick
-            objects = list
+    component FrameSource: QtObject {
+        property var frame: null
+        property int tick: 0
+        property bool ready: true
+
+        function publish(canvasObjects, starPoints) {
+            const next = { canvasObjects: canvasObjects, tick: ++tick }
+            if (starPoints !== undefined)
+                next.starPoints = starPoints
+            frame = next
+        }
+    }
+
+    Component { id: publicationSource; FrameSource {} }
+
+    Component {
+        id: publicationView
+
+        WorldView {
+            width: 320
+            height: 240
+            hasView: true
+            autoQuality: false
+        }
+    }
+
+    SignalSpy {
+        id: paintedFrame
+        signalName: "scenePainted"
+    }
+
+    Component {
+        id: virtualOutput
+
+        Viewer.VirtualOutput {
+            width: 320
+            height: 240
+        }
+    }
+
+    Component {
+        id: recordingStarRenderer
+
+        Item {
+            objectName: "recordingStarRenderer"
+            property var points
+            property int updates: 0
+
+            function setFrame(starPoints, viewX, viewY) {
+                points = starPoints
+                ++updates
+            }
         }
     }
 
@@ -84,6 +130,113 @@ Item {
             view.height = 240
             view.viewX = 0
             view.viewY = 0
+        }
+
+        function test_ready_view_paints_the_latest_complete_frame() {
+            const source = createTemporaryObject(publicationSource, host)
+            const output = createTemporaryObject(publicationView, host, { frameSource: source })
+            verify(output !== null)
+            const scene = findChild(output, "composedRenderer")
+            paintedFrame.target = output
+            paintedFrame.clear()
+            source.publish([])
+            source.publish([Fx.star(1, 100, 100, 1, 1, 1, 1, 1)])
+            ++source.tick
+            compare(output.repaintCount, 0)
+
+            output.ready = true
+            tryCompare(paintedFrame, "count", 1)
+            compare(paintedFrame.signalArguments[0][0], 2)
+            compare(scene.starCount, 1)
+        }
+
+        function test_changed_dense_frame_paints_its_own_canvas_and_native_stars() {
+            const source = createTemporaryObject(publicationSource, host)
+            const output = createTemporaryObject(publicationView, host, {
+                frameSource: source, nativeStarComponent: recordingStarRenderer, ready: true
+            })
+            verify(output !== null)
+            const scene = findChild(output, "composedRenderer")
+            paintedFrame.target = output
+            paintedFrame.clear()
+            source.publish([], new Uint8Array([1]).buffer)
+            tryCompare(paintedFrame, "count", 1)
+            const stars = findChild(output, "recordingStarRenderer")
+            verify(stars !== null)
+            paintedFrame.clear()
+            const repaints = output.repaintCount
+            const updates = stars.updates
+
+            const canvas = [Fx.star(42, 100, 100, 1, 1, 1, 1, 1)]
+            source.publish(canvas, new Uint8Array([2, 3]).buffer)
+            ++source.tick
+            tryCompare(paintedFrame, "count", 1)
+            compare(paintedFrame.signalArguments[0][0], 2)
+            compare(scene.objects[0].id, "42")
+            compare(new Uint8Array(stars.points)[1], 3)
+            compare(stars.updates, updates + 1)
+            compare(output.repaintCount, repaints + 1)
+
+            source.publish(canvas, new ArrayBuffer(0))
+            compare(findChild(output, "recordingStarRenderer"), stars)
+            compare(stars.points.byteLength, 0)
+        }
+
+        function childWithMethod(item, method) {
+            for (let i = 0; i < item.children.length; ++i) {
+                const child = item.children[i]
+                if (typeof child[method] === "function")
+                    return child
+            }
+            return null
+        }
+
+        function test_virtual_output_paints_the_latest_frame_at_the_settled_drop() {
+            const source = createTemporaryObject(publicationSource, host)
+            source.publish([])
+            const output = createTemporaryObject(virtualOutput, host, { world: source })
+            verify(output !== null)
+            const worldView = findChild(output, "worldView")
+            const scene = findChild(output, "composedRenderer")
+            const meter = childWithMethod(scene, "sampleFrame")
+            const background = childWithMethod(scene, "repainted")
+            verify(meter !== null)
+            verify(background !== null)
+            // Drive the production hysteresis with deterministic frame times.
+            meter.running = false
+            meter.reset()
+            paintedFrame.target = worldView
+            paintedFrame.clear()
+            tryCompare(paintedFrame, "count", 1)
+            tryVerify(() => background.painted)
+            const repaints = worldView.repaintCount
+            const objectRevision = scene._objectRevision
+            const backgroundPaints = background.paintCount
+            paintedFrame.clear()
+
+            output.dragRequested.connect(function(x, y) { output.viewX = x })
+            output.dropRequested.connect(function() { output.viewX = 100 })
+            mousePress(output, 100, 100, Qt.LeftButton)
+            mouseMove(output, 140, 100)
+            verify(worldView.deferRepaint)
+            source.publish([])
+            source.publish([Fx.star(3, 400, 100, 1, 1, 1, 1, 1)])
+            compare(worldView.activeQuality, 0)
+            for (let i = 0; i < meter.windowSamples * meter.degradeWindows; ++i)
+                meter.sampleFrame(40)
+            compare(worldView.activeQuality, 1)
+            wait(100)
+            compare(worldView.repaintCount, repaints)
+            compare(scene._objectRevision, objectRevision)
+            compare(background.paintCount, backgroundPaints)
+            compare(paintedFrame.count, 0)
+
+            mouseRelease(output, 140, 100, Qt.LeftButton)
+            compare(worldView.repaintCount, repaints + 1)
+            tryCompare(paintedFrame, "count", 1)
+            compare(paintedFrame.signalArguments[0][0], 3)
+            compare(paintedFrame.signalArguments[0][1], 1)
+            compare(scene.starCount, 1)
         }
 
         function test_01_repaints_once_per_published_frame() {

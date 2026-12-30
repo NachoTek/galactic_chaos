@@ -6,9 +6,54 @@ Item {
     width: 800
     height: 600
 
+    SignalSpy { id: publications; signalName: "frameChanged" }
+    SignalSpy { id: paints; signalName: "scenePainted" }
+
     TestCase {
         name: "InstalledLiveWallpaper"
         when: windowShown
+
+        function test_fdBurstPaintsNewestCompleteFrame() {
+            const component = Qt.createComponent("../package/contents/ui/main.qml")
+            compare(component.status, Component.Ready, component.errorString())
+            const root = createTemporaryObject(component, host, {
+                width: host.width, height: host.height, qualityPin: 0
+            })
+            verify(root !== null)
+            const view = findChild(root, "worldView")
+            const source = view.frameSource
+            const scene = findChild(view, "composedRenderer")
+            paints.target = view
+            tryVerify(() => root.sceneReady && root.hasView, 15000)
+            tryVerify(() => paints.signalArguments.some(args => args[0] === 1))
+            compare(source.frame.tick, 1)
+            compare(source.frame.starPoints.byteLength, 0)
+            paints.clear()
+            publications.target = source
+            console.log("READY FOR FD BURST")
+
+            tryCompare(source, "tick", 4)
+            tryVerify(() => paints.signalArguments.some(args => args[0] === 4))
+            compare(publications.count, 1)
+            // Texture loading may repaint the initial snapshot while waiting.
+            verify(paints.signalArguments.every(args => args[0] === 1 || args[0] === 4))
+            compare(scene.sceneTick, 4)
+            compare(scene.objects[0].id, "burst-4")
+            compare(source.frame.starPoints.byteLength, 24)
+
+            const stars = findChild(view, "denseStarField")
+            verify(stars)
+            const image = grabImage(view)
+            verify(image.green(320, 240) > image.green(160, 240) + 40,
+                   "latest Canvas Star contributes pixels")
+            stars.visible = false
+            const canvasOnly = grabImage(view)
+            let nativePixel = false
+            for (let y = 159; y <= 161; ++y)
+                for (let x = 319; x <= 321; ++x)
+                    nativePixel = nativePixel || image.red(x, y) > canvasOnly.red(x, y) + 40
+            verify(nativePixel, "latest native Star contributes pixels")
+        }
 
         function test_renderFramesPaint() {
             const component = Qt.createComponent("../package/contents/ui/main.qml")
@@ -24,12 +69,27 @@ Item {
             verify(view.visible)
 
             // SnapshotRender alone cannot advance this tick or repaint the View.
-            const tick = source.tick
+            const tick = source.frame.tick
             const repaint = view.repaintCount
-            tryVerify(() => source.tick > tick && view.repaintCount > repaint, 15000)
-            verify(source.nativeStars && source.starPoints.byteLength > 0)
+            tryVerify(() => source.frame.tick > tick && view.repaintCount > repaint, 15000)
+            verify(source.frame.starPoints.byteLength > 0)
             tryVerify(() => findChild(view, "denseStarField") !== null)
             const stars = findChild(view, "denseStarField")
+
+            // The installed client continues to publish while the View waits.
+            // Releasing the View consumes the newest complete publication.
+            view.deferRepaint = true
+            const deferredTick = source.frame.tick
+            const deferredRepaints = view.repaintCount
+            tryVerify(() => source.frame.tick > deferredTick, 15000)
+            compare(scene.sceneTick, deferredTick)
+            compare(view.repaintCount, deferredRepaints)
+            view.deferRepaint = false
+            compare(view.repaintCount, deferredRepaints + 1)
+            compare(scene.sceneTick, source.frame.tick)
+            compare(scene.objects.length, source.frame.canvasObjects.length)
+            verify(scene.objects.length > 0)
+            compare(scene.objects[0].id, source.frame.canvasObjects[0].id)
 
             const nebula = scene.children.find(layer => layer.cloudTextures !== undefined)
             verify(nebula !== undefined)

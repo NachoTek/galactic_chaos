@@ -127,6 +127,15 @@ public Q_SLOTS:
         auto *world = new ViewerWorld(ViewerWorld::Mode::SingleWindow, engine);
         world->setVisualScene(galactic::VisualScene::Survey, 0);
         engine->rootContext()->setContextProperty(QStringLiteral("viewerWorld"), world);
+        // One Star in an orbit whose per-tick displacement is below the
+        // coordinate precision, and no changing Nebula or Galaxy visuals.
+        galactic::WorldConfig stillConfig;
+        stillConfig.density.maxStars = 1;
+        stillConfig.minCentralMass = stillConfig.maxCentralMass = 1e-36;
+        stillConfig.dust.dustPerLogicalPixelSquared = 0;
+        auto *stillWorld = new ViewerWorld(ViewerWorld::Mode::SingleWindow, stillConfig, engine);
+        stillWorld->setVisualScene(galactic::VisualScene::Survey, 0);
+        engine->rootContext()->setContextProperty(QStringLiteral("stillViewerWorld"), stillWorld);
         auto *capture = new ViewerCapture(engine);
         capture->setDirectory(capture_directory_.path());
         engine->rootContext()->setContextProperty(QStringLiteral("viewerCapture"), capture);

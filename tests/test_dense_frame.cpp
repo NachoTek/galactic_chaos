@@ -372,16 +372,17 @@ int main(int argc, char **argv)
         const quint64 serviceTick = render.value(QStringLiteral("tick")).toULongLong();
         CHECK(serviceTick == kCaptureTick);
         CHECK(render.value(QStringLiteral("nativeStars")).toBool());
-        CHECK(viewer.tick() == serviceTick);
+        const QVariantMap viewerFrame = viewer.property("frame").toMap();
+        CHECK(viewerFrame.value(QStringLiteral("tick")).toULongLong() == serviceTick);
 
-        const QByteArray viewerPoints = viewer.starPoints();
+        const QByteArray viewerPoints = viewerFrame.value(QStringLiteral("starPoints")).toByteArray();
         const QByteArray servicePoints =
             render.value(QStringLiteral("starPoints")).toByteArray();
         CHECK(!viewerPoints.isEmpty());
         CHECK(viewerPoints.size() % qsizetype(sizeof(gc::StarPoint)) == 0);
         CHECK(viewerPoints == servicePoints);
 
-        const QVariantList viewerObjects = viewer.objects();
+        const QVariantList viewerObjects = viewerFrame.value(QStringLiteral("canvasObjects")).toList();
         const QVariantList serviceObjects =
             render.value(QStringLiteral("objects")).toList();
         CHECK(!viewerObjects.isEmpty());
@@ -420,9 +421,20 @@ int main(int argc, char **argv)
         CHECK(shockFront(unpacked) == front);
         CHECK(firstObjectOfKind(unpacked, remnantKind) == ejecta);
 
+        int publications = 0;
+        QVariantMap steppedFrame;
+        const auto subscription = QObject::connect(&viewer, &ViewerWorld::frameChanged,
+            [&]() {
+                ++publications;
+                steppedFrame = viewer.property("frame").toMap();
+            });
         CHECK(viewer.stepOnce());
-        const QVariantList nextObjects = viewer.objects();
-        const QByteArray nextPoints = viewer.starPoints();
+        QObject::disconnect(subscription);
+        CHECK(publications == 1);
+        CHECK(steppedFrame.value(QStringLiteral("tick")).toULongLong() == kCaptureTick + 1);
+        const QVariantList nextObjects = steppedFrame.value(QStringLiteral("canvasObjects")).toList();
+        const QByteArray nextPoints = steppedFrame.value(QStringLiteral("starPoints")).toByteArray();
+        CHECK(nextPoints != viewerPoints);
         CHECK(shockFront(nextObjects).value(QStringLiteral("radius")).toDouble()
               > front.value(QStringLiteral("radius")).toDouble());
         CHECK(viewer.seekToTick(kCaptureTick));

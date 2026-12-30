@@ -58,16 +58,15 @@ class ViewerWorld : public QObject
     // During a drag this is the provisional geometry; save and regeneration
     // always use the committed geometry.
     Q_PROPERTY(QVariantList outputs READ outputs NOTIFY outputsChanged)
-    // The published render objects (RenderObject dictionaries), identical for
-    // every view — the layers clip to their own rectangle, exactly as with the
-    // service's published list.
+    // The render-ready Frame shared by all Views in this World. It contains
+    // Canvas objects, their tick, and native Star bytes when enabled.
+    Q_PROPERTY(QVariant frame READ frame NOTIFY frameChanged)
+    // Playback and capture consumers also observe the simulation clock.
     Q_PROPERTY(QVariantList objects READ objects NOTIFY objectsChanged)
     // Single-window object inspector snapshot: hasSelection, id, kind,
     // details (position, velocity, mass and kind-specific state), gone and
     // following. Selection identity includes the run and Cycle.
     Q_PROPERTY(QVariantMap objectInspector READ objectInspector NOTIFY inspectorChanged)
-    Q_PROPERTY(QByteArray starPoints READ starPoints NOTIFY objectsChanged)
-    Q_PROPERTY(bool nativeStars READ nativeStars NOTIFY statusChanged)
     Q_PROPERTY(int objectCount READ objectCount NOTIFY objectsChanged)
     // Snapshot of the published Frame's simulation counters: Cycle phase,
     // Star count, Galaxy count and remaining Cosmic dust. Refreshed in the
@@ -133,7 +132,8 @@ public:
 
     bool nativeStars() const;
     int objectCount() const { return objectCount_; }
-    QByteArray starPoints() const { return starPoints_; }
+    QByteArray starPoints() const;
+    QVariant frame() const;
     QVariantList outputs() const;
     QVariantList objects() const;
     QVariantMap objectInspector() const;
@@ -245,6 +245,7 @@ public:
 
 signals:
     void outputsChanged();
+    void frameChanged();
     void objectsChanged();
     void countersChanged();
     void statusChanged();
@@ -266,7 +267,7 @@ private:
     void scheduleRegen();
     void regenerate();
     void publish();
-    void renderFrame();
+    void renderFrame(bool newRun = false);
     void drainWorldEvents();
     void advanceSeek();
     void finishSeek(bool completed);
@@ -275,9 +276,8 @@ private:
     std::unique_ptr<galactic::Arrangement> arrangement_;
     bool started_ = false;
     bool paused_ = false;
-    QVariantList objects_;
+    QVariantMap frame_;
     QVariantMap counters_;
-    QByteArray starPoints_;
     int objectCount_ = 0;
     std::unique_ptr<ViewerObjectInspector> inspector_;
     quint64 runSerial_ = 0;

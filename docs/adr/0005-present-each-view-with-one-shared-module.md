@@ -19,10 +19,11 @@ Status: accepted
   retired: one unclipped frame serves every View. Clipping stays in the shell
   process, as ADR-0003 records; every wallpaper root is still a client that
   clips its own View.
-- **The wallpaper repaints once per published frame.** `WorldServiceClient`
-  emits `tickChanged` before merging a delta and `objectsChanged` after, and
-  the root used to repaint on both. The module repaints on `objectsChanged`
-  alone, so a tick that changes no object repaints nothing.
+- **Both hosts repaint from one Frame publication.** `frameChanged` delivers
+  the Canvas objects, their tick, and the native Star batch when present.
+  A clock advance without a render change keeps the previous Frame. A View
+  that was waiting for readiness or for a drag to end takes the latest Frame
+  when it resumes painting.
 - **A difference between hosts is an input, never a copy.** Readiness, the
   View's rectangle and the Viewer's drag deferral are properties the host
   sets. A behaviour that neither host expresses belongs in the module.
