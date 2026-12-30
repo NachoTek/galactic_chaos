@@ -88,7 +88,12 @@ Item {
 
     Connections {
         target: layer.textureCanvas
-        function onImageLoaded() { layer.textureCanvas.requestPaint() }
+        function onImageLoaded() {
+            if (layer.selfPainting)
+                layer.textureCanvas.requestPaint()
+            else
+                layer.textureReady()
+        }
     }
 
     Component.onCompleted: {
@@ -101,6 +106,7 @@ Item {
     }
     onSelfPaintingChanged: if (selfPainting) canvas.requestPaint()
 
+    signal textureReady()
     signal painted()
     // Paints performed; lets tests prove the Canvas paint path executed.
     property int paintCount: 0
@@ -394,7 +400,14 @@ Item {
             c.save()
             c.scale(zoom, zoom)
         }
-        var viewW = w / zoom, viewH = h / zoom
+        paintWorld(c, w / zoom, h / zoom)
+        if (zoom !== 1)
+            c.restore()
+    }
+
+    // Compose in World units relative to the View origin. The surface owner
+    // applies camera zoom and any raster scaling before calling this pass.
+    function paintWorld(c, viewW, viewH) {
         c.globalCompositeOperation = "lighter"
 
         var level = layer.qualityLevel
@@ -471,8 +484,6 @@ Item {
         }
 
         c.globalCompositeOperation = "source-over"
-        if (zoom !== 1)
-            c.restore()
         layer._gradientCount = gradients
         layer._texturedDrawCount = textures
         ++layer.paintCount

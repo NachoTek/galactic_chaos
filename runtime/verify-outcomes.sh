@@ -79,7 +79,7 @@ case "$lane" in
         ;;
     visual)
         ctest --test-dir "$build" --output-on-failure --no-tests=error --timeout 120 \
-            -R '^(installed-visual-smoke|render-(backgroundlayer|composition|composedrenderer|worldview|nebula-texture|nebula-procedural)|worldservice-(dense-frame-parity|seam))$'
+            -R '^(installed-visual-smoke|render-(backgroundlayer|composition|composedrenderer|worldview(-pixels)?|nebula-texture|nebula-procedural)|worldservice-(dense-frame-parity|seam))$'
         ;;
     viewer)
         xvfb-run -a -s '-screen 0 1600x1000x24' env QT_QPA_PLATFORM=xcb \

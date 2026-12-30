@@ -32,12 +32,13 @@ Item {
 
     // RenderObject-shaped dictionaries ({id, kind, x, y, radius, brightness,
     // r, g, b}) exactly as WorldServiceClient.objects publishes them.
-    property var objects: []
+    property var renderState: null
+    property var objects: renderState && renderState.frame ? renderState.frame.canvasObjects : []
     // World -> local view offset (subtracted from object coordinates).
-    property real viewX: 0
-    property real viewY: 0
+    property real viewX: renderState ? renderState.projection.x : 0
+    property real viewY: renderState ? renderState.projection.y : 0
     // Pixels per World unit; 1 keeps the wallpaper's original projection.
-    property real viewZoom: 1
+    property real viewZoom: renderState ? renderState.projection.zoom : 1
 
     // -1 = let FrameMeter decide (autoQuality applies); 0..2 = pinned level.
     property int qualityPin: -1
@@ -46,6 +47,8 @@ Item {
     property real objectPixelScale: 1
     property bool meterRunning: true
     property bool deferRepaint: false
+    property bool externallyManaged: false
+    signal invalidated(bool background)
     // Test/measurement seam: skip star painting while still counting.
     property bool paintEnabled: true
     // Measurement seam: repaint the object layers on every rendered frame.
@@ -64,12 +67,14 @@ Item {
     readonly property int blackHoleCount: masses.blackHoleCount
 
     signal objectsPainted()
-    property double sceneTick: -1
+    property double sceneTick: renderState && renderState.frame ? renderState.frame.tick : -1
+    signal framePainted(var state, int quality)
+    readonly property int submittedQuality: _submittedQuality
     // Dense scenes skip the diagnostic Canvas counts on every refresh.
     property bool countObjectsOnRefresh: sceneTick < 0
     signal scenePainted(double tick, int quality)
     property int _objectRevision: 0
-    property int _paintQuality: 0
+    property int _submittedQuality: 0
 
     // Repaint the object layers after a published frame. The background
     // is static per size/quality, so it is not repainted per tick.
@@ -79,7 +84,7 @@ Item {
     // frame cost more in surface churn (clear + 8 MB texture upload each) than
     // in drawing; one surface in the same draw order is one upload.
     function refresh() {
-        _paintQuality = activeQuality
+        _submittedQuality = activeQuality
         ++_objectRevision
         if (countObjectsOnRefresh) {
             nebula.refresh()
@@ -96,12 +101,24 @@ Item {
     onQualityPinChanged: if (qualityPin >= 0) meter.setQuality(qualityPin)
     Component.onCompleted: if (qualityPin >= 0) meter.setQuality(qualityPin)
     // A quality change alters how every object is drawn; one repaint.
-    onActiveQualityChanged: if (!deferRepaint) refresh()
+    onActiveQualityChanged: invalidate(true)
+
+    function invalidate(background) {
+        if (externallyManaged) {
+            invalidated(background)
+        } else if (!deferRepaint) {
+            refresh()
+            if (background)
+                repaintBackground()
+        }
+    }
 
     BackgroundLayer {
         id: background
+        autoRepaint: !comp.externallyManaged
+        deferRepaint: comp.deferRepaint
         anchors.fill: parent
-        qualityLevel: comp._paintQuality
+        qualityLevel: comp._submittedQuality
         viewX: comp.viewX
         viewY: comp.viewY
         viewZoom: comp.viewZoom
@@ -110,12 +127,13 @@ Item {
     NebulaLayer {
         id: nebula
         textureCanvas: objectSurface
+        onTextureReady: comp.invalidate(false)
         anchors.fill: parent
         objects: comp.objects
         viewX: comp.viewX
         viewY: comp.viewY
         viewZoom: comp.viewZoom
-        qualityLevel: comp.activeQuality
+        qualityLevel: comp._submittedQuality
         selfPainting: false
     }
 
@@ -126,7 +144,7 @@ Item {
         viewX: comp.viewX
         viewY: comp.viewY
         viewZoom: comp.viewZoom
-        qualityLevel: comp.activeQuality
+        qualityLevel: comp._submittedQuality
         voidColor: background.bottomColor
         selfPainting: false
     }
@@ -138,7 +156,7 @@ Item {
         viewX: comp.viewX
         viewY: comp.viewY
         viewZoom: comp.viewZoom
-        qualityLevel: comp.activeQuality
+        qualityLevel: comp._submittedQuality
         paintEnabled: comp.paintEnabled
         selfPainting: false
     }
@@ -151,31 +169,42 @@ Item {
         property int paintRevision: -1
         property double paintedTick: -1
         property int paintedQuality: 0
+        property var paintedState: null
         width: comp.width * comp.objectPixelScale
         height: comp.height * comp.objectPixelScale
         transformOrigin: Item.TopLeft
         scale: 1 / comp.objectPixelScale
         smooth: true
         renderStrategy: Canvas.Cooperative
-        onWidthChanged: requestPaint()
-        onHeightChanged: requestPaint()
+        onWidthChanged: if (!comp.externallyManaged) requestPaint()
+        onHeightChanged: if (!comp.externallyManaged) requestPaint()
 
         onPaint: {
             // Canvas can wake for a queued repaint or a texture load during a drag.
             if (comp.deferRepaint) {
                 paintRevision = -1
                 paintedTick = -1
+                paintedState = null
                 return
             }
-            var c = getContext("2d")
+            const state = comp.renderState
+            const tick = comp.sceneTick
+            const quality = comp._submittedQuality
+            const revision = comp._objectRevision
+            const c = getContext("2d")
             c.reset()
-            c.scale(comp.objectPixelScale, comp.objectPixelScale)
-            nebula.paintContent(c, comp.width, comp.height)
-            masses.paintContent(c, comp.width, comp.height)
-            stars.paintContent(c, comp.width, comp.height)
-            paintRevision = comp._objectRevision
-            paintedTick = comp.sceneTick
-            paintedQuality = comp.activeQuality
+            const zoom = comp.viewZoom
+            const rasterZoom = comp.objectPixelScale * zoom
+            const worldWidth = comp.width / zoom
+            const worldHeight = comp.height / zoom
+            c.scale(rasterZoom, rasterZoom)
+            nebula.paintWorld(c, worldWidth, worldHeight)
+            masses.paintWorld(c, worldWidth, worldHeight)
+            stars.paintWorld(c, worldWidth, worldHeight)
+            paintRevision = revision
+            paintedTick = tick
+            paintedQuality = quality
+            paintedState = state
         }
 
         // A newer request may already be pending when the texture is ready.
@@ -186,6 +215,8 @@ Item {
                 comp.objectsPainted()
             if (paintedTick >= 0)
                 comp.scenePainted(paintedTick, paintedQuality)
+            if (paintedState && paintedState.frame)
+                comp.framePainted(paintedState, paintedQuality)
         }
     }
 

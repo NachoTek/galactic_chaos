@@ -1,5 +1,6 @@
 #include "core/visualscene.h"
 #include "render/nebulatexture.h"
+#include "render/densestarfield.h"
 #include "viewer_capture.h"
 #include "viewerworld.h"
 
@@ -12,9 +13,57 @@
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QVariantMap>
+#include <QVector>
 #include <QtQuickTest>
 
 #include <cmath>
+
+// Observe every QML submission while exercising the production scene graph item.
+class ObservedDenseStarField : public DenseStarField
+{
+    Q_OBJECT
+
+public:
+    using DenseStarField::DenseStarField;
+
+    Q_INVOKABLE void setFrame(const QByteArray &points, qreal x, qreal y,
+                              qreal zoom, qreal width, qreal height)
+    {
+        DenseStarField::setFrame(points, x, y, zoom, width, height);
+        submittedPoints_ = points;
+        submittedHistory_.push_back(points);
+        emit frameSubmitted(x, y, zoom, width, height);
+    }
+
+    Q_INVOKABLE bool hasStarPointsFrom(ViewerWorld *world) const
+    {
+        return submittedPoints_ == world->starPoints();
+    }
+
+    Q_INVOKABLE void clearSubmittedHistory()
+    {
+        submittedHistory_.clear();
+    }
+
+    Q_INVOKABLE void rememberStarPointsFrom(ViewerWorld *world)
+    {
+        rememberedPoints_ = world->starPoints();
+    }
+
+    Q_INVOKABLE bool submittedStarPointsMatchRemembered(int index) const
+    {
+        return index >= 0 && index < submittedHistory_.size()
+            && submittedHistory_.at(index) == rememberedPoints_;
+    }
+
+Q_SIGNALS:
+    void frameSubmitted(qreal x, qreal y, qreal zoom, qreal width, qreal height);
+
+private:
+    QByteArray submittedPoints_;
+    QByteArray rememberedPoints_;
+    QVector<QByteArray> submittedHistory_;
+};
 
 // Test-only file/image inspection seam for the QML Single-window capture test.
 // The production Viewer never exposes file reading or pixel comparison to QML.
@@ -26,6 +75,14 @@ public:
     explicit ViewerTestSupport(QObject *parent = nullptr)
         : QObject(parent)
     {
+    }
+
+    Q_INVOKABLE QByteArray starPoint(double x, double y, double radius, double red,
+                                     double green, double blue) const
+    {
+        QByteArray points;
+        gc::appendStarPoint(points, x, y, radius, 1.0, red, green, blue);
+        return points;
     }
 
     Q_INVOKABLE bool fileExists(const QString &path) const
@@ -122,12 +179,15 @@ public:
 public Q_SLOTS:
     void qmlEngineAvailable(QQmlEngine *engine)
     {
+        qmlRegisterType<ObservedDenseStarField>("GalacticChaos.Viewer", 1, 0, "DenseStarField");
         engine->addImageProvider(QStringLiteral("galacticchaos-nebula"),
                                  new gc::NebulaTextureProvider);
         const auto mode = qEnvironmentVariableIsSet("GC_TEST_VIEWER_ARRANGEMENT")
             ? ViewerWorld::Mode::Arrangement : ViewerWorld::Mode::SingleWindow;
         auto *world = new ViewerWorld(mode, engine);
-        world->setVisualScene(galactic::VisualScene::Survey, 0);
+        const int density = qEnvironmentVariableIsSet("GC_TEST_VIEWER_DENSE_ARRANGEMENT")
+            ? galactic::kNativeStarDensity : 0;
+        world->setVisualScene(galactic::VisualScene::Survey, density);
         engine->rootContext()->setContextProperty(QStringLiteral("viewerWorld"), world);
         // One Star in an orbit whose per-tick displacement is below the
         // coordinate precision, and no changing Nebula or Galaxy visuals.

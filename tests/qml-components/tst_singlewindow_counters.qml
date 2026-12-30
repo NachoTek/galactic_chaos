@@ -40,9 +40,7 @@ Item {
         function init() {
             view.width = 640
             view.height = 480
-            view.zoom = 1.0
-            view.centerX = 960
-            view.centerY = 540
+            view.setCamera(960, 540, 1.0)
             view.resetView(false)
         }
 

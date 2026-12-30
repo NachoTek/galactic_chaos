@@ -1,4 +1,5 @@
 import QtQuick
+import "../../package/contents/ui/components/ViewProjection.js" as Projection
 
 // SingleWindowCapture — F12 saves one paused Frame as annotated.png and
 // clean.png plus shared metadata.json (runtime/viewer/README.md, #63).
@@ -17,9 +18,11 @@ Item {
 
     property var world: null
     property Item captureScene: null
-    property real viewCenterX: 0
-    property real viewCenterY: 0
-    property real viewZoom: 1
+    property Item worldView: null
+    property var projection: null
+    property var paintedState: null
+    property int paintedQuality: -1
+    property var waitingSnapshot: null
     property int qualityPin: -1
     property bool interactionBlocked: false
 
@@ -39,16 +42,46 @@ Item {
     // Any relevant change while a grab is in flight invalidates it even if
     // the value is restored before the asynchronous callback arrives.
     function noteRelevantChange() {
-        if (busy)
+        if (waitingSnapshot) {
+            waitingSnapshot = null
+            paintTimeout.stop()
+            busy = false
+            fail("The Frame or View changed during capture")
+        } else if (busy) {
             pendingChangeSerial += 1
+        }
     }
 
     onWorldChanged: noteRelevantChange()
     onCaptureSceneChanged: noteRelevantChange()
-    onViewCenterXChanged: noteRelevantChange()
-    onViewCenterYChanged: noteRelevantChange()
-    onViewZoomChanged: noteRelevantChange()
+    onProjectionChanged: noteRelevantChange()
     onQualityPinChanged: noteRelevantChange()
+
+    Connections {
+        target: capture.worldView
+        function onFramePainted(state, quality) {
+            capture.paintedState = state
+            capture.paintedQuality = quality
+            if (capture.waitingSnapshot && capture.paintMatches())
+                capture.grab(capture.waitingSnapshot)
+        }
+    }
+
+    Timer {
+        id: paintTimeout
+        interval: 5000
+        onTriggered: {
+            capture.waitingSnapshot = null
+            capture.busy = false
+            capture.fail("Scene did not finish painting")
+        }
+    }
+
+    function paintMatches() {
+        return paintedState && paintedState.projection === projection
+                && paintedState.frame === worldView.publishedFrame
+                && (qualityPin < 0 || paintedQuality === qualityPin)
+    }
 
     Connections {
         target: capture.world
@@ -94,9 +127,7 @@ Item {
             sceneName: world.sceneName,
             density: world.density,
             speed: world.speed,
-            centerX: viewCenterX,
-            centerY: viewCenterY,
-            zoom: viewZoom,
+            projection: projection,
             width: captureScene.width,
             height: captureScene.height,
             hostWidth: parent ? parent.width : captureScene.width,
@@ -118,9 +149,7 @@ Item {
             && world.sceneName === snapshot.sceneName
             && world.density === snapshot.density
             && world.speed === snapshot.speed
-            && viewCenterX === snapshot.centerX
-            && viewCenterY === snapshot.centerY
-            && viewZoom === snapshot.zoom
+            && projection === snapshot.projection
             && captureScene.width === snapshot.width
             && captureScene.height === snapshot.height
             && hostWidth === snapshot.hostWidth
@@ -144,7 +173,8 @@ Item {
             fail("Pause the run before capturing")
             return false
         }
-        if (!captureScene || captureScene.width <= 0 || captureScene.height <= 0) {
+        if (!worldView || !projection || !captureScene
+                || captureScene.width <= 0 || captureScene.height <= 0) {
             fail("Scene is not ready")
             return false
         }
@@ -154,18 +184,34 @@ Item {
         }
 
         const snapshot = captureSnapshot()
+        busy = true
+        statusText = "Capturing..."
+        if (paintMatches())
+            return grab(snapshot)
+
+        waitingSnapshot = snapshot
+        paintTimeout.restart()
+        return true
+    }
+
+    // Start the grab after Canvas completes the projection already submitted
+    // to both render paths. A grab then samples the composed scene graph.
+    function grab(snapshot) {
+        waitingSnapshot = null
+        paintTimeout.stop()
         const changeSerial = pendingChangeSerial
-        const plan = controller.beginCapture(world, viewCenterX, viewCenterY,
-                                              viewZoom, captureScene.width,
-                                              captureScene.height, qualityPin)
+        const framing = paintedState.projection
+        const center = Projection.worldPoint(framing, framing.width * 0.5, framing.height * 0.5)
+        const plan = controller.beginCapture(world, center.x, center.y,
+                                             framing.zoom, framing.width,
+                                             framing.height, qualityPin)
         if (!plan || plan.ok !== true) {
+            busy = false
             fail(plan && plan.error ? plan.error : "Capture failed to start")
             return false
         }
 
-        busy = true
         pendingDirectory = plan.directory
-        statusText = "Capturing..."
         const requested = captureScene.grabToImage(function(result) {
             if (!result) {
                 controller.cancelCapture(plan.directory)

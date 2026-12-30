@@ -42,15 +42,17 @@ after replacing it. The value is either null or a complete Frame containing
 `canvasObjects` in World coordinates and their `tick`. A native Frame also
 includes `starPoints`, a binary Star batch. An empty batch still selects the
 native renderer. The host supplies that renderer as `nativeStarComponent`,
-whose item accepts `setFrame(starPoints, viewX, viewY)` and may expose
-`viewZoom`. WorldView holds the displayed Frame during a drag and takes the
-latest publication when repaints resume. It also defers quality-driven
-Canvas paints during the drag.
+whose item accepts `setFrame(starPoints, viewX, viewY, zoom, width, height)`.
+Width and height are the logical clip size. Canvas raster scale is separate
+from camera zoom. WorldView coalesces invalidations into one Frame and
+projection for both paths, and holds that state during a drag. When Canvas
+completes a paint, `framePainted(state, quality)` identifies the Frame and
+projection used for that paint.
 
 ## Layers
 
-Call `refresh()` on each layer when a new frame arrives; layers do not animate
-themselves. `WorldView` does this once per published frame. `viewX` / `viewY`
+Layers do not animate themselves. `WorldView` refreshes the composed layers
+when it commits the latest Frame or a change to the View. `viewX` / `viewY`
 are subtracted from object coordinates (World → view). Whether a body is drawn
 is decided by one rule, `ViewClip.js`: its drawn extent must intersect the
 view, so a body straddling the seam between two views is drawn on both. Every

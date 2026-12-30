@@ -9,10 +9,18 @@ Item {
     property real viewY: 0
     // Pixels per World unit; 1 is the wallpaper's original projection.
     property real viewZoom: 1
-    readonly property real clockSeconds: DeepFieldClock.seconds
+    property bool paused: false
+    property real clockSeconds: 0
     readonly property int tileSize: 2048
 
     clip: true
+
+    // Keep the last sampled phase while a View holds its rendered content.
+    Binding on clockSeconds {
+        when: !field.paused
+        value: DeepFieldClock.seconds
+        restoreMode: Binding.RestoreNone
+    }
 
     // All Views use the same phase in World coordinates.
     // Positive modulo keeps the field continuous left of the World origin.

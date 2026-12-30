@@ -53,9 +53,7 @@ Item {
             }
             view.width = 640
             view.height = 480
-            view.zoom = 1.0
-            view.centerX = 960
-            view.centerY = 540
+            view.setCamera(960, 540, 1.0)
             view.resetView(false)
             view.qualityPin = 0
             viewerWorld.speed = 1.0
@@ -85,9 +83,7 @@ Item {
             testRoot.height = 480
             view.width = 640
             view.height = 480
-            view.zoom = 1.0
-            view.centerX = 960
-            view.centerY = 540
+            view.setCamera(960, 540, 1.0)
             view.qualityPin = 0
             viewerWorld.pause()
             verify(stepTo(tick))
@@ -157,9 +153,7 @@ Item {
             compare(viewerWorld.tick, 7)
             compare(viewerWorld.paused, true)
 
-            view.zoom = 1.5
-            view.centerX = 980.5
-            view.centerY = 520.25
+            view.setCamera(980.5, 520.25, 1.5)
             view.qualityPin = 0
 
             // The shared scene surface excludes overlays: WorldView lives
@@ -274,9 +268,7 @@ Item {
             var seedText = "9007199254740993"
             verify(viewerWorld.setSeedFromText(seedText))
             verify(stepTo(3))
-            view.zoom = 2.0
-            view.centerX = 1000.25
-            view.centerY = 500.5
+            view.setCamera(1000.25, 500.5, 2.0)
             wait(40)
             var objectsAtCapture = JSON.stringify(viewerWorld.objects)
             verify(objectsAtCapture.length > 2)
@@ -295,15 +287,32 @@ Item {
             verify(viewerWorld.setSeedFromText(meta.seedText))
             var targetTick = parseInt(meta.tickText, 10)
             verify(stepTo(targetTick))
-            view.centerX = meta.view.centerX
-            view.centerY = meta.view.centerY
-            view.zoom = meta.view.zoom
+            view.setCamera(meta.view.centerX, meta.view.centerY, meta.view.zoom)
             compare(viewerWorld.tick, meta.tick)
             compare(viewerWorld.seedText, meta.seedText)
             compare(JSON.stringify(viewerWorld.objects), objectsAtCapture,
                     "seed, scene, density and exact tick reproduce the Frame")
             fuzzyCompare(view.viewX, meta.view.originX, 1e-9)
             fuzzyCompare(view.viewY, meta.view.originY, 1e-9)
+        }
+
+        function test_capture_immediately_after_zoom_matches_settled_view() {
+            // Capture from the same event turn as the camera update, before
+            // the View has had a chance to paint its new projection.
+            prepareCaptureFixture()
+            view.zoomAt(170, 130, 1.5)
+            var capture = captureNow()
+            var immediate = capture.lastCaptureDirectory
+            var meta = viewerTest.readJson(immediate + "/metadata.json")
+            compare(meta.view.zoom, 1.5)
+            fuzzyCompare(meta.view.centerX, 910, 1e-9)
+            fuzzyCompare(meta.view.centerY, 503.3333333333333, 1e-9)
+            compare(meta.tick, 3)
+
+            wait(50)
+            capture = captureNow()
+            compare(viewerTest.differingPixels(immediate + "/clean.png",
+                        capture.lastCaptureDirectory + "/clean.png", 0, 0, 640, 480), 0)
         }
 
         function test_03_capture_rejects_a_seek_in_flight() {
@@ -329,10 +338,10 @@ Item {
                 verify(viewerWorld.stepOnce())
             })
             checkAsyncMutation("View center", function() {
-                view.centerX += 25
+                view.centerOn(view.centerX + 25, view.centerY)
             })
             checkAsyncMutation("View zoom", function() {
-                view.zoom = 1.5
+                view.setCamera(view.centerX, view.centerY, 1.5)
             })
             checkAsyncMutation("View resize", function() {
                 testRoot.width = 600
@@ -347,14 +356,14 @@ Item {
 
         function test_05_async_grab_rejects_mutations_that_return_before_completion() {
             checkAsyncRoundTripMutation("View center", function() {
-                view.centerX += 25
+                view.centerOn(view.centerX + 25, view.centerY)
             }, function() {
-                view.centerX -= 25
+                view.centerOn(view.centerX - 25, view.centerY)
             })
             checkAsyncRoundTripMutation("View zoom", function() {
-                view.zoom = 1.5
+                view.setCamera(view.centerX, view.centerY, 1.5)
             }, function() {
-                view.zoom = 1.0
+                view.setCamera(view.centerX, view.centerY, 1.0)
             })
             checkAsyncRoundTripMutation("View resize", function() {
                 testRoot.width = 600

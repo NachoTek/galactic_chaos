@@ -1,5 +1,5 @@
 import QtQuick
-import "SingleWindowView.js" as ViewMath
+import "../../package/contents/ui/components/ViewProjection.js" as Projection
 
 // Single-window object inspector (Forgejo #61).
 //
@@ -59,13 +59,12 @@ Item {
     function handleViewClick(px, py) {
         if (!open || !world || !viewHost || !viewHost.world)
             return
-        const zoom = viewHost.zoom
-        if (!(zoom > 0))
+        const projection = viewHost.displayedProjection
+        if (!projection)
             return
-        const point = ViewMath.worldPoint(viewHost.centerX, viewHost.centerY, zoom,
-                                          viewHost.width, viewHost.height, px, py)
+        const point = Projection.worldPoint(projection, px, py)
         if (world.selectObjectAt)
-            world.selectObjectAt(point.x, point.y, 12.0 / zoom)
+            world.selectObjectAt(point.x, point.y, 12.0 / projection.zoom)
     }
 
     // Keep the camera centred on the followed object; only the View centre
@@ -82,10 +81,7 @@ Item {
         if (typeof x !== "number" || typeof y !== "number"
                 || !isFinite(x) || !isFinite(y))
             return
-        if (viewHost.stopResetAnimation)
-            viewHost.stopResetAnimation()
-        viewHost.centerX = x
-        viewHost.centerY = y
+        viewHost.centerOn(x, y)
     }
 
     function formatNumber(value) {

@@ -9,6 +9,10 @@ TestCase {
     property var canvas
     property var content
 
+    SignalSpy { id: nativeSubmissions; signalName: "frameSubmitted" }
+    SignalSpy { id: framePaints; signalName: "framePainted" }
+    SignalSpy { id: worldGenerations; signalName: "statusChanged" }
+
     function init() {
         verify(viewerWorld.setOutputs([square("V1", 0)]))
         var component = Qt.createComponent("../../runtime/viewer/viewer.qml")
@@ -143,6 +147,139 @@ TestCase {
 
         verify(!tile.dragging)
         compare([win.outputs[0].x, win.outputs[0].y], [100, 30])
+    }
+
+    function test_drag_holds_rendered_output_until_geometry_settles_data() {
+        return [{ tag: "cancel", cancel: true, settledX: 0 },
+                { tag: "drop", cancel: false, settledX: 200 }]
+    }
+
+    function saveItemImage(item, name) {
+        const path = viewerCapture.directory + "/" + name + ".png"
+        let saved = false
+        verify(item.grabToImage(result => { saved = result.saveToFile(path) }))
+        tryVerify(() => saved, 3000, "saved " + name)
+        return path
+    }
+
+    function test_drag_holds_rendered_output_until_geometry_settles(data) {
+        if (viewerWorld.frame.starPoints === undefined)
+            skip("The dense Arrangement graphics test runs under Xvfb/OpenGL")
+
+        viewerWorld.pause()
+        worldGenerations.target = viewerWorld
+        worldGenerations.clear()
+        verify(viewerWorld.setOutputs([square("V1", 0), square("V2", 1200)]))
+        verify(viewerWorld.setSeedFromText("8"))
+        tryCompare(worldGenerations, "count", 1)
+        for (let i = 0; i < 90; ++i)
+            verify(viewerWorld.stepOnce())
+
+        const tile = tiles()[0]
+        const output = findChild(tile, "worldView")
+        tile.qualityPin = 0
+        framePaints.target = output
+        framePaints.clear()
+        const heldTick = viewerWorld.frame.tick
+        tryVerify(() => framePaints.signalArguments.some(args => args[0].frame.tick === heldTick))
+        const nativeField = findChild(output, "denseStarField")
+        verify(nativeField !== null && viewerWorld.frame.starPoints.byteLength > 0)
+        verify(viewerWorld.frame.canvasObjects.length > 0)
+        nativeSubmissions.target = nativeField
+        verify(nativeSubmissions.valid)
+        verify(nativeField.hasStarPointsFrom(viewerWorld))
+        nativeSubmissions.clear()
+        nativeField.clearSubmittedHistory()
+        const field = findChild(output, "deepField")
+        verify(field !== null)
+        const background = field.parent
+        tryVerify(() => background.painted)
+        worldGenerations.clear()
+        win.applyZoom(0.5 / win.zoom, 100, 100)
+        const grab = tile.mapToItem(canvas, 300, 350)
+        mousePress(canvas, grab.x, grab.y, Qt.LeftButton)
+        verify(tile.dragging)
+        const heldImage = saveItemImage(output, data.tag + "-held")
+        const heldStars = saveItemImage(nativeField, data.tag + "-held-stars")
+        const objectRequests = output.repaintCount
+        const backgroundRequests = output.backgroundRepaintCount
+        const backgroundPaints = background.paintCount
+        framePaints.clear()
+
+        viewerWorld.resume()
+        const previews = [120, 300, 600]
+        for (const x of previews) {
+            mouseMove(canvas, grab.x + x / 2, grab.y)
+            compare(tile.x, x)
+            const previousTick = viewerWorld.frame.tick
+            tryVerify(() => viewerWorld.frame.tick > previousTick, 3000, "published a changed complete Frame")
+        }
+        tile.qualityPin = 2
+        compare(output.activeQuality, 2)
+        wait(320)
+        const previewImage = saveItemImage(output, data.tag + "-preview")
+        const previewStars = saveItemImage(nativeField, data.tag + "-preview-stars")
+        compare(worldGenerations.count, 0)
+        compare(framePaints.count, 0)
+        compare(nativeSubmissions.count, 0)
+        compare(output.repaintCount, objectRequests)
+        compare(output.backgroundRepaintCount, backgroundRequests)
+        compare(background.paintCount, backgroundPaints)
+        compare(viewerTest.differingPixels(heldStars, previewStars, 0, 0, 1000, 1000), 0,
+                "native Stars hold their pixels while moving")
+        compare(viewerTest.differingPixels(heldImage, previewImage, 0, 0, 1000, 1000), 0,
+                "the composed tile holds its pixels while moving")
+
+        viewerWorld.pause()
+        const latestTick = viewerWorld.frame.tick
+        nativeField.rememberStarPointsFrom(viewerWorld)
+        verify(!nativeField.hasStarPointsFrom(viewerWorld),
+               "the held and latest native payloads differ")
+        verify(latestTick > heldTick)
+        if (data.cancel) {
+            mouseClick(canvas, grab.x + 300, grab.y, Qt.RightButton)
+            verify(!tile.dragging)
+            compare(tile.x, 0)
+        }
+        mouseRelease(canvas, grab.x + 300, grab.y, Qt.LeftButton)
+        verify(!tile.dragging)
+        compare(tile.x, data.settledX)
+        // Drop only schedules the 250 ms regeneration debounce. Assert the
+        // catch-up commit and first paint before slow image grabs can let the
+        // debounce fire and publish a new Frame on a slow software renderer.
+        compare(worldGenerations.count, 0)
+        compare(viewerWorld.frame.tick, latestTick)
+        tryVerify(() => nativeSubmissions.count >= 1, 3000,
+                  "submitted native frame after release")
+        compare(nativeSubmissions.count, 1)
+        const [x, y, zoom, width, height] = nativeSubmissions.signalArguments[0]
+        compare([x, y, zoom, width, height], [data.settledX, 0, 1, 1000, 1000])
+        verify(nativeField.submittedStarPointsMatchRemembered(0),
+               "submitted the newest native payload")
+        compare(output.repaintCount, objectRequests + 1)
+        compare(output.backgroundRepaintCount, backgroundRequests + 1)
+        tryVerify(() => framePaints.count >= 1, 3000, "painted catch-up frame")
+        const [paint, quality] = framePaints.signalArguments[0]
+        compare(paint.frame.tick, latestTick)
+        compare(paint.projection, { x: data.settledX, y: 0, width: 1000, height: 1000, zoom: 1 })
+        compare(quality, 2)
+        tryCompare(background, "paintCount", backgroundPaints + 1)
+        const releasedStars = saveItemImage(nativeField, data.tag + "-released-stars")
+        verify(viewerTest.differingPixels(heldStars, releasedStars, 0, 0, 1000, 1000) > 0,
+               "native Stars catch up after release")
+        console.log(data.tag, "previews", previews, "held tick", heldTick, "painted tick",
+                    paint.frame.tick, "settled x", paint.projection.x, "quality", quality,
+                    "native submissions", nativeSubmissions.count, "newest payload matched")
+
+        if (data.cancel) {
+            viewerWorld.resume()
+            tryVerify(() => viewerWorld.tick > latestTick)
+            wait(320)
+            compare(worldGenerations.count, 0)
+        } else {
+            tryCompare(worldGenerations, "count", 1)
+            compare(viewerWorld.tick, 0)
+        }
     }
 
     function test_middle_drag_over_tile_tracks_each_pointer_sample() {

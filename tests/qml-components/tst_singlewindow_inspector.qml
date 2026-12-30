@@ -1,7 +1,6 @@
 import QtQuick
 import QtTest
 import "../../runtime/viewer"
-import "../../runtime/viewer/SingleWindowView.js" as ViewMath
 
 // Single-window object inspector (Forgejo #61).
 //
@@ -38,7 +37,11 @@ Item {
         property real viewY: centerY - height / (2 * zoom)
         property bool seedEntryOpen: false
         property int resetStops: 0
-        function stopResetAnimation() { resetStops += 1 }
+        function centerOn(x, y) {
+            resetStops += 1
+            centerX = x
+            centerY = y
+        }
     }
 
     QtObject {
@@ -70,9 +73,7 @@ Item {
             viewerWorld.setSeed(24301)
             view.width = 640
             view.height = 480
-            view.zoom = 1.0
-            view.centerX = 960
-            view.centerY = 540
+            view.setCamera(960, 540, 1.0)
             view.resetView(false)
             if (viewerWorld.objectInspector.hasSelection)
                 viewerWorld.clearInspectedObject()
@@ -111,9 +112,8 @@ Item {
             var star = visibleStar()
             verify(star !== null, "World has a Star to inspect")
             view.stopResetAnimation()
-            view.zoom = 1.0
-            view.centerX = star.x
-            view.centerY = star.y
+            view.setCamera(star.x, star.y, 1.0)
+            tryVerify(function() { return view.displayedProjection === view.projection })
             mouseClick(view, view.width / 2, view.height / 2, Qt.LeftButton)
             tryVerify(function() {
                 return viewerWorld.objectInspector.hasSelection === true
@@ -185,9 +185,7 @@ Item {
             openInspector()
             var star = selectStarByClick()
             var zoom = 1.5
-            view.zoom = zoom
-            view.centerX = 240
-            view.centerY = 180
+            view.setCamera(240, 180, zoom)
             view.forceActiveFocus()
             keyClick(Qt.Key_F)
             tryVerify(function() { return viewerWorld.objectInspector.following === true }, 500,

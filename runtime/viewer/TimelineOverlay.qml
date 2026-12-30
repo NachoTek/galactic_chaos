@@ -210,10 +210,7 @@ Item {
         // follow first so a later publish cannot pull the View away again.
         if (world && typeof world.setObjectFollow === "function")
             world.setObjectFollow(false)
-        if (viewHost.stopResetAnimation)
-            viewHost.stopResetAnimation()
-        viewHost.centerX = x
-        viewHost.centerY = y
+        viewHost.centerOn(x, y)
         return true
     }
 

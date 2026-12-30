@@ -79,17 +79,20 @@ Item {
             // The installed client continues to publish while the View waits.
             // Releasing the View consumes the newest complete publication.
             view.deferRepaint = true
-            const deferredTick = source.frame.tick
+            const deferredTick = scene.sceneTick
             const deferredRepaints = view.repaintCount
             tryVerify(() => source.frame.tick > deferredTick, 15000)
             compare(scene.sceneTick, deferredTick)
             compare(view.repaintCount, deferredRepaints)
+            const releaseFrame = source.frame
             view.deferRepaint = false
-            compare(view.repaintCount, deferredRepaints + 1)
-            compare(scene.sceneTick, source.frame.tick)
-            compare(scene.objects.length, source.frame.canvasObjects.length)
-            verify(scene.objects.length > 0)
-            compare(scene.objects[0].id, source.frame.canvasObjects[0].id)
+            tryVerify(() => view.repaintCount > deferredRepaints)
+            verify(scene.sceneTick >= releaseFrame.tick)
+            if (scene.sceneTick === releaseFrame.tick) {
+                compare(scene.objects.length, releaseFrame.canvasObjects.length)
+                verify(scene.objects.length > 0)
+                compare(scene.objects[0].id, releaseFrame.canvasObjects[0].id)
+            }
 
             const nebula = scene.children.find(layer => layer.cloudTextures !== undefined)
             verify(nebula !== undefined)

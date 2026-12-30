@@ -1,5 +1,6 @@
 import QtQuick
 import "SingleWindowView.js" as ViewMath
+import "../../package/contents/ui/components/ViewProjection.js" as Projection
 
 // SingleWindowView — one View of the running World filling the window
 // (runtime/viewer/README.md, ADR-0005, ADR-0007).
@@ -28,16 +29,19 @@ Item {
     property int qualityPin: -1
 
     // The View: World point at the window centre, and pixels per World unit.
-    property real zoom: 1.0
-    property real centerX: 960.0
-    property real centerY: 540.0
+    property var _camera: ({ centerX: 960, centerY: 540, zoom: 1 })
+    readonly property real zoom: _camera.zoom
+    readonly property real centerX: _camera.centerX
+    readonly property real centerY: _camera.centerY
+    readonly property var projection: Projection.centered(_camera, width, height)
+    readonly property var displayedProjection: worldView.committedProjection
     // The centre of the reference area used to generate the World.
     property real homeCenterX: 960.0
     property real homeCenterY: 540.0
 
     readonly property bool ready: world !== null && world.ready === true
-    readonly property real viewX: centerX - width / (2.0 * zoom)
-    readonly property real viewY: centerY - height / (2.0 * zoom)
+    readonly property real viewX: projection.x
+    readonly property real viewY: projection.y
     readonly property bool animatingReset: resetAnimation.running
     readonly property bool paused: world !== null && world.paused === true
     readonly property bool seeking: world !== null && world.seeking === true
@@ -66,8 +70,7 @@ Item {
         var home = world ? world.singleWindowHome : Qt.point(960, 540)
         homeCenterX = home.x
         homeCenterY = home.y
-        centerX = home.x
-        centerY = home.y
+        setCamera(home.x, home.y, zoom)
         forceActiveFocus()
     }
 
@@ -198,23 +201,33 @@ Item {
         world.speed = ViewMath.clampSpeed(world.speed * factor)
     }
 
-    // Zoom about a window pixel; preserves the World point under it.
-    function zoomAt(px, py, factor) {
-        stopResetAnimation()
-        var next = ViewMath.zoomed(centerX, centerY, zoom, width, height, px, py, factor)
-        centerX = next.centerX
-        centerY = next.centerY
-        zoom = next.zoom
+    function setCamera(x, y, scale) {
+        if (x !== centerX || y !== centerY || scale !== zoom)
+            _camera = { centerX: x, centerY: y, zoom: scale }
     }
 
-    // Middle-drag pan: deltas are window pixels.
+    function centerOn(x, y) {
+        stopResetAnimation()
+        setCamera(x, y, zoom)
+    }
+
+    // Use the pending projection so multiple input events in one turn compose.
+    function zoomAt(px, py, factor) {
+        stopResetAnimation()
+        const nextZoom = ViewMath.clampZoom(zoom * factor)
+        if (nextZoom === zoom)
+            return
+        const anchor = Projection.worldPoint(projection, px, py)
+        setCamera(anchor.x + (width * 0.5 - px) / nextZoom,
+                  anchor.y + (height * 0.5 - py) / nextZoom, nextZoom)
+    }
+
     function panBy(dx, dy) {
         if (dx === 0 && dy === 0)
             return
         stopResetAnimation()
-        var next = ViewMath.panned(centerX, centerY, zoom, dx, dy)
-        centerX = next.centerX
-        centerY = next.centerY
+        const center = Projection.worldPoint(projection, width * 0.5 - dx, height * 0.5 - dy)
+        setCamera(center.x, center.y, zoom)
     }
 
     function handleWheel(deltaY, modifiers, px, py) {
@@ -236,21 +249,15 @@ Item {
     function resetView(animated) {
         resetAnimation.stop()
         if (animated === false) {
-            zoom = 1.0
-            centerX = homeCenterX
-            centerY = homeCenterY
+            setCamera(homeCenterX, homeCenterY, 1)
             return
         }
         if (Math.abs(zoom - 1.0) < 1.0e-9
                 && Math.abs(centerX - homeCenterX) < 1.0e-9
                 && Math.abs(centerY - homeCenterY) < 1.0e-9)
             return
-        zoomAnim.from = zoom
-        zoomAnim.to = 1.0
-        centerXAnim.from = centerX
-        centerXAnim.to = homeCenterX
-        centerYAnim.from = centerY
-        centerYAnim.to = homeCenterY
+        resetStart = _camera
+        resetProgress = 0
         resetAnimation.restart()
     }
 
@@ -300,6 +307,7 @@ Item {
             viewX: view.viewX
             viewY: view.viewY
             viewZoom: view.zoom
+            projection: view.projection
             qualityPin: view.qualityPin
         }
     }
@@ -357,9 +365,8 @@ Item {
         objectName: "singleWindowCapture"
         world: view.world
         captureScene: sceneSurface
-        viewCenterX: view.centerX
-        viewCenterY: view.centerY
-        viewZoom: view.zoom
+        worldView: worldView
+        projection: view.projection
         qualityPin: view.qualityPin
         interactionBlocked: view.seedEntryOpen
     }
@@ -503,29 +510,26 @@ Item {
         viewHost: view
     }
 
-    ParallelAnimation {
+    property var resetStart
+    property real resetProgress: 0
+
+    onResetProgressChanged: {
+        if (resetProgress === 0)
+            return
+        const remaining = 1 - resetProgress
+        setCamera(homeCenterX + (resetStart.centerX - homeCenterX) * remaining,
+                  homeCenterY + (resetStart.centerY - homeCenterY) * remaining,
+                  1 + (resetStart.zoom - 1) * remaining)
+    }
+
+    NumberAnimation {
         id: resetAnimation
         objectName: "resetAnimation"
-        NumberAnimation {
-            id: zoomAnim
-            target: view
-            property: "zoom"
-            duration: 220
-            easing.type: Easing.OutCubic
-        }
-        NumberAnimation {
-            id: centerXAnim
-            target: view
-            property: "centerX"
-            duration: 220
-            easing.type: Easing.OutCubic
-        }
-        NumberAnimation {
-            id: centerYAnim
-            target: view
-            property: "centerY"
-            duration: 220
-            easing.type: Easing.OutCubic
-        }
+        target: view
+        property: "resetProgress"
+        from: 0
+        to: 1
+        duration: 220
+        easing.type: Easing.OutCubic
     }
 }

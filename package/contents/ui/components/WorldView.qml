@@ -1,30 +1,8 @@
 import QtQuick
+import "ViewProjection.js" as Projection
 
-// WorldView — what one display shows of the World (GLOSSARY.md "View").
-//
-// Both hosts load this one module: the wallpaper root
-// (package/contents/ui/main.qml) and the Viewer's Virtual output
-// (runtime/viewer/VirtualOutput.qml). A host supplies the frame source,
-// says when the scene is ready and where the view sits; everything else
-// about the display lives here (ADR-0005):
-//
-//  - the projection: the view's World origin (viewX/viewY) is subtracted
-//    from every object, so the layers work in this view's local pixels, and
-//    viewZoom scales the projection inside this item's fixed pixel size;
-//  - the clip: each layer draws a body when its drawn extent intersects
-//    this item's rectangle (ViewClip.js) — a body straddling a seam is
-//    drawn on both displays;
-//  - the placeholder painter, shown while the scene is not ready;
-//  - the repaint discipline:
-//      * one object refresh per frameChanged. A clock update alone does
-//        not request a repaint;
-//      * the background is static per size/quality: a size change repaints
-//        it with the objects, an offset change (the view moved inside the
-//        same World) repaints the objects alone;
-//      * nothing is painted before the scene is ready or without a view —
-//        never a fallback to the World origin;
-//      * while `deferRepaint` is set, publishes and offset changes are
-//        skipped; clearing it repaints the final state once.
+// The Viewer and wallpaper share this View. Both render paths use the
+// same committed Frame and projection, including the logical clip size.
 
 Item {
     id: view
@@ -48,6 +26,9 @@ Item {
     // Single-window View varies this while the item keeps its window size; the
     // wallpaper and the Viewer's Arrangement stay at 1.
     property real viewZoom: 1
+    property var projection: Projection.create(viewX, viewY, width, height, viewZoom)
+    readonly property var publishedFrame: frameSource ? (frameSource.frame ?? null) : null
+    readonly property var committedProjection: _viewCurrent ? _renderState.projection : null
     // Defer object repaints. While set, a published frame or an offset
     // change does not repaint; clearing it repaints the final state once.
     // The Viewer sets it while an output is dragged.
@@ -59,16 +40,20 @@ Item {
     property real nativeObjectPixelScale: 1
 
     property bool _completed: false
-    property var _displayedFrame: null
-    readonly property bool usesNativeStars: _displayedFrame !== null && _displayedFrame.starPoints !== undefined
+    property bool _committing: false
+    property bool _backgroundPending: false
+    property bool _viewCurrent: false
+    property var _renderState: null
+    readonly property bool usesNativeStars: _renderState !== null && _renderState.frame !== null
+                                            && _renderState.frame.starPoints !== undefined
+    readonly property bool canRender: ready && hasView && width > 0 && height > 0
 
     readonly property int activeQuality: scene.activeQuality
     signal objectsPainted()
     signal scenePainted(double tick, int quality)
+    // The exact Frame and logical projection consumed by the completed paint.
+    signal framePainted(var state, int quality)
 
-    // Repaints requested since creation, and placeholder paints. Test seams,
-    // like the layers' paintCount: they let a test prove the repaint
-    // discipline.
     readonly property int repaintCount: _repaintCount
     property int _repaintCount: 0
     readonly property int backgroundRepaintCount: _backgroundRepaintCount
@@ -76,59 +61,68 @@ Item {
     readonly property int placeholderPaintCount: _placeholderPaintCount
     property int _placeholderPaintCount: 0
 
-    // Size changes alter the background (static per size/quality); offset
-    // changes only shift the projection of the same World.
-    onWidthChanged: repaintAll()
-    onHeightChanged: repaintAll()
-    onViewXChanged: refresh()
-    onViewYChanged: refresh()
-    onViewZoomChanged: refresh()
-    onHasViewChanged: repaintAll()
-    onReadyChanged: {
-        if (ready)
-            repaintAll()
-        else
-            placeholder.requestPaint()
+    onWidthChanged: invalidate(true)
+    onHeightChanged: invalidate(true)
+    onProjectionChanged: invalidate(false)
+    onCanRenderChanged: {
+        if (!canRender)
+            _viewCurrent = false
+        invalidate(true)
     }
-    onDeferRepaintChanged: if (!deferRepaint) repaintAll()
-    onFrameSourceChanged: refresh()
+    onReadyChanged: if (!ready) placeholder.requestPaint()
+    onDeferRepaintChanged: if (!deferRepaint) invalidate(true)
+    onFrameSourceChanged: invalidate(false)
+    onNativeStarComponentChanged: invalidate(false)
+    onNativeObjectPixelScaleChanged: invalidate(false)
     Component.onCompleted: {
-        // The renderer's layer bindings must be initialized before the first
-        // publication is installed, including when the host starts ready.
         _completed = true
-        repaintAll()
+        invalidate(true)
     }
 
     Connections {
         target: view.frameSource
-        function onFrameChanged() { view.refresh() }
+        function onFrameChanged() { view.invalidate(false) }
     }
 
-    // Repaint the object layers: after a published frame, or when only the
-    // view's offset moved.
-    function refresh() {
-        if (!_completed || !ready || !hasView || deferRepaint)
+    function invalidate(background) {
+        _backgroundPending = _backgroundPending || background
+        if (_completed && canRender && !deferRepaint)
+            Qt.callLater(commit)
+    }
+
+    function resolveNativeStarComponent() { return nativeStarComponent }
+
+    // Sample the Frame and geometry together after the host's current updates
+    // settle. While deferred, both paths keep the previous commit.
+    function commit() {
+        if (!canRender || deferRepaint)
             return
-        // Hold the publication used by both renderers until the next refresh.
-        // In particular, incoming publications cannot change the displayed
-        // Canvas data or tick while an output is being dragged.
-        const previousBatch = starBatch.item
-        _displayedFrame = frameSource ? frameSource.frame : null
+
+        const background = _backgroundPending
+        _backgroundPending = false
+        _committing = true
+        const frame = publishedFrame
+        _renderState = {
+            frame: frame,
+            projection: view.projection,
+            nativeStarComponent: frame && frame.starPoints !== undefined ? resolveNativeStarComponent() : null,
+            nativeObjectPixelScale: nativeObjectPixelScale
+        }
+
+        const projection = _renderState.projection
+        if (starBatch.item && usesNativeStars) {
+            starBatch.item.setFrame(_renderState.frame.starPoints, projection.x, projection.y,
+                                    projection.zoom, projection.width, projection.height)
+        }
+        _viewCurrent = true
         ++_repaintCount
+        const qualityChanged = scene.submittedQuality !== scene.activeQuality
         scene.refresh()
-        // A newly loaded batch has already synchronized in onLoaded.
-        if (starBatch.item === previousBatch)
-            starBatch.sync()
-    }
-
-    // Repaint the background with the objects: the view's size, readiness
-    // or rectangle changed, or deferred repaints were released.
-    function repaintAll() {
-        if (!_completed || !ready || !hasView || deferRepaint)
-            return
-        ++_backgroundRepaintCount
-        scene.repaintBackground()
-        refresh()
+        if (background || qualityChanged) {
+            ++_backgroundRepaintCount
+            scene.repaintBackground()
+        }
+        _committing = false
     }
 
     // Placeholder while the scene is not ready. Unchanged from the original
@@ -172,46 +166,44 @@ Item {
         }
     }
 
-    // The shipped composition (#15). Visibility enforces the two rendering
-    // rules: placeholder until ready, and nothing at all without a view
-    // (never the World origin). Never self-animated: this module repaints it.
-    ComposedRenderer {
-        id: scene
-        objectName: "composedRenderer"
-        anchors.fill: parent
-        visible: view.ready && view.hasView
-        objects: view._displayedFrame ? view._displayedFrame.canvasObjects : []
-        viewX: view.viewX
-        viewY: view.viewY
-        viewZoom: view.viewZoom
-        autoQuality: view.autoQuality
-        // Dense scenes use diffuse starlight even at the automatic fallback.
-        maxAutoQuality: starBatch.active ? 1 : 2
-        objectPixelScale: starBatch.active ? view.nativeObjectPixelScale : 1
-        qualityPin: view.qualityPin
-        meterRunning: view.autoQuality
-        deferRepaint: view.deferRepaint
-        driveFrames: false
-        onObjectsPainted: view.objectsPainted()
-        sceneTick: view._displayedFrame ? view._displayedFrame.tick : -1
-        countObjectsOnRefresh: !starBatch.active
-        onScenePainted: (tick, quality) => view.scenePainted(tick, quality)
-    }
-
-    Loader {
-        id: starBatch
-        anchors.fill: parent
+    // Both surfaces and their clip use the last committed logical size.
+    Item {
+        width: view._renderState ? view._renderState.projection.width : 0
+        height: view._renderState ? view._renderState.projection.height : 0
+        visible: view.canRender && view._viewCurrent
         clip: true
-        active: view.ready && view.hasView && view.usesNativeStars
-        sourceComponent: view.nativeStarComponent
-        onLoaded: sync()
 
-        function sync() {
-            if (!item || !view.usesNativeStars)
-                return
-            if (item.viewZoom !== undefined)
-                item.viewZoom = view.viewZoom
-            item.setFrame(view._displayedFrame.starPoints, view.viewX, view.viewY)
+        ComposedRenderer {
+            id: scene
+            objectName: "composedRenderer"
+            anchors.fill: parent
+            renderState: view._renderState
+            externallyManaged: true
+            autoQuality: view.autoQuality
+            maxAutoQuality: view.usesNativeStars ? 1 : 2
+            objectPixelScale: view.usesNativeStars ? view._renderState.nativeObjectPixelScale : 1
+            qualityPin: view.qualityPin
+            meterRunning: view.autoQuality
+            deferRepaint: view.deferRepaint || !view.canRender
+            countObjectsOnRefresh: !view.usesNativeStars
+            onObjectsPainted: view.objectsPainted()
+            onScenePainted: (tick, quality) => view.scenePainted(tick, quality)
+            onFramePainted: (state, quality) => view.framePainted(state, quality)
+            onInvalidated: background => {
+                if (!view._committing)
+                    view.invalidate(background)
+            }
+        }
+
+        Loader {
+            id: starBatch
+            anchors.fill: parent
+            active: view.usesNativeStars
+            sourceComponent: view._renderState ? view._renderState.nativeStarComponent : null
+            onLoaded: {
+                if (!view._committing)
+                    view.invalidate(false)
+            }
         }
     }
 }

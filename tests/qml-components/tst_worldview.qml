@@ -78,9 +78,11 @@ Item {
             objectName: "recordingStarRenderer"
             property var points
             property int updates: 0
+            property var projection
 
-            function setFrame(starPoints, viewX, viewY) {
+            function setFrame(starPoints, viewX, viewY, zoom, width, height) {
                 points = starPoints
+                projection = { x: viewX, y: viewY, zoom: zoom, width: width, height: height }
                 ++updates
             }
         }
@@ -147,7 +149,7 @@ Item {
             output.ready = true
             tryCompare(paintedFrame, "count", 1)
             compare(paintedFrame.signalArguments[0][0], 2)
-            compare(scene.starCount, 1)
+            tryCompare(scene, "starCount", 1)
         }
 
         function test_changed_dense_frame_paints_its_own_canvas_and_native_stars() {
@@ -179,7 +181,42 @@ Item {
 
             source.publish(canvas, new ArrayBuffer(0))
             compare(findChild(output, "recordingStarRenderer"), stars)
-            compare(stars.points.byteLength, 0)
+            tryVerify(() => stars.points.byteLength === 0)
+            source.publish(canvas)
+            tryVerify(() => findChild(output, "recordingStarRenderer") === null)
+        }
+
+        function test_compound_geometry_commits_once_with_the_latest_frame() {
+            const source = createTemporaryObject(publicationSource, host)
+            source.publish([], new Uint8Array([1]).buffer)
+            const output = createTemporaryObject(publicationView, host, {
+                frameSource: source, nativeStarComponent: recordingStarRenderer, ready: true
+            })
+            paintedFrame.target = output
+            paintedFrame.clear()
+            tryCompare(paintedFrame, "count", 1)
+            const stars = findChild(output, "recordingStarRenderer")
+            verify(stars !== null)
+            const updates = stars.updates
+            const repaints = output.repaintCount
+            const backgrounds = output.backgroundRepaintCount
+            paintedFrame.clear()
+
+            output.viewX = -40
+            output.viewY = 20
+            output.viewZoom = 2
+            output.width = 360
+            source.publish([], new Uint8Array([2]).buffer)
+            source.publish([], new Uint8Array([3]).buffer)
+            ++source.tick
+
+            tryCompare(paintedFrame, "count", 1)
+            compare(output.repaintCount, repaints + 1)
+            compare(output.backgroundRepaintCount, backgrounds + 1)
+            compare(stars.updates, updates + 1)
+            compare(new Uint8Array(stars.points)[0], 3)
+            compare(stars.projection, { x: -40, y: 20, zoom: 2, width: 360, height: 240 })
+            compare(paintedFrame.signalArguments[0][0], 3)
         }
 
         function childWithMethod(item, method) {
@@ -232,25 +269,32 @@ Item {
             compare(paintedFrame.count, 0)
 
             mouseRelease(output, 140, 100, Qt.LeftButton)
-            compare(worldView.repaintCount, repaints + 1)
+            tryCompare(worldView, "repaintCount", repaints + 1)
             tryCompare(paintedFrame, "count", 1)
             compare(paintedFrame.signalArguments[0][0], 3)
             compare(paintedFrame.signalArguments[0][1], 1)
-            compare(scene.starCount, 1)
+            tryCompare(scene, "starCount", 1)
+        }
+
+        function makeReady() {
+            const before = view.repaintCount
+            view.ready = true
+            tryCompare(view, "repaintCount", before + 1)
         }
 
         function test_01_repaints_once_per_published_frame() {
-            view.ready = true
+            makeReady()
             var before = view.repaintCount
             frames.publish(Fx.stars())
-            compare(view.repaintCount, before + 1)
+            tryCompare(view, "repaintCount", before + 1)
         }
 
         function test_02_a_tick_that_changes_no_object_does_not_repaint() {
             // An empty delta advances the tick only; nothing drawn depends on it.
-            view.ready = true
+            makeReady()
             var before = view.repaintCount
             frames.tick += 1
+            wait(50)
             compare(view.repaintCount, before)
         }
 
@@ -281,45 +325,51 @@ Item {
             var repaints = view.repaintCount
             var backgrounds = view.backgroundRepaintCount
             view.ready = true
-            compare(view.repaintCount, repaints + 1)
+            tryCompare(view, "repaintCount", repaints + 1)
             compare(view.backgroundRepaintCount, backgrounds + 1)
         }
 
         function test_06_a_size_change_repaints_the_background_with_the_objects() {
-            view.ready = true
+            makeReady()
             var repaints = view.repaintCount
             var backgrounds = view.backgroundRepaintCount
             view.width = 640
-            compare(view.backgroundRepaintCount, backgrounds + 1)
-            compare(view.repaintCount, repaints + 1)
+            tryCompare(view, "backgroundRepaintCount", backgrounds + 1)
+            tryCompare(view, "repaintCount", repaints + 1)
         }
 
         function test_07_an_offset_change_repaints_the_objects_not_the_background() {
             // The view moved inside the same World: the same objects, projected
             // differently. The background does not depend on the offset.
-            view.ready = true
+            makeReady()
             var repaints = view.repaintCount
             var backgrounds = view.backgroundRepaintCount
             view.viewX = 100
-            compare(view.repaintCount, repaints + 1)
+            tryCompare(view, "repaintCount", repaints + 1)
             compare(view.backgroundRepaintCount, backgrounds)
         }
 
         function test_08_gaining_a_view_repaints_the_background_with_the_objects() {
             // The wallpaper root's output arrives after the scene is Ready.
-            view.ready = true
+            makeReady()
             view.hasView = false
+            frames.publish([Fx.star(8, 100, 100, 1, 1, 1, 1, 1)])
+            const newest = frames.tick
+            paintedFrame.target = view
+            paintedFrame.clear()
             var repaints = view.repaintCount
             var backgrounds = view.backgroundRepaintCount
             view.hasView = true
-            compare(view.repaintCount, repaints + 1)
+            tryCompare(view, "repaintCount", repaints + 1)
             compare(view.backgroundRepaintCount, backgrounds + 1)
+            tryCompare(paintedFrame, "count", 1)
+            compare(paintedFrame.signalArguments[0][0], newest)
         }
 
         function test_09_a_deferred_repaint_is_skipped_then_released_once() {
             // The Viewer drags an output: every repaint meanwhile is judder, and
             // the release catches the content up to the final state.
-            view.ready = true
+            makeReady()
             view.deferRepaint = true
             var repaints = view.repaintCount
             var backgrounds = view.backgroundRepaintCount
@@ -327,7 +377,7 @@ Item {
             view.viewX = 40
             compare(view.repaintCount, repaints, "nothing while deferred")
             view.deferRepaint = false
-            compare(view.repaintCount, repaints + 1, "one object repaint on release")
+            tryCompare(view, "repaintCount", repaints + 1)
             compare(view.backgroundRepaintCount, backgrounds + 1,
                     "one background repaint on release")
         }
@@ -340,7 +390,7 @@ Item {
             view.ready = true
             verify(!scene.visible, "never a fallback to the World origin")
             view.hasView = true
-            verify(scene.visible)
+            tryCompare(scene, "visible", true)
         }
 
         function test_11_projects_world_coordinates_through_the_view_offset() {
@@ -349,9 +399,9 @@ Item {
             var scene = findChild(view, "composedRenderer")
             view.ready = true
             frames.publish([ Fx.star(1, 350, 100, 1.0, 1.0, 1, 1, 1) ])
-            compare(scene.starCount, 0)
+            tryCompare(scene, "starCount", 0)
             view.viewX = 40
-            compare(scene.starCount, 1)
+            tryCompare(scene, "starCount", 1)
         }
 
         function test_12_the_placeholder_paints_until_the_scene_is_ready() {

@@ -198,17 +198,21 @@ Item {
     // owns the surface: this layer's own, or the composition's merged object
     // surface (#29). Draw order and the additive composite stay the layer's.
     function paintContent(c, w, h) {
-        if (!paintEnabled)
-            return
-        // With a zoom, draw World-unit coordinates through a scaled context;
-        // clip counts the visible World rectangle size / zoom. A recording
-        // context without a scale stays on the zoom-1 path.
         var zoom = (layer.viewZoom !== 1 && typeof c.scale === "function") ? layer.viewZoom : 1
         if (zoom !== 1) {
             c.save()
             c.scale(zoom, zoom)
         }
-        var viewW = w / zoom, viewH = h / zoom
+        paintWorld(c, w / zoom, h / zoom)
+        if (zoom !== 1)
+            c.restore()
+    }
+
+    // Compose in World units relative to the View origin. The surface owner
+    // applies camera zoom and any raster scaling before calling this pass.
+    function paintWorld(c, viewW, viewH) {
+        if (!paintEnabled)
+            return
         c.globalCompositeOperation = "lighter"
 
         var scale = layer.effectiveScale
@@ -278,8 +282,6 @@ Item {
 
         c.globalAlpha = 1
         c.globalCompositeOperation = "source-over"
-        if (zoom !== 1)
-            c.restore()
         ++layer.paintCount
         layer.painted()
     }

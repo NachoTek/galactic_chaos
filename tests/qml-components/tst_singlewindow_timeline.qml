@@ -33,7 +33,11 @@ Item {
         property bool seedEntryOpen: false
         property bool seekEntryOpen: false
         property int resetStops: 0
-        function stopResetAnimation() { resetStops += 1 }
+        function centerOn(x, y) {
+            resetStops += 1
+            centerX = x
+            centerY = y
+        }
     }
 
     QtObject {
@@ -148,9 +152,7 @@ Item {
             fakeHost.resetStops = 0
             view.width = 640
             view.height = 480
-            view.zoom = 1.0
-            view.centerX = 960
-            view.centerY = 540
+            view.setCamera(960, 540, 1.0)
             view.resetView(false)
             view.forceActiveFocus()
             tryVerify(function() { return view.activeFocus }, 500)
@@ -679,9 +681,8 @@ Item {
             if (!inspector.open)
                 keyClick(Qt.Key_I)
             tryVerify(function() { return inspector.open === true }, 500)
-            view.zoom = 1.25
-            view.centerX = star.x
-            view.centerY = star.y
+            view.setCamera(star.x, star.y, 1.25)
+            tryVerify(function() { return view.displayedProjection === view.projection })
             mouseClick(view, view.width / 2, view.height / 2, Qt.LeftButton)
             tryVerify(function() {
                 return viewerWorld.objectInspector.hasSelection === true

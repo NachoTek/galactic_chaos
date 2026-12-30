@@ -167,7 +167,7 @@ target_compile_definitions(viewer-startup-production PRIVATE
     GC_VIEWER_SINGLEWINDOW_QML="${CMAKE_CURRENT_SOURCE_DIR}/runtime/viewer/singlewindow.qml"
     GC_VIEWER_CHOOSER_QML="${CMAKE_CURRENT_SOURCE_DIR}/runtime/viewer/chooser.qml"
     GC_VIEWER_BUILD_REVISION="${GC_VIEWER_BUILD_REVISION}")
-add_executable(viewer-qmltest tests/viewer_qmltest.cpp
+add_executable(viewer-qmltest tests/viewer_qmltest.cpp src/render/densestarfield.h
     runtime/viewer/arrangement.cpp runtime/viewer/arrangement.h
     runtime/viewer/eventlog.cpp runtime/viewer/eventlog.h
     runtime/viewer/viewerworld.cpp runtime/viewer/viewerworld.h
@@ -182,6 +182,14 @@ add_test(NAME render-backgroundlayer COMMAND viewer-qmltest
 add_test(NAME render-nebula-procedural COMMAND viewer-qmltest
     -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml-components/tst_nebulalayerprocedural.qml
     -platform offscreen)
+find_program(GC_XVFB_RUN xvfb-run)
+if(GC_XVFB_RUN)
+    add_test(NAME render-worldview-pixels COMMAND ${GC_XVFB_RUN} -a
+        ${CMAKE_COMMAND} -E env --unset=QT_QUICK_BACKEND QT_QPA_PLATFORM=xcb
+        QSG_RHI_BACKEND=opengl LIBGL_ALWAYS_SOFTWARE=1 QT_SCALE_FACTOR=1
+        $<TARGET_FILE:viewer-qmltest>
+        -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml-components/tst_worldview_pixels.qml)
+endif()
 # Single-window mode (ADR-0007): projection, controls and World continuity
 # over the real ViewerWorld engine.
 add_test(NAME viewer-single-window COMMAND viewer-qmltest
@@ -212,6 +220,16 @@ add_test(NAME viewer-arrangement-ui COMMAND viewer-qmltest
     -platform offscreen)
 set_tests_properties(viewer-arrangement-ui PROPERTIES
     ENVIRONMENT "GC_TEST_VIEWER_ARRANGEMENT=1")
+if(GC_XVFB_RUN)
+    add_test(NAME viewer-arrangement-drag-render COMMAND ${GC_XVFB_RUN} -a
+        -s "-screen 0 1600x1000x24"
+        ${CMAKE_COMMAND} -E env --unset=QT_QUICK_BACKEND QT_QPA_PLATFORM=xcb
+        QSG_RHI_BACKEND=opengl LIBGL_ALWAYS_SOFTWARE=1 QT_SCALE_FACTOR=1
+        GC_TEST_VIEWER_ARRANGEMENT=1 GC_TEST_VIEWER_DENSE_ARRANGEMENT=1
+        $<TARGET_FILE:viewer-qmltest>
+        -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml-components/tst_viewer_arrangement.qml
+        ViewerArrangement::test_drag_holds_rendered_output_until_geometry_settles)
+endif()
 
 # Qt-free Arrangement behavior tests and ViewerWorld integration tests:
 # placement/tie/snap/resize/cancel rules, persistence, failure atomicity and

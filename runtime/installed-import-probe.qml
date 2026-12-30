@@ -58,20 +58,18 @@ TestCase {
     SignalSpy { id: painted; target: view; signalName: "scenePainted" }
 
     function test_sharedRenderer() {
+        tryVerify(() => painted.count > 0)
         verify(findChild(view, "denseStarField"))
         verify(findChild(view, "composedRenderer"))
-        view.refresh()
-        tryVerify(() => painted.count > 0)
         compare(painted.signalArguments[painted.count - 1][0], 120)
     }
 
     function test_signedOriginPixels() {
         if (Qt.platform.pluginName === "offscreen" || view.GraphicsInfo.api === GraphicsInfo.Software)
             skip("Native point pixels require a windowed Qt Quick graphics backend")
+        tryVerify(() => painted.count > 0)
         const stars = findChild(view, "denseStarField")
         verify(stars)
-        view.refresh()
-        tryVerify(() => painted.count > 0)
         stars.visible = false
         const diffuse = grabImage(view)
         verify(diffuse.green(0, 60) - diffuse.green(30, 60) >= 20,

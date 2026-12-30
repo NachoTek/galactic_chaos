@@ -2,6 +2,7 @@ import QtQuick
 import QtTest
 import "../../runtime/viewer"
 import "../../runtime/viewer/SingleWindowView.js" as ViewMath
+import "../../package/contents/ui/components/ViewProjection.js" as Projection
 
 // Single-window mode (runtime/viewer/README.md, ADR-0007).
 //
@@ -22,6 +23,7 @@ Item {
         width: 640
         height: 480
         world: viewerWorld
+        qualityPin: 0
     }
 
     TestCase {
@@ -33,9 +35,7 @@ Item {
             viewerWorld.speed = 1.0
             view.width = 640
             view.height = 480
-            view.zoom = 1.0
-            view.centerX = 960
-            view.centerY = 540
+            view.setCamera(960, 540, 1.0)
             view.resetView(false)
         }
 
@@ -53,34 +53,11 @@ Item {
             fuzzyCompare(ViewMath.zoomFactor(120, false, true),
                          1.01, 1e-12)
 
-            // World point under the window pixel (100, 200) at 2x.
-            var p = ViewMath.worldPoint(960, 540, 2, 640, 480, 100, 200)
-            fuzzyCompare(p.x, 850, 1e-9)
-            fuzzyCompare(p.y, 520, 1e-9)
-
-            // Zooming about that pixel preserves it.
-            var z = ViewMath.zoomed(960, 540, 2, 640, 480, 100, 200, 1.5)
-            fuzzyCompare(z.zoom, 3, 1e-9)
-            var anchored = ViewMath.worldPoint(z.centerX, z.centerY, z.zoom,
-                                               640, 480, 100, 200)
-            fuzzyCompare(anchored.x, p.x, 1e-9)
-            fuzzyCompare(anchored.y, p.y, 1e-9)
-
-            // Zoom clamps to the Viewer's range without moving the view.
-            var clamped = ViewMath.zoomed(960, 540, 4, 640, 480, 100, 200, 4)
-            compare(clamped.zoom, 4)
-            compare(clamped.centerX, 960)
-            compare(clamped.centerY, 540)
-
-            // Middle-drag pan scales screen pixels by zoom.
-            var panned = ViewMath.panned(960, 540, 2, 40, -20)
-            fuzzyCompare(panned.centerX, 940, 1e-9)
-            fuzzyCompare(panned.centerY, 550, 1e-9)
-
-            // World origin of the View.
-            var origin = ViewMath.viewOrigin(960, 540, 2, 640, 480)
-            fuzzyCompare(origin.x, 800, 1e-9)
-            fuzzyCompare(origin.y, 420, 1e-9)
+            var projection = Projection.centered({ centerX: 960, centerY: 540, zoom: 2 }, 640, 480)
+            var point = Projection.worldPoint(projection, 100, 200)
+            compare(projection.x, 800)
+            compare(projection.y, 420)
+            compare(point, Qt.point(850, 520))
         }
 
         function test_02_starts_centered_1x_with_one_shared_worldview() {
@@ -108,9 +85,7 @@ Item {
         }
 
         function test_03_resize_preserves_center_zoom_and_world() {
-            view.zoom = 2.25
-            view.centerX = 1000
-            view.centerY = 500
+            view.setCamera(1000, 500, 2.25)
             var captureTick = viewerWorld.tick + 12
             verify(viewerWorld.runToTick(captureTick))
             tryCompare(viewerWorld, "tick", captureTick)
@@ -183,14 +158,10 @@ Item {
         }
 
         function test_06_shift_ctrl_wheel_zoom_anchor_and_ctrl_wins() {
-            var anchorBefore = ViewMath.worldPoint(view.centerX, view.centerY,
-                                                   view.zoom, view.width,
-                                                   view.height, 100, 150)
+            var anchorBefore = Projection.worldPoint(view.projection, 100, 150)
             mouseWheel(view, 100, 150, 0, 120, Qt.NoButton, Qt.ShiftModifier)
             fuzzyCompare(view.zoom, 1.01, 1e-9)
-            var anchorAfter = ViewMath.worldPoint(view.centerX, view.centerY,
-                                                  view.zoom, view.width,
-                                                  view.height, 100, 150)
+            var anchorAfter = Projection.worldPoint(view.projection, 100, 150)
             fuzzyCompare(anchorAfter.x, anchorBefore.x, 1e-6)
             fuzzyCompare(anchorAfter.y, anchorBefore.y, 1e-6)
             fuzzyCompare(viewerWorld.speed, 1.0, 1e-9)
@@ -220,9 +191,7 @@ Item {
         }
 
         function test_07_middle_drag_pans_by_world_units() {
-            view.zoom = 2.0
-            view.centerX = 960
-            view.centerY = 540
+            view.setCamera(960, 540, 2.0)
             mousePress(view, 100, 100, Qt.MiddleButton)
             mouseMove(view, 140, 120)
             mouseRelease(view, 140, 120, Qt.MiddleButton)
@@ -231,15 +200,47 @@ Item {
             compare(view.zoom, 2)
         }
 
+        function test_wheel_commits_one_projection_and_clamp_keeps_it() {
+            viewerWorld.pause()
+            var worldView = findChild(view, "worldView")
+            wait(50)
+            var tick = viewerWorld.tick
+            var repaints = worldView.repaintCount
+            var origins = []
+            var recordOrigin = function() { origins.push(worldView.viewX) }
+            worldView.viewXChanged.connect(recordOrigin)
+
+            mouseWheel(view, 100, 150, 0, 120, Qt.NoButton, Qt.ControlModifier)
+            tryCompare(worldView, "repaintCount", repaints + 1)
+            worldView.viewXChanged.disconnect(recordOrigin)
+            compare(origins.length, 1, "the hosted View receives one anchored origin")
+            fuzzyCompare(origins[0] + 100 / worldView.viewZoom, 740, 1e-9)
+            fuzzyCompare(worldView.viewY + 150 / worldView.viewZoom, 450, 1e-9)
+
+            mouseWheel(view, 100, 150, 0, 12000, Qt.NoButton, Qt.ControlModifier)
+            tryCompare(worldView, "repaintCount", repaints + 2)
+            compare(worldView.viewZoom, 4)
+            // Let the zoomed scene finish any asynchronous texture loads.
+            wait(100)
+            repaints = worldView.repaintCount
+            mouseWheel(view, 100, 150, 0, 120, Qt.NoButton, Qt.ControlModifier)
+            wait(50)
+            compare(worldView.repaintCount, repaints)
+            compare(viewerWorld.tick, tick)
+        }
+
         function test_08_right_click_animates_to_centered_1x() {
-            view.zoom = 2.5
-            view.centerX = 1100
-            view.centerY = 450
+            view.setCamera(1100, 450, 2.5)
             viewerWorld.speed = 3.0
             var windowWidth = view.width
             var windowHeight = view.height
             var tickBefore = viewerWorld.tick
 
+            tryVerify(function() { return view.displayedProjection === view.projection })
+            var samples = []
+            var worldView = findChild(view, "worldView")
+            var recordProjection = function() { samples.push(worldView.committedProjection) }
+            worldView.committedProjectionChanged.connect(recordProjection)
             mousePress(view, 200, 150, Qt.RightButton)
             mouseRelease(view, 200, 150, Qt.RightButton)
             tryVerify(function() {
@@ -248,6 +249,20 @@ Item {
                     && Math.abs(view.centerX - 960) < 1e-6
                     && Math.abs(view.centerY - 540) < 1e-6
             }, 1500, "right click animates back to centred 1x")
+
+            tryVerify(function() { return view.displayedProjection === view.projection })
+            worldView.committedProjectionChanged.disconnect(recordProjection)
+            var intermediate = 0
+            for (var projection of samples) {
+                var remaining = (projection.zoom - 1) / 1.5
+                fuzzyCompare(projection.x + projection.width / (2 * projection.zoom),
+                             960 + 140 * remaining, 1e-9)
+                fuzzyCompare(projection.y + projection.height / (2 * projection.zoom),
+                             540 - 90 * remaining, 1e-9)
+                if (remaining > 0 && remaining < 1)
+                    ++intermediate
+            }
+            verify(intermediate > 0, "reset commits intermediate projections along one eased path")
 
             fuzzyCompare(view.zoom, 1.0, 1e-6)
             fuzzyCompare(view.centerX, 960, 1e-6)

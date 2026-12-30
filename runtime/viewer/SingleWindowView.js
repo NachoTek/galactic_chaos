@@ -1,12 +1,6 @@
 .pragma library
 
-// Single-window projection and control maths (runtime/viewer/SingleWindowView.qml).
-//
-// The Single-window View is a rectangle of the running World drawn into a
-// window-sized WorldView (WorldView.viewZoom). A View is identified by its
-// World centre (centerX, centerY) and scale (zoom); the visible World rect is
-// width / zoom by height / zoom around that centre. None of these functions
-// touches the World, the window size or the simulation timeline.
+// Single-window speed and zoom controls.
 
 var minSpeed = 0.25
 var maxSpeed = 60.0
@@ -42,43 +36,4 @@ function zoomFactor(deltaY, control, shift) {
     if (shift)
         return Math.pow(zoomFactorPerNotch, deltaY / standardNotch)
     return 1.0
-}
-
-// World point under a window pixel (px, py).
-function worldPoint(centerX, centerY, zoom, width, height, px, py) {
-    return {
-        x: centerX + (px - width * 0.5) / zoom,
-        y: centerY + (py - height * 0.5) / zoom
-    }
-}
-
-// Zoom by `factor` about window pixel (px, py), preserving the World point
-// under the pointer and clamping to the Viewer's zoom range.
-function zoomed(centerX, centerY, zoom, width, height, px, py, factor) {
-    var nextZoom = clampZoom(zoom * factor)
-    if (nextZoom === zoom)
-        return { centerX: centerX, centerY: centerY, zoom: zoom }
-    var anchor = worldPoint(centerX, centerY, zoom, width, height, px, py)
-    return {
-        centerX: anchor.x - (px - width * 0.5) / nextZoom,
-        centerY: anchor.y - (py - height * 0.5) / nextZoom,
-        zoom: nextZoom
-    }
-}
-
-// Middle-drag pan: screen-pixel deltas move the view by delta / zoom in World
-// coordinates, so the grabbed World point tracks the pointer.
-function panned(centerX, centerY, zoom, dx, dy) {
-    return {
-        centerX: centerX - dx / zoom,
-        centerY: centerY - dy / zoom
-    }
-}
-
-// The View's World origin: its top-left corner in World coordinates.
-function viewOrigin(centerX, centerY, zoom, width, height) {
-    return {
-        x: centerX - width / (2.0 * zoom),
-        y: centerY - height / (2.0 * zoom)
-    }
 }

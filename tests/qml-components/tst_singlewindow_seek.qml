@@ -266,9 +266,8 @@ Item {
                 keyClick(Qt.Key_I)
             tryVerify(function() { return inspector.open === true }, 500)
 
-            view.zoom = 1.25
-            view.centerX = star.x
-            view.centerY = star.y
+            view.setCamera(star.x, star.y, 1.25)
+            tryVerify(function() { return view.displayedProjection === view.projection })
             mouseClick(view, view.width / 2, view.height / 2, Qt.LeftButton)
             tryVerify(function() {
                 return viewerWorld.objectInspector.hasSelection === true
@@ -293,9 +292,7 @@ Item {
             verify(viewerWorld.objectInspector.following === true,
                    "follow remains active after a normal seek")
 
-            view.zoom = 1.5
-            view.centerX = 200.25
-            view.centerY = 300.5
+            view.setCamera(200.25, 300.5, 1.5)
             var wantedX = view.centerX
             var wantedY = view.centerY
             var wantedZoom = view.zoom

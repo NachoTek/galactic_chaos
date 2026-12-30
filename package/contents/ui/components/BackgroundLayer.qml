@@ -28,12 +28,14 @@ Item {
     readonly property bool usesVignette: qualityLevel <= 1
 
     signal repainted()
+    property bool autoRepaint: true
+    property bool deferRepaint: false
 
-    onWidthChanged: canvas.requestPaint()
-    onHeightChanged: canvas.requestPaint()
-    onQualityLevelChanged: canvas.requestPaint()
-    onTopColorChanged: canvas.requestPaint()
-    onBottomColorChanged: canvas.requestPaint()
+    onWidthChanged: if (autoRepaint) refresh()
+    onHeightChanged: if (autoRepaint) refresh()
+    onQualityLevelChanged: if (autoRepaint) refresh()
+    onTopColorChanged: if (autoRepaint) refresh()
+    onBottomColorChanged: if (autoRepaint) refresh()
 
     function refresh() { canvas.requestPaint() }
 
@@ -43,6 +45,8 @@ Item {
         renderStrategy: Canvas.Cooperative
 
         onPaint: {
+            if (layer.deferRepaint)
+                return
             var c = getContext("2d")
             c.reset()
 
@@ -88,6 +92,7 @@ Item {
     }
     DeepField {
         anchors.fill: parent
+        paused: layer.deferRepaint
         viewX: layer.viewX
         viewY: layer.viewY
         viewZoom: layer.viewZoom
