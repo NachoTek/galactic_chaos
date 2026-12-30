@@ -129,17 +129,14 @@ Item {
             gesture.cancelDrag()
         }
         onCanceled: gesture.cancelDrag()
-        // Grab anchor: the cursor's position inside the tile at press, plus
-        // the tile's World origin at press. Every move recomputes the
-        // desired origin from THESE constants, so snapping/sliding can never
-        // accumulate drift between the cursor and the tile.
-        property real grabX: 0
-        property real grabY: 0
+        // Measure pointer travel in scene coordinates because the tile moves
+        // as each provisional placement arrives. Keep the original World
+        // origin so snapping never shifts the grab anchor.
+        property point pressScene
         property real pressViewX: 0
         property real pressViewY: 0
         // Previous move event, for the middle-drag pan deltas.
-        property real lastX: 0
-        property real lastY: 0
+        property point lastScene
 
         function cancelDrag() {
             if (!out.dragging)
@@ -149,14 +146,10 @@ Item {
         }
 
         onPressed: function(mouse) {
-            grabX = mouse.x
-            grabY = mouse.y
+            pressScene = mapToItem(null, mouse.x, mouse.y)
             pressViewX = out.viewX
             pressViewY = out.viewY
-            // The pan deltas are relative to the press, never to some stale
-            // previous gesture — otherwise the first move event jumps.
-            lastX = mouse.x
-            lastY = mouse.y
+            lastScene = pressScene
             if (mouse.button === Qt.RightButton && out.dragging) {
                 cancelDrag()
                 return
@@ -170,16 +163,15 @@ Item {
         onPositionChanged: function(mouse) {
             if (!pressed)
                 return
-            var dx = mouse.x - lastX
-            var dy = mouse.y - lastY
-            lastX = mouse.x
-            lastY = mouse.y
+            var scene = mapToItem(null, mouse.x, mouse.y)
             if ((gesture.pressedButtons & Qt.MiddleButton) !== 0) {
-                out.panRequested(dx, dy)
+                out.panRequested((scene.x - lastScene.x) / out.viewZoom,
+                                 (scene.y - lastScene.y) / out.viewZoom)
             } else if (out.dragging) {
-                out.dragRequested(pressViewX + (mouse.x - grabX),
-                                  pressViewY + (mouse.y - grabY))
+                out.dragRequested(pressViewX + (scene.x - pressScene.x) / out.viewZoom,
+                                  pressViewY + (scene.y - pressScene.y) / out.viewZoom)
             }
+            lastScene = scene
         }
         onReleased: function(mouse) {
             if (mouse.button === Qt.LeftButton && out.dragging) {

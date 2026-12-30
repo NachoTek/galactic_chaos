@@ -100,6 +100,56 @@ int main(int argc, char **argv)
     const QByteArray previousStateHome = qgetenv("XDG_STATE_HOME");
     CHECK(qputenv("XDG_STATE_HOME", stateDir.path().toUtf8()));
 
+    // A replacement removes the old row before inserting the new one. Edits
+    // from a model observer must wait until both operations have completed.
+    {
+        ViewerWorld observed(ViewerWorld::Mode::Arrangement);
+        const auto a = outputMap("A", 0, 0, 1000, 1000);
+        const auto b = outputMap("B", 100, 200, 800, 600);
+        const auto c = outputMap("C", 300, 400, 900, 700);
+        CHECK(observed.setOutputs({c}));
+        observed.setSeed(777);
+        observed.setSpeed(3.0);
+        const QString layout = observed.saveLayout(QStringLiteral("reentrant-layout"));
+        CHECK(!layout.isEmpty());
+        CHECK(observed.setOutputs({a}));
+        observed.setSeed(24301);
+        observed.setSpeed(1.0);
+
+        auto *model = observed.outputModel();
+        int removals = 0;
+        int outputChanges = 0;
+        int layoutsLoaded = 0;
+        QObject::connect(&observed, &ViewerWorld::outputsChanged, [&] { ++outputChanges; });
+        QObject::connect(&observed, &ViewerWorld::layoutLoaded, [&] { ++layoutsLoaded; });
+        const auto observer = QObject::connect(model, &QAbstractItemModel::rowsRemoved, [&] {
+            if (++removals != 1)
+                return;
+            CHECK(!observed.setOutputs({c}));
+            CHECK(!observed.removeOutput(QStringLiteral("B")));
+            CHECK(observed.addOutput().isEmpty());
+            CHECK(observed.dragOutput(QStringLiteral("B"), 600, 0).isEmpty());
+            CHECK(observed.dropOutput(QStringLiteral("B")).isEmpty());
+            CHECK(observed.cancelDrag(QStringLiteral("B")).isEmpty());
+            CHECK(observed.resizeOutput(QStringLiteral("B"), 500, 500, 2).isEmpty());
+            CHECK(observed.toggleOrientation(QStringLiteral("B")).isEmpty());
+            CHECK(!observed.loadLayout(layout).isEmpty());
+        });
+        CHECK(observed.setOutputs({b}));
+        QObject::disconnect(observer);
+        CHECK(removals == 1 && outputChanges == 1 && layoutsLoaded == 0);
+        CHECK(observed.outputs() == QVariantList({b}));
+        CHECK(model->rowCount() == 1);
+        CHECK(model->data(model->index(0), model->roleNames().key("tileId")).toString()
+              == QStringLiteral("B"));
+        CHECK(observed.seed() == 24301 && observed.speed() == 1.0);
+
+        CHECK(observed.loadLayout(layout).isEmpty());
+        CHECK(observed.outputs() == QVariantList({c}));
+        CHECK(observed.seed() == 777 && observed.speed() == 3.0);
+        CHECK(outputChanges == 2 && layoutsLoaded == 1);
+    }
+
     ViewerWorld viewer;
     CHECK(viewer.outputs().size() == 1);
     CHECK(viewer.ready());
@@ -219,6 +269,17 @@ int main(int argc, char **argv)
     // Immediate regeneration into the Survey baseline for this test.
     viewer.setVisualScene(galactic::VisualScene::Survey, 0);
 
+    int generations = 0;
+    quint64 generatedTick = 0;
+    QElapsedTimer editClock;
+    qint64 generatedAt = 0;
+    QObject::connect(&viewer, &ViewerWorld::statusChanged, &app, [&] {
+        ++generations;
+        generatedTick = viewer.tick();
+        if (editClock.isValid())
+            generatedAt = editClock.elapsed();
+    });
+
     CHECK(waitUntil([&]() { return viewer.tick() >= 60; }, 4000));
     CHECK(viewer.tick() >= 60);
 
@@ -245,7 +306,7 @@ int main(int argc, char **argv)
     // Well past the 250 ms debounce: still no regeneration while dragging.
     const quint64 dragTick = viewer.tick();
     processFor(450);
-    CHECK(viewer.tick() > dragTick);
+    CHECK(viewer.tick() > dragTick && generations == 0);
 
     // Cancel restores committed geometry and never regenerates.
     const QVariantMap canceled = viewer.cancelDrag(QStringLiteral("V1"));
@@ -254,7 +315,7 @@ int main(int argc, char **argv)
               .value(QStringLiteral("x")).toDouble() == 0.0);
     const quint64 cancelTick = viewer.tick();
     processFor(400);
-    CHECK(viewer.tick() > cancelTick);
+    CHECK(viewer.tick() > cancelTick && generations == 0);
 
     // A drop commits the resolved placement and regenerates after the timer.
     CHECK(viewer.dragOutput(QStringLiteral("V1"), 600, 0)
@@ -282,6 +343,75 @@ int main(int argc, char **argv)
     // the fresh World's tick is much lower than the pre-drop World's.
     CHECK(waitUntil([&]() { return viewer.tick() < beforeDropTick; }, 2500));
     CHECK(viewer.tick() < beforeDropTick);
+    CHECK(generations == 1 && generatedTick == 0);
+
+    // A drop can change only the settled Arrangement. The displayed tile is
+    // already where it belongs, but the World must still regenerate once.
+    CHECK(viewer.dragOutput(QStringLiteral("V1"), -150, 0)
+              .value(QStringLiteral("x")).toDouble() == -150.0);
+    const auto displayed = viewer.outputs();
+    editClock.start();
+    CHECK(viewer.dropOutput(QStringLiteral("V1"))
+              .value(QStringLiteral("x")).toDouble() == -150.0);
+    CHECK(viewer.outputs() == displayed);
+    CHECK(generations == 1);
+    CHECK(waitUntil([&] { return generations == 2; }, 2500));
+    CHECK(generatedAt >= 250 && generatedTick == 0);
+    processFor(300);
+    CHECK(generations == 2);
+
+    // The second commit restarts the debounce. Later no-ops, rejections and
+    // provisional geometry leave that deadline and the settled layout intact.
+    CHECK(!viewer.resizeOutput(QStringLiteral("V2"), 1300, 1000, 1).isEmpty());
+    processFor(150);
+    CHECK(generations == 2);
+    editClock.restart();
+    CHECK(!viewer.resizeOutput(QStringLiteral("V1"), 800, 1000, 1).isEmpty());
+    processFor(150);
+    CHECK(generations == 2);
+    const qint64 previewAt = editClock.elapsed();
+    CHECK(!viewer.dropOutput(QStringLiteral("V1")).isEmpty()); // idle
+    CHECK(!viewer.resizeOutput(QStringLiteral("V1"), 800, 1000, 1).isEmpty()); // equivalent
+    CHECK(viewer.dragOutput(QStringLiteral("V1"), 4200, 0)
+              .value(QStringLiteral("x")).toDouble() == 4200.0);
+    CHECK(viewer.dropOutput(QStringLiteral("V2")).isEmpty()); // wrong drag ID
+    const QString finalPath = viewer.saveLayout(QStringLiteral("final-committed"));
+    CHECK(!finalPath.isEmpty());
+    const QJsonArray finalOutputs = readJson(finalPath).value(QStringLiteral("outputs")).toArray();
+    CHECK(finalOutputs.size() == 2);
+    CHECK(finalOutputs.at(0).toObject().value(QStringLiteral("x")).toDouble() == -150.0);
+    CHECK(finalOutputs.at(0).toObject().value(QStringLiteral("width")).toDouble() == 800.0);
+    CHECK(finalOutputs.at(1).toObject().value(QStringLiteral("width")).toDouble() == 1300.0);
+    CHECK(waitUntil([&] { return generations == 3; }, 2500));
+    CHECK(generatedAt >= 250 && generatedAt < previewAt + 250 && generatedTick == 0);
+    CHECK(viewer.runToTick(120));
+
+    ViewerWorld fresh;
+    CHECK(fresh.loadLayout(finalPath).isEmpty());
+    fresh.setVisualScene(galactic::VisualScene::Survey, 0);
+    CHECK(fresh.runToTick(120));
+    CHECK(waitUntil([&] { return viewer.tick() == 120 && fresh.tick() == 120; }, 4000));
+    CHECK(!viewer.objects().isEmpty() && viewer.frame() == fresh.frame());
+    CHECK(generations == 3);
+    CHECK(findOutput(viewer.outputs(), QStringLiteral("V1"))
+              .value(QStringLiteral("x")).toDouble() == 4200.0);
+
+    // DPR-only, reorder-only and seed-only commits each schedule a new World.
+    const auto v1 = outputMap("V1", -150, 0, 800, 1000, 2.0);
+    const auto v2 = outputMap("V2", 1200, 0, 1300, 1000);
+    CHECK(!viewer.cancelDrag(QStringLiteral("V1")).isEmpty());
+    CHECK(!viewer.resizeOutput(QStringLiteral("V1"), 800, 1000, 2).isEmpty());
+    CHECK(waitUntil([&] { return generations == 4; }, 2500));
+    CHECK(generatedTick == 0);
+    CHECK(viewer.setOutputs({v2, v1}));
+    CHECK(viewer.outputs() == QVariantList({v2, v1}));
+    CHECK(waitUntil([&] { return generations == 5; }, 2500));
+    CHECK(generatedTick == 0);
+    viewer.setSeed(24302);
+    CHECK(waitUntil([&] { return generations == 6; }, 2500));
+    CHECK(generatedTick == 0);
+    processFor(300);
+    CHECK(generations == 6);
 
     // --- Existing version-1 numeric-seed layout round trip ----------------
     {

@@ -207,6 +207,11 @@ add_test(NAME viewer-startup-chooser COMMAND bash
 add_test(NAME viewer-single-window-capture COMMAND viewer-qmltest
     -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml-components/tst_singlewindow_capture.qml
     -platform offscreen)
+add_test(NAME viewer-arrangement-ui COMMAND viewer-qmltest
+    -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml-components/tst_viewer_arrangement.qml
+    -platform offscreen)
+set_tests_properties(viewer-arrangement-ui PROPERTIES
+    ENVIRONMENT "GC_TEST_VIEWER_ARRANGEMENT=1")
 
 # Qt-free Arrangement behavior tests and ViewerWorld integration tests:
 # placement/tie/snap/resize/cancel rules, persistence, failure atomicity and

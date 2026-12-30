@@ -124,7 +124,9 @@ public Q_SLOTS:
     {
         engine->addImageProvider(QStringLiteral("galacticchaos-nebula"),
                                  new gc::NebulaTextureProvider);
-        auto *world = new ViewerWorld(ViewerWorld::Mode::SingleWindow, engine);
+        const auto mode = qEnvironmentVariableIsSet("GC_TEST_VIEWER_ARRANGEMENT")
+            ? ViewerWorld::Mode::Arrangement : ViewerWorld::Mode::SingleWindow;
+        auto *world = new ViewerWorld(mode, engine);
         world->setVisualScene(galactic::VisualScene::Survey, 0);
         engine->rootContext()->setContextProperty(QStringLiteral("viewerWorld"), world);
         // One Star in an orbit whose per-tick displacement is below the

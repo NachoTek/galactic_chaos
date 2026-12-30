@@ -33,6 +33,7 @@
 #include <QJsonParseError>
 #include <QJsonValue>
 #include <QSaveFile>
+#include <QScopedValueRollback>
 #include <QSet>
 #include <QStandardPaths>
 
@@ -283,22 +284,9 @@ QVariantMap outputToMap(const galactic::DisplayRect &o)
     return map;
 }
 
-bool sameRect(const galactic::DisplayRect &a, const galactic::DisplayRect &b)
+QVariantMap outputToMap(const std::optional<galactic::DisplayRect> &output)
 {
-    return a.id == b.id && a.x == b.x && a.y == b.y && a.width == b.width
-        && a.height == b.height && a.devicePixelRatio == b.devicePixelRatio;
-}
-
-bool sameOutputs(const std::vector<galactic::DisplayRect> &a,
-                 const std::vector<galactic::DisplayRect> &b)
-{
-    if (a.size() != b.size())
-        return false;
-    for (std::size_t i = 0; i < a.size(); ++i) {
-        if (!sameRect(a[i], b[i]))
-            return false;
-    }
-    return true;
+    return output ? outputToMap(*output) : QVariantMap{};
 }
 
 // Store large seeds as text so JSON readers using doubles preserve every digit.
@@ -377,6 +365,81 @@ QJsonObject eventLogHeader(const galactic::World &world, quint64 seed,
 
 } // namespace
 
+class ViewerOutputModel final : public QAbstractListModel
+{
+public:
+    explicit ViewerOutputModel(const std::vector<galactic::DisplayRect> &outputs, QObject *parent)
+        : QAbstractListModel(parent), rows_(outputs)
+    {
+    }
+
+    int rowCount(const QModelIndex &parent = {}) const override
+    {
+        return parent.isValid() ? 0 : static_cast<int>(rows_.size());
+    }
+
+    QVariant data(const QModelIndex &index, int role) const override
+    {
+        if (!index.isValid() || index.row() >= rowCount())
+            return {};
+
+        const auto &output = rows_[index.row()];
+        switch (role) {
+        case Id: return QString::fromStdString(output.id);
+        case X: return output.x;
+        case Y: return output.y;
+        case Width: return output.width;
+        case Height: return output.height;
+        case Dpr: return output.devicePixelRatio;
+        default: return {};
+        }
+    }
+
+    QHash<int, QByteArray> roleNames() const override
+    {
+        return {{Id, "tileId"}, {X, "tileX"}, {Y, "tileY"},
+                {Width, "tileWidth"}, {Height, "tileHeight"}, {Dpr, "tileDpr"}};
+    }
+
+    void apply(const galactic::Arrangement::DisplayedEffects &effects)
+    {
+        for (const auto &id : effects.removed) {
+            const int row = rowForId(id);
+            beginRemoveRows({}, row, row);
+            rows_.erase(rows_.begin() + row);
+            endRemoveRows();
+        }
+
+        for (const auto &output : effects.updated) {
+            const int row = rowForId(output.id);
+            rows_[row] = output;
+            const QModelIndex changed = index(row);
+            emit dataChanged(changed, changed, {X, Y, Width, Height, Dpr});
+        }
+
+        if (!effects.inserted.empty()) {
+            const int first = rowCount();
+            const int last = first + static_cast<int>(effects.inserted.size()) - 1;
+            beginInsertRows({}, first, last);
+            rows_.insert(rows_.end(), effects.inserted.begin(), effects.inserted.end());
+            endInsertRows();
+        }
+    }
+
+private:
+    enum Role { Id = Qt::UserRole + 1, X, Y, Width, Height, Dpr };
+
+    int rowForId(const std::string &id) const
+    {
+        const auto row = std::find_if(rows_.begin(), rows_.end(),
+                                      [&id](const auto &output) { return output.id == id; });
+        Q_ASSERT(row != rows_.end());
+        return static_cast<int>(row - rows_.begin());
+    }
+
+    std::vector<galactic::DisplayRect> rows_;
+};
+
 ViewerWorld::ViewerWorld(QObject *parent)
     : ViewerWorld(Mode::Arrangement, parent)
 {
@@ -405,6 +468,7 @@ ViewerWorld::ViewerWorld(Mode mode, const galactic::WorldConfig &config, QObject
 
     if (mode == Mode::Arrangement) {
         arrangement_ = std::make_unique<galactic::Arrangement>();
+        outputModel_ = new ViewerOutputModel(arrangement_->provisional(), this);
         // QStandardPaths::AppStateLocation is available starting in Qt 6.6.
         const QString stateHome = qEnvironmentVariable("XDG_STATE_HOME");
         const QString base = !stateHome.isEmpty()
@@ -415,6 +479,7 @@ ViewerWorld::ViewerWorld(Mode mode, const galactic::WorldConfig &config, QObject
         refreshLayouts();
 
         regenTimer_.setSingleShot(true);
+        regenTimer_.setTimerType(Qt::PreciseTimer);
         regenTimer_.setInterval(kRegenDebounceMs);
         connect(&regenTimer_, &QTimer::timeout, this, &ViewerWorld::regenerate);
     }
@@ -445,6 +510,11 @@ QVariantList ViewerWorld::outputs() const
     for (const galactic::DisplayRect &o : outs)
         list.push_back(outputToMap(o));
     return list;
+}
+
+QAbstractListModel *ViewerWorld::outputModel() const
+{
+    return outputModel_;
 }
 
 bool ViewerWorld::nativeStars() const { return densityMultiplier_ >= galactic::kNativeStarDensity; }
@@ -985,77 +1055,70 @@ void ViewerWorld::clearBookmarkInternal()
     emit bookmarkChanged();
 }
 
-// A clean drop changes only committed geometry. Cancellation changes only
-// the displayed geometry. Handle both independently for every edit.
 template<typename Edit>
 auto ViewerWorld::editArrangement(Edit edit)
 {
-    if (!arrangement_)
-        return decltype(edit()){};
-    const auto displayed = arrangement_->provisional();
-    const auto settled = arrangement_->committed();
+    if (!arrangement_ || applyingOutputModel_)
+        return galactic::Arrangement::EditResult{};
     auto result = edit();
-    if (!sameOutputs(settled, arrangement_->committed()))
+    if (result.settledChanged)
         scheduleRegen();
-    if (!sameOutputs(displayed, arrangement_->provisional()))
+    if (result.displayed.changed()) {
+        {
+            // Model observers run synchronously while the rows are in flight.
+            const QScopedValueRollback applying(applyingOutputModel_, true);
+            outputModel_->apply(result.displayed);
+        }
         emit outputsChanged();
+    }
     return result;
 }
 
 QVariantMap ViewerWorld::addOutput()
 {
-    const auto created = editArrangement([&] { return arrangement_->addOutput(); });
-    return created ? outputToMap(*created) : QVariantMap{};
+    const auto edit = editArrangement([&] { return arrangement_->addOutput(); });
+    return outputToMap(edit.output);
 }
 
 bool ViewerWorld::removeOutput(const QString &id)
 {
-    return editArrangement([&] { return arrangement_->removeOutput(id.toStdString()); });
+    return editArrangement([&] { return arrangement_->removeOutput(id.toStdString()); }).accepted;
 }
 
 QVariantMap ViewerWorld::dragOutput(const QString &id, double x, double y)
 {
-    const auto key = id.toStdString();
-    if (!editArrangement([&] { return arrangement_->dragOutput(key, x, y); }))
-        return {};
-    const auto *output = arrangement_->findProvisional(key);
-    return output ? outputToMap(*output) : QVariantMap{};
+    const auto edit = editArrangement([&] {
+        return arrangement_->dragOutput(id.toStdString(), x, y);
+    });
+    return outputToMap(edit.output);
 }
 
 QVariantMap ViewerWorld::dropOutput(const QString &id)
 {
-    const auto key = id.toStdString();
-    if (!editArrangement([&] { return arrangement_->dropOutput(key); }))
-        return {};
-    const auto *output = arrangement_->findProvisional(key);
-    return output ? outputToMap(*output) : QVariantMap{};
+    const auto edit = editArrangement([&] { return arrangement_->dropOutput(id.toStdString()); });
+    return outputToMap(edit.output);
 }
 
 QVariantMap ViewerWorld::cancelDrag(const QString &id)
 {
-    const auto key = id.toStdString();
-    if (!editArrangement([&] { return arrangement_->cancelDrag(key); }))
-        return {};
-    const auto *output = arrangement_->findProvisional(key);
-    return output ? outputToMap(*output) : QVariantMap{};
+    const auto edit = editArrangement([&] { return arrangement_->cancelDrag(id.toStdString()); });
+    return outputToMap(edit.output);
 }
 
 QVariantMap ViewerWorld::resizeOutput(const QString &id, double width, double height, double dpr)
 {
-    const auto key = id.toStdString();
-    if (!editArrangement([&] { return arrangement_->resizeOutput(key, width, height, dpr); }))
-        return {};
-    const auto *output = arrangement_->findProvisional(key);
-    return output ? outputToMap(*output) : QVariantMap{};
+    const auto edit = editArrangement([&] {
+        return arrangement_->resizeOutput(id.toStdString(), width, height, dpr);
+    });
+    return outputToMap(edit.output);
 }
 
 QVariantMap ViewerWorld::toggleOrientation(const QString &id)
 {
-    const auto key = id.toStdString();
-    if (!editArrangement([&] { return arrangement_->toggleOrientation(key); }))
-        return {};
-    const auto *output = arrangement_->findProvisional(key);
-    return output ? outputToMap(*output) : QVariantMap{};
+    const auto edit = editArrangement([&] {
+        return arrangement_->toggleOrientation(id.toStdString());
+    });
+    return outputToMap(edit.output);
 }
 
 bool ViewerWorld::setOutputs(const QVariantList &outputs)
@@ -1076,7 +1139,7 @@ bool ViewerWorld::setOutputs(const QVariantList &outputs)
         next.push_back(o);
     }
 
-    return editArrangement([&] { return arrangement_->setOutputs(next); });
+    return editArrangement([&] { return arrangement_->setOutputs(next); }).accepted;
 }
 
 QString ViewerWorld::saveLayout(const QString &name)
@@ -1123,6 +1186,8 @@ QString ViewerWorld::loadLayout(const QString &path)
 {
     if (!arrangement_)
         return QStringLiteral("layouts require Arrangement mode");
+    if (applyingOutputModel_)
+        return QStringLiteral("cannot load a layout while Arrangement rows are updating");
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
         return QStringLiteral("cannot open %1").arg(path);
@@ -1164,6 +1229,7 @@ QString ViewerWorld::loadLayout(const QString &path)
         setSpeed(root.value(QStringLiteral("speed")).toDouble());
     if (hasSeed)
         setSeed(parsedSeed);
+    emit layoutLoaded();
     return QString();
 }
 

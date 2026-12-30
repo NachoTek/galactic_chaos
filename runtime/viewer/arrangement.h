@@ -28,6 +28,29 @@ public:
     static constexpr double kMaxSize = 7680.0;
     static constexpr double kSnapDistance = 16.0; // logical px, flush edges
 
+    struct DisplayedEffects {
+        // Inserts and updates carry final geometry and normalized IDs in authoring order.
+        std::vector<DisplayRect> inserted;
+        std::vector<DisplayRect> updated;
+        std::vector<std::string> removed;
+        // The ordered sequence of displayed IDs changed, including membership.
+        bool orderChanged = false;
+
+        bool changed() const
+        {
+            return orderChanged || !inserted.empty() || !updated.empty() || !removed.empty();
+        }
+    };
+
+    struct EditResult {
+        bool accepted = false;
+        // Exact comparison of the ordered committed Arrangement.
+        bool settledChanged = false;
+        // Resulting row for an edit that returns a Virtual output to the caller.
+        std::optional<DisplayRect> output;
+        DisplayedEffects displayed;
+    };
+
     // Starts with the Viewer's default single 1920x1080 Virtual output at the
     // origin ("V1", 1x DPR).
     Arrangement();
@@ -44,34 +67,32 @@ public:
     const DisplayRect *findCommitted(const std::string &id) const;
     const DisplayRect *findProvisional(const std::string &id) const;
 
-    // Committed changes. The returned optional is empty when the cap (6) is
-    // reached (add) or the id is unknown. Structural edits cancel any active
-    // drag before applying.
-    std::optional<DisplayRect> addOutput();
-    bool removeOutput(const std::string &id);
-    bool resizeOutput(const std::string &id, double width, double height, double dpr);
+    // Accepted structural edits clear any active drag. A rejected edit
+    // preserves both lists and the active drag.
+    EditResult addOutput();
+    EditResult removeOutput(const std::string &id);
+    EditResult resizeOutput(const std::string &id, double width, double height, double dpr);
     // Orientation is a width/height swap of the resolution, never a rotation.
-    bool toggleOrientation(const std::string &id);
+    EditResult toggleOrientation(const std::string &id);
 
     // Bulk replacement (presets, layout loading). Entries are validated and
     // repaired in authoring order: ids are made unique, sizes clamp to the
     // allowed range, DPR snaps to 1 or 2, and overlaps are resolved against
     // earlier outputs using the nearest-valid rule. The list is capped at
-    // kMaxOutputs. Returns false and leaves all state untouched when no
-    // usable output remains.
-    bool setOutputs(const std::vector<DisplayRect> &outputs);
+    // kMaxOutputs. Rejects the edit when no usable output remains.
+    EditResult setOutputs(const std::vector<DisplayRect> &outputs);
 
     // Interactive move: the first call for an output starts a provisional
     // drag from the committed state. Whole logical pixels only; the moved
     // rect snaps to stationary flush edges within kSnapDistance. Overlap is
     // allowed mid-drag; the committed state is untouched.
-    bool dragOutput(const std::string &id, double x, double y);
+    EditResult dragOutput(const std::string &id, double x, double y);
     // Settle the active drag: move only the dragged output to the nearest
     // valid placement relative to the stationary committed outputs, then
     // commit it.
-    bool dropOutput(const std::string &id);
+    EditResult dropOutput(const std::string &id);
     // Discard any provisional geometry and restore the committed Arrangement.
-    bool cancelDrag(const std::string &id);
+    EditResult cancelDrag(const std::string &id);
 
 private:
     // Strict overlap: touching flush edges is not overlap.
@@ -89,6 +110,8 @@ private:
     static double clampSize(double size);
     static std::string nextId(const std::vector<DisplayRect> &outputs);
     void syncProvisional();
+    EditResult describeEdit(const std::vector<DisplayRect> &previousDisplay, bool settledChanged,
+                            std::optional<DisplayRect> output = std::nullopt) const;
 
     std::vector<DisplayRect> committed_;
     std::vector<DisplayRect> provisional_;

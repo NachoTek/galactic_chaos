@@ -9,6 +9,17 @@ namespace galactic {
 
 namespace {
 
+bool sameId(const DisplayRect &a, const DisplayRect &b)
+{
+    return a.id == b.id;
+}
+
+bool sameRect(const DisplayRect &a, const DisplayRect &b)
+{
+    return sameId(a, b) && a.x == b.x && a.y == b.y && a.width == b.width
+        && a.height == b.height && a.devicePixelRatio == b.devicePixelRatio;
+}
+
 double normalizeDpr(double dpr)
 {
     if (!std::isfinite(dpr))
@@ -98,6 +109,29 @@ void Arrangement::syncProvisional()
     provisional_ = committed_;
     dragging_ = false;
     draggingId_.clear();
+}
+
+Arrangement::EditResult Arrangement::describeEdit(const std::vector<DisplayRect> &previousDisplay,
+                                                  bool settledChanged,
+                                                  std::optional<DisplayRect> output) const
+{
+    EditResult result{true, settledChanged, std::move(output), {}};
+    auto &displayed = result.displayed;
+    displayed.orderChanged = !std::equal(previousDisplay.begin(), previousDisplay.end(),
+                                         provisional_.begin(), provisional_.end(), sameId);
+    for (const DisplayRect &row : provisional_) {
+        const auto previous = std::find_if(previousDisplay.begin(), previousDisplay.end(),
+                                           [&](const DisplayRect &old) { return sameId(old, row); });
+        if (previous == previousDisplay.end())
+            displayed.inserted.push_back(row);
+        else if (!sameRect(*previous, row))
+            displayed.updated.push_back(row);
+    }
+    for (const DisplayRect &old : previousDisplay) {
+        if (!findProvisional(old.id))
+            displayed.removed.push_back(old.id);
+    }
+    return result;
 }
 
 bool Arrangement::overlaps(const DisplayRect &a, const DisplayRect &b)
@@ -219,13 +253,13 @@ DisplayRect Arrangement::nearestValidPlacement(const std::vector<DisplayRect> &s
     return found ? best : desired;
 }
 
-std::optional<DisplayRect> Arrangement::addOutput()
+Arrangement::EditResult Arrangement::addOutput()
 {
     if (committed_.size() >= static_cast<std::size_t>(kMaxOutputs))
-        return std::nullopt;
+        return {};
     const std::string id = nextId(committed_);
     if (id.empty())
-        return std::nullopt;
+        return {};
 
     double maxX = 0.0;
     for (const DisplayRect &o : committed_)
@@ -234,53 +268,53 @@ std::optional<DisplayRect> Arrangement::addOutput()
     // Cascade right of the current union so the new output is born visible.
     DisplayRect created{id, maxX + 120.0, 0.0, 1920.0, 1080.0, 1.0};
     created = nearestValidPlacement(committed_, created);
+    const auto previousDisplay = provisional_;
     committed_.push_back(created);
     syncProvisional();
-    return created;
+    return describeEdit(previousDisplay, true, created);
 }
 
-bool Arrangement::removeOutput(const std::string &id)
+Arrangement::EditResult Arrangement::removeOutput(const std::string &id)
 {
     for (std::size_t i = 0; i < committed_.size(); ++i) {
         if (committed_[i].id != id)
             continue;
+        const auto previousDisplay = provisional_;
         committed_.erase(committed_.begin() + static_cast<std::ptrdiff_t>(i));
         syncProvisional();
-        return true;
+        return describeEdit(previousDisplay, true);
     }
-    return false;
+    return {};
 }
 
-bool Arrangement::resizeOutput(const std::string &id, double width, double height, double dpr)
+Arrangement::EditResult Arrangement::resizeOutput(const std::string &id, double width,
+                                                  double height, double dpr)
 {
     const DisplayRect *current = findCommitted(id);
     if (!current)
-        return false;
+        return {};
     DisplayRect moved = *current;
     moved.width = clampSize(width);
     moved.height = clampSize(height);
     moved.devicePixelRatio = normalizeDpr(dpr);
     const std::vector<DisplayRect> stationary = stationaryWithout(committed_, id);
     moved = nearestValidPlacement(stationary, moved);
-    for (DisplayRect &o : committed_) {
-        if (o.id == id) {
-            o = moved;
-            break;
-        }
-    }
+    const auto previousDisplay = provisional_;
+    const bool settledChanged = !sameRect(*current, moved);
+    committed_[current - committed_.data()] = moved;
     syncProvisional();
-    return true;
+    return describeEdit(previousDisplay, settledChanged, moved);
 }
 
-bool Arrangement::toggleOrientation(const std::string &id)
+Arrangement::EditResult Arrangement::toggleOrientation(const std::string &id)
 {
     const DisplayRect *current = findCommitted(id);
     if (!current)
-        return false;
+        return {};
     return resizeOutput(id, current->height, current->width, current->devicePixelRatio);
 }
 
-bool Arrangement::setOutputs(const std::vector<DisplayRect> &outputs)
+Arrangement::EditResult Arrangement::setOutputs(const std::vector<DisplayRect> &outputs)
 {
     std::vector<DisplayRect> next;
     next.reserve(std::min<std::size_t>(outputs.size(), kMaxOutputs));
@@ -317,84 +351,66 @@ bool Arrangement::setOutputs(const std::vector<DisplayRect> &outputs)
     }
 
     if (next.empty())
-        return false;
+        return {};
+    const auto previousDisplay = provisional_;
+    const bool settledChanged = !std::equal(committed_.begin(), committed_.end(),
+                                            next.begin(), next.end(), sameRect);
     committed_ = std::move(next);
     syncProvisional();
-    return true;
+    return describeEdit(previousDisplay, settledChanged);
 }
 
-bool Arrangement::dragOutput(const std::string &id, double x, double y)
+Arrangement::EditResult Arrangement::dragOutput(const std::string &id, double x, double y)
 {
-    if (!findCommitted(id) || !std::isfinite(x) || !std::isfinite(y))
-        return false;
+    const DisplayRect *current = findCommitted(id);
+    if (!current || !std::isfinite(x) || !std::isfinite(y))
+        return {};
 
+    const auto previousDisplay = provisional_;
+    DisplayRect moved = *current;
     if (!dragging_ || draggingId_ != id) {
         provisional_ = committed_;
         dragging_ = true;
-        draggingId_ = id;
+        draggingId_ = moved.id;
     }
 
-    std::size_t idx = provisional_.size();
-    for (std::size_t i = 0; i < provisional_.size(); ++i) {
-        if (provisional_[i].id == id) {
-            idx = i;
-            break;
-        }
-    }
-    if (idx == provisional_.size()) {
-        syncProvisional();
-        return false;
-    }
-
-    DisplayRect moved = provisional_[idx];
     // Whole logical pixels only: keeps drag commits stable and the publish
     // projection free of sub-pixel churn.
     moved.x = std::round(x);
     moved.y = std::round(y);
-    snapToEdges(stationaryWithout(committed_, id), moved);
-    provisional_[idx] = moved;
-    return true;
+    snapToEdges(stationaryWithout(committed_, moved.id), moved);
+    provisional_[current - committed_.data()] = moved;
+    return describeEdit(previousDisplay, false, moved);
 }
 
-bool Arrangement::dropOutput(const std::string &id)
+Arrangement::EditResult Arrangement::dropOutput(const std::string &id)
 {
-    if (!findCommitted(id))
-        return false;
+    const DisplayRect *current = findCommitted(id);
+    if (!current)
+        return {};
     if (!dragging_)
-        return true;
+        return {true, false, *current, {}};
     if (draggingId_ != id)
-        return false;
+        return {};
 
-    std::size_t committedIdx = committed_.size();
-    for (std::size_t i = 0; i < committed_.size(); ++i) {
-        if (committed_[i].id == id) {
-            committedIdx = i;
-            break;
-        }
-    }
-    if (committedIdx == committed_.size()) {
-        syncProvisional();
-        return false;
-    }
-
-    const DisplayRect *moved = findProvisional(id);
-    if (!moved) {
-        syncProvisional();
-        return false;
-    }
+    const auto previousDisplay = provisional_;
+    const auto index = current - committed_.data();
     const DisplayRect resolved =
-        nearestValidPlacement(stationaryWithout(committed_, id), *moved);
-    committed_[committedIdx] = resolved;
+        nearestValidPlacement(stationaryWithout(committed_, id), provisional_[index]);
+    const bool settledChanged = !sameRect(*current, resolved);
+    committed_[index] = resolved;
     syncProvisional();
-    return true;
+    return describeEdit(previousDisplay, settledChanged, resolved);
 }
 
-bool Arrangement::cancelDrag(const std::string &id)
+Arrangement::EditResult Arrangement::cancelDrag(const std::string &id)
 {
     if (!dragging_ || draggingId_ != id)
-        return false;
+        return {};
+    const auto previousDisplay = provisional_;
+    const DisplayRect restored = *findCommitted(id);
     syncProvisional();
-    return true;
+    return describeEdit(previousDisplay, false, restored);
 }
 
 } // namespace galactic

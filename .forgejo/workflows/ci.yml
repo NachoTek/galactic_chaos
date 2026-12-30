@@ -106,7 +106,8 @@ jobs:
                    worldservice-resume worldservice-viewer-parity \
                    worldservice-dense-frame-parity worldservice-debris-transport \
                    worldservice-deformation-transport \
-                   viewer-arrangement-behavior viewer-arrangement-integration viewer-single-window \
+                   viewer-arrangement-behavior viewer-arrangement-integration viewer-arrangement-ui \
+                   viewer-single-window \
                    viewer-deformation-replay \
                    viewer-startup-chooser viewer-single-window-playback \
                    viewer-single-window-seek viewer-single-window-seek-ui \

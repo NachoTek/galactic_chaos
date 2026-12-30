@@ -32,6 +32,7 @@ Window {
     readonly property var world: typeof viewerWorld !== "undefined" ? viewerWorld : null
     readonly property int qualityPin: typeof viewerQuality !== "undefined" ? viewerQuality : -1
     readonly property var outputs: world ? world.outputs : []
+    readonly property int outputCount: outputs.length
     readonly property var selected: findSelected()
     property string selectedId: ""
     property bool showBadges: true
@@ -47,7 +48,7 @@ Window {
     property real zoom: 0.2
     property real panX: 40
     property real panY: 40
-    // Refit on structural changes until the user takes over the viewport.
+    // Window resizes refit while the camera is in fit mode.
     property bool autoFit: true
 
     function findSelected() {
@@ -83,7 +84,6 @@ Window {
         panX = (canvas.width - bw * zoom) / 2 - minX * zoom
         panY = (canvas.height - bh * zoom) / 2 - minY * zoom
         autoFit = true
-        fittedCount = outputs.length
     }
 
     function applyZoom(factor, mx, my) {
@@ -118,62 +118,21 @@ Window {
             list = [presetOutput(0, 0), presetOutput(1920, 0),
                     presetOutput(0, 1080), presetOutput(1920, 1080)]
         }
-        world.setOutputs(list)
+        if (!world.setOutputs(list))
+            return
         selectedId = ""
         fitAll() // a preset is structural even when the count is unchanged
     }
 
-    // In-place mirror of world.outputs: dragging must mutate roles, not
-    // destroy and recreate every output's Canvas surfaces at mouse rate.
-    ListModel { id: arrangementModel }
+    // Observe the net count, including transitions through an empty canvas.
+    onOutputCountChanged: fitAll()
 
-    function modelIndexOf(id) {
-        for (var i = 0; i < arrangementModel.count; ++i)
-            if (arrangementModel.get(i).id === id)
-                return i
-        return -1
+    Connections {
+        target: win.world
+        function onLayoutLoaded() { win.fitAll() }
     }
 
-    function syncModel() {
-        var outs = outputs
-        for (var i = 0; i < outs.length; ++i) {
-            var o = outs[i]
-            var idx = modelIndexOf(o.id)
-            if (idx < 0) {
-                arrangementModel.append({ id: o.id, x: o.x, y: o.y,
-                                          width: o.width, height: o.height, dpr: o.dpr })
-            } else {
-                arrangementModel.setProperty(idx, "x", o.x)
-                arrangementModel.setProperty(idx, "y", o.y)
-                arrangementModel.setProperty(idx, "width", o.width)
-                arrangementModel.setProperty(idx, "height", o.height)
-                arrangementModel.setProperty(idx, "dpr", o.dpr)
-            }
-        }
-        for (var j = arrangementModel.count - 1; j >= 0; --j) {
-            var mid = arrangementModel.get(j).id
-            var found = false
-            for (var k = 0; k < outs.length; ++k)
-                if (outs[k].id === mid) { found = true; break }
-            if (!found)
-                arrangementModel.remove(j)
-        }
-    }
-
-    // Refit only on STRUCTURAL changes (add/remove/preset/layout-load).
-    // Refitting on every drag tick re-fits the viewport under the user's
-    // cursor, which reads as "the viewport scrolls around while I drag".
-    property int fittedCount: -1
-    onOutputsChanged: {
-        syncModel()
-        if (outputs.length !== fittedCount)
-            fitAll()
-    }
-
-    Component.onCompleted: {
-        syncModel()
-        Qt.callLater(fitAll)
-    }
+    Component.onCompleted: Qt.callLater(fitAll)
 
     // ------------------------------------------------------------------ --
     // Left tool panel (plain QtQuick primitives only — no Controls — so the
@@ -521,8 +480,6 @@ Window {
                             if (!win.world) return
                             win.layoutError = win.world.loadLayout(
                                 win.world.layoutDir + "/" + modelData + ".json")
-                            if (win.layoutError === "")
-                                win.fitAll()
                         }
                     }
                 }
@@ -601,41 +558,48 @@ Window {
             transformOrigin: Item.TopLeft
 
             Repeater {
-                model: arrangementModel
+                model: win.world ? win.world.outputModel : null
 
                 VirtualOutput {
+                    required property string tileId
+                    required property real tileX
+                    required property real tileY
+                    required property real tileWidth
+                    required property real tileHeight
+                    required property real tileDpr
+
                     // Anchored to its own World position — NOT to the union's
                     // corner (see the viewport-state comment above).
                     objectName: "outputTile"
-                    x: model.x
-                    y: model.y
-                    width: model.width
-                    height: model.height
-                    outputId: model.id
-                    viewX: model.x
-                    viewY: model.y
-                    outputDpr: model.dpr
+                    x: tileX
+                    y: tileY
+                    width: tileWidth
+                    height: tileHeight
+                    outputId: tileId
+                    viewX: tileX
+                    viewY: tileY
+                    outputDpr: tileDpr
                     world: win.world
-                    selected: win.selectedId === model.id
+                    selected: win.selectedId === outputId
                     badgesVisible: win.showBadges
                     viewZoom: win.zoom
                     qualityPin: win.qualityPin
-                    z: win.selectedId === model.id ? 2 : 1
+                    z: selected ? 2 : 1
 
                     onSelectRequested: function(id) { win.selectedId = id }
                     onDragRequested: function(absWorldX, absWorldY) {
                         // Pass-through mid-drag: snapping is live, overlap
                         // resolution waits for the drop.
                         if (win.world)
-                            win.world.dragOutput(model.id, absWorldX, absWorldY)
+                            win.world.dragOutput(outputId, absWorldX, absWorldY)
                     }
                     onDropRequested: function() {
                         if (win.world)
-                            win.world.dropOutput(model.id)
+                            win.world.dropOutput(outputId)
                     }
                     onCanceled: function() {
                         if (win.world)
-                            win.world.cancelDrag(model.id)
+                            win.world.cancelDrag(outputId)
                     }
                     onPanRequested: function(dxWorld, dyWorld) {
                         // Middle-drag over an output pans the viewport; the

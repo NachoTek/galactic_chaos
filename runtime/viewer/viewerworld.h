@@ -26,6 +26,7 @@
 // wallpaper (that decision is the whole point of the tool).
 #pragma once
 
+#include <QAbstractListModel>
 #include <QObject>
 #include <QPointF>
 #include <QRgb>
@@ -48,6 +49,7 @@ enum class VisualScene;
 }
 
 class ViewerObjectInspector;
+class ViewerOutputModel;
 
 class ViewerWorld : public QObject
 {
@@ -58,6 +60,8 @@ class ViewerWorld : public QObject
     // During a drag this is the provisional geometry; save and regeneration
     // always use the committed geometry.
     Q_PROPERTY(QVariantList outputs READ outputs NOTIFY outputsChanged)
+    // Presentation order is stable for surviving IDs. New IDs append.
+    Q_PROPERTY(QAbstractListModel *outputModel READ outputModel CONSTANT)
     // The render-ready Frame shared by all Views in this World. It contains
     // Canvas objects, their tick, and native Star bytes when enabled.
     Q_PROPERTY(QVariant frame READ frame NOTIFY frameChanged)
@@ -135,6 +139,7 @@ public:
     QByteArray starPoints() const;
     QVariant frame() const;
     QVariantList outputs() const;
+    QAbstractListModel *outputModel() const;
     QVariantList objects() const;
     QVariantMap objectInspector() const;
     QVariantMap counters() const { return counters_; }
@@ -213,7 +218,8 @@ public:
     Q_INVOKABLE void clearInspectedObject();
 
     // Arrangement editing. All geometry goes through the Arrangement so the
-    // snapping and overlap rules cannot be bypassed by the UI.
+    // snapping and overlap rules cannot be bypassed by the UI. Edits from
+    // synchronous outputModel notifications are rejected until the rows settle.
     Q_INVOKABLE QVariantMap addOutput();
     Q_INVOKABLE bool removeOutput(const QString &id);
     // Interactive move: snap to flush edges; overlaps are allowed MID-DRAG
@@ -245,6 +251,7 @@ public:
 
 signals:
     void outputsChanged();
+    void layoutLoaded();
     void frameChanged();
     void objectsChanged();
     void countersChanged();
@@ -274,6 +281,8 @@ private:
     void clearBookmarkInternal();
 
     std::unique_ptr<galactic::Arrangement> arrangement_;
+    ViewerOutputModel *outputModel_ = nullptr;
+    bool applyingOutputModel_ = false;
     bool started_ = false;
     bool paused_ = false;
     QVariantMap frame_;
