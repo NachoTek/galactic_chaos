@@ -61,9 +61,19 @@ def scenario_log(check_id):
                 + "initial Single-window size: expected (1280, 800), got (1280, 800)\n"
                 + "resized Single-window size: expected (1000, 700), got (1000, 700)\n")
     if check_id == "viewer-cli":
-        return ("--help exit code: expected 0, got 0\n"
-                + "invalid option exit code: expected 2, got 2\n" * 4
-                + "option includes 'diagnostic': expected True, got True\n" * 5)
+        cases = (
+            ("--help", 0, "--single-window"),
+            ("--single-window --layout baseline-1080p", 2, "cannot be combined"),
+            ("--layout /tmp/broken layout.json", 2, "invalid layout JSON"),
+            ("--seed invalid", 2, "needs an integer"),
+            ("--density 1201", 2, "choose a valid prototype"),
+            ("--scene passage", 2, "choose a valid prototype"),
+        )
+        return "".join(
+            f"{args} exit code: expected {code}, got {code}\n"
+            f"{args} includes {diagnostic!r}: expected True, got True\n"
+            for args, code, diagnostic in cases
+        )
     return f"PASS {check_id}\n"
 
 

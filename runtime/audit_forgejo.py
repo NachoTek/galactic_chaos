@@ -11,7 +11,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-__all__ = ["AuditPublishError", "MAX_EVIDENCE_BYTES", "STATUS_CONTEXT", "STATUS_DESCRIPTION", "publish_full_audit_success"]
+__all__ = [
+    "AuditPublishError", "MAX_EVIDENCE_BYTES", "STATUS_CONTEXT",
+    "STATUS_DESCRIPTION", "api_root_url", "lookup_pull_request",
+    "publish_full_audit_success", "validate_https_url",
+    "validate_repository", "validate_token", "verify_open_main_pr",
+]
 
 STATUS_CONTEXT = "outcome-verification/full-audit"
 STATUS_DESCRIPTION = "Validated full outcome audit evidence is available"
@@ -140,17 +145,68 @@ def _api(opener, method, url, token, *, expected_status, payload=None):
     except (UnicodeDecodeError, json.JSONDecodeError):
         _fail("Forgejo API returned invalid JSON")
 
-def publish_full_audit_success(api_root, repository, pr_number, tested_sha,
-                               evidence_url, expected_sha256, write_token):
-    """Verify validated evidence, publish the audit success, and read it back."""
-    api_parts = _https_url(api_root, "API root", allow_query=False)
-    if any(part in (".", "..") for part in api_parts.path.split("/")):
+def validate_https_url(url, label, *, allow_query=True):
+    return _https_url(url, label, allow_query=allow_query)
+
+def api_root_url(api_root):
+    parts = _https_url(api_root, "API root", allow_query=False)
+    if any(part in (".", "..") for part in parts.path.split("/")):
         _fail("API root contains an invalid path")
+    return api_root.rstrip("/")
+
+def validate_repository(repository):
     if not isinstance(repository, str) or not _REPOSITORY.fullmatch(repository):
         _fail("invalid repository")
     owner, name = repository.split("/", 1)
     if owner in (".", "..") or name in (".", ".."):
         _fail("invalid repository")
+    return owner, name
+
+def validate_token(token, label="write credential"):
+    if not isinstance(token, str) or not token or any(
+            not 0x21 <= ord(char) <= 0x7E for char in token):
+        _fail(f"invalid {label}")
+    return token
+
+def _opener():
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
+def lookup_pull_request(api_root, repository, pr_number, token, *, opener=None):
+    """Read one live pull request through the validated Forgejo API."""
+    api_root = api_root_url(api_root)
+    owner, name = validate_repository(repository)
+    if isinstance(pr_number, bool) or not isinstance(pr_number, int) or pr_number <= 0:
+        _fail("invalid pull request number")
+    validate_token(token, "API credential")
+    repo_path = (f"/repos/{urllib.parse.quote(owner, safe='')}"
+                 f"/{urllib.parse.quote(name, safe='')}")
+    return _api(opener or _opener(), "GET",
+                f"{api_root}{repo_path}/pulls/{pr_number}", token, expected_status=200)
+
+def verify_open_main_pr(pr, repository, pr_number, tested_sha):
+    """Require an open PR targeting main at the exact full tested head."""
+    validate_repository(repository)
+    if not isinstance(tested_sha, str) or not _SHA.fullmatch(tested_sha):
+        _fail("invalid full commit SHA")
+    if (not isinstance(pr, dict) or pr.get("number", pr_number) != pr_number
+            or pr.get("state") != "open"
+            or not isinstance(pr.get("base"), dict) or pr["base"].get("ref") != "main"
+            or not isinstance(pr.get("head"), dict)
+            or pr["head"].get("sha") != tested_sha):
+        _fail("pull request is not an open PR to main at the tested SHA")
+    base_repo = pr["base"].get("repo")
+    head_repo = pr["head"].get("repo")
+    if ((isinstance(base_repo, dict) and base_repo.get("full_name") not in (None, repository))
+            or (isinstance(head_repo, dict)
+                and head_repo.get("full_name") not in (None, repository))):
+        _fail("pull request repository does not match the enrolled repository")
+    return pr
+
+def publish_full_audit_success(api_root, repository, pr_number, tested_sha,
+                               evidence_url, expected_sha256, write_token):
+    """Verify validated evidence, publish the audit success, and read it back."""
+    api_root = api_root_url(api_root)
+    owner, name = validate_repository(repository)
     if isinstance(pr_number, bool) or not isinstance(pr_number, int) or pr_number <= 0:
         _fail("invalid pull request number")
     if not isinstance(tested_sha, str) or not _SHA.fullmatch(tested_sha):
@@ -159,23 +215,15 @@ def publish_full_audit_success(api_root, repository, pr_number, tested_sha,
     if not isinstance(expected_sha256, str) or not _SHA256.fullmatch(expected_sha256):
         _fail("invalid expected archive SHA-256")
     expected_sha256 = expected_sha256.lower()
-    if not isinstance(write_token, str) or not write_token or any(
-            not 0x21 <= ord(char) <= 0x7E for char in write_token):
-        _fail("invalid write credential")
+    validate_token(write_token, "write credential")
     _download_evidence(evidence_url, expected_sha256, MAX_EVIDENCE_BYTES)
 
-    api_root = api_root.rstrip("/")
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+    opener = _opener()
+    pr = lookup_pull_request(
+        api_root, repository, pr_number, write_token, opener=opener)
+    verify_open_main_pr(pr, repository, pr_number, tested_sha)
     repo_path = (f"/repos/{urllib.parse.quote(owner, safe='')}"
                  f"/{urllib.parse.quote(name, safe='')}")
-    pr = _api(opener, "GET", f"{api_root}{repo_path}/pulls/{pr_number}",
-              write_token, expected_status=200)
-    if (not isinstance(pr, dict) or pr.get("number", pr_number) != pr_number
-            or pr.get("state") != "open"
-            or not isinstance(pr.get("base"), dict) or pr["base"].get("ref") != "main"
-            or not isinstance(pr.get("head"), dict)
-            or pr["head"].get("sha") != tested_sha):
-        _fail("pull request is not an open PR to main at the tested SHA")
 
     posted = _api(
         opener, "POST", f"{api_root}{repo_path}/statuses/{tested_sha}",

@@ -1,0 +1,11 @@
+FROM archlinux:base-devel-20261227.0.654923
+RUN pacman -Syu --noconfirm --needed \
+    appstream bubblewrap cmake extra-cmake-modules git \
+    kwin plasma-workspace plasma-desktop plasma-pa kscreen kpackage qt6-base qt6-declarative qt6-tools qt6-wayland \
+    dbus glib2 psmisc python python-numpy python-gobject python-dbus \
+    ffmpeg pipewire wireplumber xorg-server-xvfb xorg-xauth xdotool mesa mesa-utils \
+    && pacman -Q plasma-workspace kwin qt6-base bubblewrap \
+    && grep -aq grabContainmentImage /usr/bin/plasmashell \
+    && test -f /usr/lib/qt6/qml/org/kde/plasma/private/volume/qmldir \
+    && if getcap /usr/bin/kwin_wayland | grep -q cap_; then setcap -r /usr/bin/kwin_wayland; fi \
+    && pacman -Scc --noconfirm

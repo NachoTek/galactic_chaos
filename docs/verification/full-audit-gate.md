@@ -17,6 +17,9 @@ revision for every attempt.
    current repository, PR number, open state, target and head with Forgejo.
    Resolve the exact full head SHA. Include retargeting to `main` in trigger
    testing. A manual dispatch, if needed, must repeat the same admission checks.
+   Use the [trusted PR event dispatcher](audit-dispatch.md) for signed
+   `pull_request` admission, trusted canonical PR head fetch, automatic serial
+   job execution, manual admission and the inspected-evidence publication gate.
 2. The trusted dispatcher assigns a unique run ID and pins the inventory and
    harness to a reviewed revision. Stage the PR source at the admitted SHA.
    Run the four profiles against it. Keep the harness and its inputs outside
