@@ -5,8 +5,11 @@ Run from the repository root:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import shutil
+import ssl
 import struct
 import subprocess
 import sys
@@ -14,17 +17,24 @@ import tempfile
 import unittest
 import zlib
 from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[2]
 VALIDATOR = ROOT / "runtime" / "validate-outcome-evidence.py"
+PUBLISHER = ROOT / "runtime" / "publish-outcome-audit.py"
+STAGE = ROOT / "runtime" / "stage-outcome-evidence.py"
 RUNTIME = ROOT / "runtime"
 sys.path.insert(0, str(RUNTIME))
 from plasma_pace_analysis import analyze_run  # noqa: E402
 from audit_evidence import NATIVE_TESTS, VISUAL_TESTS
+from test_audit_forgejo import _Server, _certificate  # noqa: E402
 
 HEAD = "0123456789abcdef0123456789abcdef01234567"
 RUN_ID = "20261227T010203Z-abc12345"
 NESTED_RUN = "20261227T010000Z"
+REPOSITORY = "NachoTek/galactic-chaos"
+PR_NUMBER = 64
+STATUS_TOKEN = "forgejo-write-token-0123456789abcdef"
 CHECK_IDS = [
     ("native-suite", "desktop"),
     ("viewer-windows", "desktop"),
@@ -45,9 +55,10 @@ def png_stub() -> bytes:
             + chunk(b"IEND", b""))
 
 
-def scenario_log(check_id):
+def scenario_log(check_id, tests=None):
     if check_id in ("native-suite", "render-contracts"):
-        tests = sorted(NATIVE_TESTS if check_id == "native-suite" else VISUAL_TESTS)
+        if tests is None:
+            tests = sorted(NATIVE_TESTS if check_id == "native-suite" else VISUAL_TESTS)
         rows = [f"{i}/{len(tests)} Test #{i}: {test} .......... Passed 0.1 sec"
                 for i, test in enumerate(tests, 1)]
         return "\n".join([*rows, f"100% tests passed out of {len(tests)}", ""])
@@ -382,6 +393,92 @@ class ValidatorTests(unittest.TestCase):
         log.write_text("1/1 Test #1: render-worldview ..... Passed 0.1 sec\n100% tests passed out of 1\n")
         self.assert_rejected("missing passing tests".capitalize())
 
+    def test_required_inventories_include_current_main_tests(self):
+        self.assertIn("render-worldview-pixels", VISUAL_TESTS)
+        self.assertIn("render-worldview-pixels", NATIVE_TESTS)
+        self.assertIn("viewer-arrangement-ui", NATIVE_TESTS)
+        self.assertIn("viewer-arrangement-drag-render", NATIVE_TESTS)
+
+    def test_omitting_current_main_tests_is_rejected(self):
+        cases = [
+            ("render-contracts", "render-worldview-pixels"),
+            ("native-suite", "viewer-arrangement-ui"),
+            ("native-suite", "viewer-arrangement-drag-render"),
+        ]
+        for check_id, missing in cases:
+            with self.subTest(check_id=check_id, missing=missing):
+                original = scenario_log(check_id)
+                expected = NATIVE_TESTS if check_id == "native-suite" else VISUAL_TESTS
+                log = self.bundle / f"{check_id}.log"
+                log.write_text(scenario_log(check_id, sorted(expected - {missing})), encoding="utf-8")
+                self.assert_rejected(missing)
+                log.write_text(original, encoding="utf-8")
+
+    def test_preview_matches_required_capture_or_is_omitted(self):
+        preview = self.bundle / "preview.png"
+        first = (self.nested() / "real-seam-Virtual-0.png").read_bytes()
+        second = (self.nested() / "real-seam-Virtual-1.png").read_bytes()
+        code, result = self.run_validator()
+        self.assertEqual(code, 0, result)  # Older archives without preview still pass.
+
+        preview.write_bytes(first)
+        code, result = self.run_validator()
+        self.assertEqual(code, 0, result)
+        preview.write_bytes(second)
+        code, result = self.run_validator()
+        self.assertEqual(code, 0, result)
+        preview.write_bytes(first + b"changed")
+        self.assert_rejected("preview.png must be byte-identical to a required nested seam capture")
+        preview.write_bytes(first)
+
+    def test_preview_with_bad_views_is_rejected(self):
+        preview = self.bundle / "preview.png"
+        preview.write_bytes((self.nested() / "real-seam-Virtual-0.png").read_bytes())
+        (self.nested() / "views.txt").write_text("invalid\n", encoding="utf-8")
+        result = self.assert_rejected("views.txt has an invalid line")
+        self.assertIn("preview.png must be byte-identical to a required nested seam capture",
+                      "\n".join(result["errors"]))
+
+    def test_stage_archive_includes_matching_preview_at_root(self):
+        raw = self.base / "raw"
+        raw.mkdir()
+        shutil.copyfile(self.bundle / "worker.json", raw / "worker.json")
+        for log in self.bundle.glob("*.log"):
+            shutil.copyfile(log, raw / log.name)
+        source = self.nested()
+        run = raw / "nested" / NESTED_RUN
+        (run / "pace").mkdir(parents=True)
+        for name in ("summary.txt", "views.txt", "topology.json", "real-seam.log",
+                     "real-seam-pixels.log", "real-seam-Virtual-0.png",
+                     "real-seam-Virtual-1.png"):
+            shutil.copyfile(source / name, run / name)
+        for name in ("meta.json", "windows.tsv", "monitor.jsonl"):
+            shutil.copyfile(source / "pace" / name, run / "pace" / name)
+        shutil.copyfile(source / "pace" / "service.log", run / "worldservice.log")
+        shutil.copyfile(source / "pace" / "settings-probe.log", run / "settings-probe.log")
+
+        archive = self.base / "staged.zip"
+        proc = subprocess.run(
+            [sys.executable, str(STAGE), "--private-output", str(raw), "--archive", str(archive)],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        self.assertEqual(proc.stdout.strip().splitlines()[-1], digest)
+        with ZipFile(archive) as bundle:
+            names = set(bundle.namelist())
+            self.assertIn("preview.png", names)
+            self.assertEqual(bundle.read("preview.png"),
+                             (run / "real-seam-Virtual-0.png").read_bytes())
+            self.assertIn("worker.json", names)
+            self.assertNotIn("/", {name.split("/", 1)[0] for name in names} - {"nested"})
+        staged = self.base / "staged"
+        staged.mkdir()
+        with ZipFile(archive) as bundle:
+            bundle.extractall(staged)
+        self.assertEqual((staged / "preview.png").read_bytes(),
+                         (run / "real-seam-Virtual-0.png").read_bytes())
+
     def test_skipped_seed_log_overrides_passing_receipt(self):
         (self.bundle / "viewer-seed-roundtrip.log").write_text("SKIP seed\n")
         self.assert_rejected("lacks the exact saved and reopened seeds")
@@ -519,11 +616,136 @@ class ValidatorTests(unittest.TestCase):
         (self.bundle / "extra.json").write_text("{}\n", encoding="utf-8")
         self.assert_rejected("unexpected top-level")
 
-    def test_multiple_nested_runs_are_rejected(self):
-        import shutil
+    def test_nested_path_under_preview_name_without_preview_is_rejected(self):
+        (self.bundle / "preview.png").mkdir()
+        (self.bundle / "preview.png" / "extra.txt").write_text("extra\n", encoding="utf-8")
+        self.assert_rejected("unexpected top-level evidence file: preview.png/extra.txt")
 
+    def test_multiple_nested_runs_are_rejected(self):
         shutil.copytree(self.nested(), self.bundle / "nested" / "20261227T010001Z")
         self.assert_rejected("exactly one run directory")
+
+
+class PublishOutcomeStdoutTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.cert_dir, cert, key = _certificate()
+        cls.ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        cls.ssl_context.load_cert_chain(str(cert), str(key))
+        cls.cert_path = Path(cls.cert_dir.name) / "cert.pem"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.cert_dir.cleanup()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.bundle = self.base / "bundle"
+        self.bundle.mkdir()
+        build_bundle(self.bundle)
+        first = (self.bundle / "nested" / NESTED_RUN / "real-seam-Virtual-0.png").read_bytes()
+        (self.bundle / "preview.png").write_bytes(first)
+        self.archive = self.base / "evidence.zip"
+        self.receipt = self.base / "receipt.json"
+        self.rebuild_archive()
+
+    def rebuild_archive(self):
+        with ZipFile(self.archive, "w", ZIP_DEFLATED) as bundle:
+            for path in sorted(self.bundle.rglob("*")):
+                if path.is_file():
+                    bundle.write(path, path.relative_to(self.bundle).as_posix())
+        digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        self.receipt.write_text(json.dumps({
+            "schema_version": 1, "head": HEAD, "run_id": RUN_ID,
+            "repository": REPOSITORY, "pr": PR_NUMBER, "archive_sha256": digest,
+        }) + "\n", encoding="utf-8")
+
+    def run_publisher(self, *extra):
+        return subprocess.run(
+            [sys.executable, str(PUBLISHER), "--archive", str(self.archive),
+             "--metadata", str(self.receipt), *extra],
+            capture_output=True, text=True, check=False,
+        )
+
+    def test_validation_only_retains_validator_stdout_and_status(self):
+        valid = self.run_publisher()
+        self.assertEqual(valid.returncode, 0, valid.stderr)
+        self.assertTrue(valid.stdout.startswith(f"VALID evidence for head {HEAD} run {RUN_ID}"), valid.stdout)
+        self.assertIn("6 checks across 4 profiles", valid.stdout)
+        self.assertEqual(valid.stderr, "")
+
+        (self.bundle / "viewer-cli.log").unlink()
+        self.rebuild_archive()
+        invalid = self.run_publisher()
+        self.assertEqual(invalid.returncode, 1)
+        self.assertIn("INVALID evidence", invalid.stdout)
+        self.assertIn("missing scenario log: viewer-cli.log", invalid.stdout)
+        self.assertNotIn("Traceback", invalid.stdout + invalid.stderr)
+
+    def test_publish_stdout_is_only_the_status_json(self):
+        self.evidence_url = None
+        self.posted = []
+
+        def route(method, path, body):
+            if method == "GET" and path == "/evidence.zip":
+                return 200, {}, self.archive.read_bytes()
+            if method == "GET" and path == f"/api/v1/repos/{REPOSITORY}/pulls/{PR_NUMBER}":
+                return 200, {}, json.dumps({
+                    "number": PR_NUMBER, "state": "open",
+                    "base": {"ref": "main", "repo": {"full_name": REPOSITORY}},
+                    "head": {"sha": HEAD, "repo": {"full_name": REPOSITORY}},
+                }).encode()
+            if method == "POST" and path == f"/api/v1/repos/{REPOSITORY}/statuses/{HEAD}":
+                payload = json.loads(body)
+                self.posted.append(payload)
+                return 201, {}, json.dumps({"id": 77}).encode()
+            if method == "GET" and path == f"/api/v1/repos/{REPOSITORY}/commits/{HEAD}/statuses":
+                return 200, {}, json.dumps([{
+                    "id": 77, "context": self.posted[-1]["context"],
+                    "status": self.posted[-1]["state"],
+                    "target_url": self.posted[-1]["target_url"],
+                }]).encode()
+            return 404, {}, b"{}"
+
+        server = _Server("publisher", [], route, self.ssl_context)
+        self.addCleanup(server.close)
+        root = server.root
+        self.evidence_url = root + "/evidence.zip"
+        env = dict(os.environ, SSL_CERT_FILE=str(self.cert_path),
+                   GALACTIC_CHAOS_STATUS_TOKEN=STATUS_TOKEN)
+        result = subprocess.run(
+            [sys.executable, str(PUBLISHER), "--archive", str(self.archive),
+             "--metadata", str(self.receipt), "--api-root", root + "/api/v1",
+             "--repository", REPOSITORY, "--pr", str(PR_NUMBER),
+             "--evidence-url", self.evidence_url],
+            capture_output=True, text=True, check=False, env=env, timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertNotIn("VALID evidence", result.stdout)
+        self.assertIn("VALID evidence", result.stderr)
+        self.assertEqual(json.loads(result.stdout), {
+            "id": 77, "sha": HEAD, "context": "outcome-verification/full-audit",
+            "status": "success", "target_url": self.evidence_url,
+        })
+        self.assertEqual(len(self.posted), 1)
+        self.assertEqual(self.posted[0]["context"], "outcome-verification/full-audit")
+        self.assertEqual(self.posted[0]["state"], "success")
+
+    def test_publish_validation_failure_keeps_diagnostics_on_stderr(self):
+        (self.bundle / "viewer-cli.log").unlink()
+        self.rebuild_archive()
+        result = self.run_publisher(
+            "--api-root", "https://127.0.0.1:1/api/v1",
+            "--repository", REPOSITORY, "--pr", str(PR_NUMBER),
+            "--evidence-url", "https://127.0.0.1:1/evidence.zip",
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("INVALID evidence", result.stderr)
+        self.assertIn("missing scenario log: viewer-cli.log", result.stderr)
+        self.assertNotIn("Traceback", result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

@@ -81,6 +81,7 @@ def main():
                 [sys.executable, str(validator), "--bundle", str(evidence),
                  "--metadata", str(metadata_path)],
                 check=True,
+                stdout=sys.stderr if all(publish_inputs) else None,
             )
 
         if all(publish_inputs):

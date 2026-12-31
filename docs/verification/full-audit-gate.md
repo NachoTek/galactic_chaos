@@ -73,11 +73,17 @@ python3 runtime/stage-outcome-evidence.py --private-output "$private_output" \
   --archive "$evidence_zip"
 ```
 
+The archive contains the sanitized evidence at its root, including `preview.png`
+copied byte-for-byte from one required nested seam capture for the Homecloud
+screenshot comment. The validator accepts older archives without `preview.png`;
+if present, it must exactly match a required `real-seam-<view>.png` capture.
+
 Carry the archive SHA-256 printed by staging in the trusted run receipt
 alongside `head`, `run_id`, `repository` (owner/name), and `pr` (an integer).
 Transfer that receipt independently of the archive. Validate the archive
 from a clean trusted checkout. Supply just the archive and receipt to run
-validation locally.
+validation locally. Validation-only mode preserves the validator's human
+`VALID`/`INVALID` output and exit status.
 
 ```sh
 python3 runtime/publish-outcome-audit.py --archive "$evidence_zip" --metadata "$receipt"
@@ -85,12 +91,21 @@ python3 runtime/publish-outcome-audit.py --archive "$evidence_zip" --metadata "$
 
 After inspecting the archive and making it available to reviewers, run the
 publisher with `GALACTIC_CHAOS_STATUS_TOKEN` available only in its environment.
-Use the anonymous archive download URL for `--evidence-url`.
+Use the anonymous archive download URL for `--evidence-url`. With publishing
+arguments, stdout is exactly the JSON status readback returned by the
+publisher.
 
 ```sh
 python3 runtime/publish-outcome-audit.py --archive "$evidence_zip" --metadata "$receipt" \
   --api-root "$forgejo_api" --repository "$repository" --pr "$pr" --evidence-url "$download_url"
 ```
+
+For Homecloud, publish the exact validated ZIP with
+`publish_evidence.py --archive "$evidence_zip"` and point `--staged` at a fresh
+exact extraction of that same archive (not a re-zipped directory or an outer
+archive containing `evidence.zip`). Repacking changes the ZIP SHA-256 and
+breaks the receipt, download verification and merge checksum. Follow the
+[exact archive staging steps](audit-dispatch.md#archive-delivery-and-homecloud-staging).
 
 The worker rejects changes to the candidate's `verification.json` relative to
 the pinned policy. Review policy changes separately and update the trusted

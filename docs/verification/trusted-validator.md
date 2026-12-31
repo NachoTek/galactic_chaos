@@ -30,6 +30,7 @@ Plasma evidence and numeric pace traces. Inspect the archive and both seam
 images before sharing. Keep the private worker output on the runner.
 
 ```text
+preview.png
 worker.json
 native-suite.log
 viewer-windows.log
@@ -52,11 +53,20 @@ nested/<UTC-run>/
     settings-probe.log
 ```
 
+`preview.png` at the bundle root is optional for older archives. New staged
+archives include a byte-for-byte copy of one required nested seam capture; if
+`preview.png` is present it must exactly match a required
+`real-seam-<view>.png` capture. This lets Homecloud `publish_evidence.py
+--archive` copy the preview beside the exact validated archive without
+repacking it.
+
 The worker receipt names the tested `head` and `run_id` and lists each check
 with `id`, `profile`, `status`, `exit_code` and `log`. The validator checks
 that all six expected checks passed with exit code 0 and that their
-transcripts contain the required CTest and Viewer outcomes. It rejects
-unknown evidence files, links, special files and oversized inputs.
+transcripts contain the required CTest and Viewer outcomes, including the
+current rendered-contract inventory such as `render-worldview-pixels` and the
+Viewer arrangement checks. It rejects unknown evidence files, links, special
+files and oversized inputs.
 
 The nested report must show two adjacent 1920×1080 logical outputs at DPR 1,
 a complete zero-skip result and the required slicing, seam, pace,

@@ -14,7 +14,7 @@ VIEW_NAME = re.compile(r"[A-Za-z0-9_.-]+")
 
 VISUAL_TESTS = frozenset("""
 installed-visual-smoke render-backgroundlayer render-composition render-composedrenderer
-render-nebula-texture render-nebula-procedural render-worldview
+render-nebula-texture render-nebula-procedural render-worldview render-worldview-pixels
 worldservice-dense-frame-parity worldservice-seam
 """.split())
 NATIVE_TESTS = VISUAL_TESTS | frozenset("""
@@ -25,7 +25,8 @@ viewer-single-window-seek viewer-single-window-seek-ui viewer-single-window-even
 viewer-single-window-counters viewer-single-window-counters-overlay
 viewer-single-window-timeline-ui viewer-deformation-replay
 viewer-object-inspector viewer-single-window-inspector
-viewer-arrangement-behavior viewer-arrangement-integration worldservice-clients-cpp
+viewer-arrangement-behavior viewer-arrangement-integration
+viewer-arrangement-ui viewer-arrangement-drag-render worldservice-clients-cpp
 qmlbridge-topology qmlbridge-screentopology worldservice-qml-bridge worldservice-benchmark
 worldservice-benchmark-3600 worldservice-speed worldservice-resume worldservice-lifecycle
 worldservice-debris-transport worldservice-deformation-transport

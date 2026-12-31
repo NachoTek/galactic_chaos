@@ -8,6 +8,7 @@ beside this runtime directory, never from evidence.
 Minimal transfer schema (docs/verification/trusted-validator.md):
   bundle/
     worker.json                    # {head, run_id, checks[{id,profile,status,exit_code,log}]}
+    preview.png                    # optional; byte-identical to a required nested seam capture
     <check-id>.log                 # one regular log per trusted check
     nested/<UTC-run>/              # sanitized nested evidence, no links/specials
       summary.txt views.txt topology.json
@@ -279,9 +280,9 @@ def check_worker(bundle: Bundle, metadata: dict, inventory: list[dict], errors: 
                     check_scenario_log(log.removesuffix(".log"), text, errors)
             except Rejected as exc:
                 errors.append(str(exc))
-    allowed = {"worker.json", "nested"} | logs
+    allowed = {"worker.json", "preview.png"} | logs
     for rel in sorted(bundle.files):
-        if rel.split("/", 1)[0] not in allowed:
+        if rel not in allowed and not rel.startswith("nested/"):
             errors.append(f"unexpected top-level evidence file: {rel}")
     return checks
 
@@ -485,6 +486,18 @@ def check_pace(nested: Nested, metadata: dict, errors: list[str]):
         errors.append("nested pace result lacks a passing capacity-aware dense criterion")
 
 
+def check_preview(bundle: Bundle, nested: Nested, views: list[dict], errors: list[str]):
+    if not bundle.has("preview.png"):
+        return
+    preview = bundle.read_bytes("preview.png")
+    captures = {
+        nested.read_bytes(f"real-seam-{view['id']}.png")
+        for view in views if nested.has(f"real-seam-{view['id']}.png")
+    }
+    add(errors, preview in captures,
+        "preview.png must be byte-identical to a required nested seam capture")
+
+
 def check_nested(bundle: Bundle, metadata: dict, errors: list[str]):
     if "nested" not in bundle.dirs:
         errors.append("missing nested evidence directory")
@@ -504,6 +517,7 @@ def check_nested(bundle: Bundle, metadata: dict, errors: list[str]):
         actual = {path.removeprefix(root + "/") for path in bundle.files if path.startswith(root + "/")}
         add(errors, actual <= expected, f"unexpected nested evidence files: {sorted(actual - expected)}")
         check_seam(nested, views, errors)
+    check_preview(bundle, nested, views, errors)
     check_pace(nested, metadata, errors)
 
 

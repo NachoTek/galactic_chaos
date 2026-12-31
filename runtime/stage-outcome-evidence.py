@@ -70,7 +70,10 @@ def stage(raw, archive):
             if name == "summary.txt":
                 continue
             relative = run + "/" + name
-            output.writestr(relative, read_regular(raw, relative))
+            data = read_regular(raw, relative)
+            if name == captures[0]:
+                output.writestr("preview.png", data)
+            output.writestr(relative, data)
         traces = re.compile(
             r"^(?:" + "|".join(map(re.escape, (ADVANCE_PREFIX, PUBLICATION_PREFIX, WORLD_PREFIX)))
             + r")[0-9eE.+ -]+$"

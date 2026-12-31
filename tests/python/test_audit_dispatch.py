@@ -9,6 +9,7 @@ import json
 import os
 import socket
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
@@ -882,6 +883,27 @@ class AuditDispatchTests(unittest.TestCase):
                 self.config, self.publisher_config, run_id, url)
         self.assertEqual(len(self._publish_invocations()), 2)
 
+    def test_publish_requires_the_writable_job_lock_and_state(self):
+        run_id, _ = self._admit_manual("publish-lock")
+        job = audit_dispatch.run_job(self.config, run_id)
+        self.assertEqual(job["state"], "ready")
+        attempt = job["attempts"][0]
+        store = audit_dispatch.JobStore(self.state)
+        self.assertEqual(stat.S_IMODE(store.root.stat().st_mode), 0o700)
+        url = "https://homecloud.nachotek.com/review/PR-64/lock.zip"
+        audit_dispatch.inspect_job(
+            self.config, run_id, attempt["archive_sha256"], "operator",
+            "inspected before lock check")
+        with store.job_lock(run_id):
+            with self.assertRaises(audit_dispatch.JobBusyError):
+                audit_dispatch.publish_job(
+                    self.config, self.publisher_config, run_id, url)
+        self.assertEqual(len(self._publish_invocations()), 0)
+        published = audit_dispatch.publish_job(
+            self.config, self.publisher_config, run_id, url)
+        self.assertEqual(published["state"], "published")
+        self.assertEqual(len(self._publish_invocations()), 1)
+
     def test_cli_manual_consume_inspect_and_publish_flow(self):
         head = self._new_head("cli-flow")
         script = RUNTIME / "dispatch-pr-audit.py"
@@ -921,7 +943,10 @@ class AuditDispatchTests(unittest.TestCase):
         self.assertEqual((result["sha"], result["context"], result["target_url"]),
                          (head, CONTEXT, url))
         shown = run_cli("show", "--config", str(self.config_path), "--run-id", run_id)
-        self.assertEqual(json.loads(shown.stdout)["state"], "published")
+        shown_job = json.loads(shown.stdout)
+        self.assertEqual(shown_job["state"], "published")
+        self.assertEqual(shown_job["attempts"][-1]["archive"],
+                         job["attempts"][-1]["archive"])
         listed = run_cli("list", "--config", str(self.config_path))
         self.assertEqual(json.loads(listed.stdout)[0]["run_id"], run_id)
         missing = run_cli("show", "--config", str(self.config_path), "--run-id", "missing")
