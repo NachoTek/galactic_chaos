@@ -109,7 +109,8 @@ def galaxy_texture(destination, name, seed):
             if name in ("spiral", "barred"):
                 barred = name == "barred"
                 wind = max(0.0, r - 0.25) if barred else r
-                phase = angle - 3.9 * math.log1p(1.9 * wind) + 0.52 * (clouds - 0.5)
+                # Positive winding makes the arms trail the clockwise disk spin.
+                phase = angle + 3.9 * math.log1p(1.9 * wind) + 0.52 * (clouds - 0.5)
                 arm = smooth(-0.22, 0.96, math.cos(2 * phase))
                 dust = smooth(0.36, 0.96, math.cos(2 * phase - 0.77))
                 disk = math.exp(-2.0 * r)

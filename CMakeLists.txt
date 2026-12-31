@@ -58,6 +58,8 @@ endforeach()
 # Procedural Nebula texture generator + provider cache reuse.
 add_executable(nebula-texture-test tests/test_nebula_texture.cpp)
 target_include_directories(nebula-texture-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/core)
+target_compile_definitions(nebula-texture-test PRIVATE
+    GC_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(nebula-texture-test PRIVATE galacticchaos-nebula Qt6::Core Qt6::Gui Qt6::Quick)
 target_compile_features(nebula-texture-test PRIVATE cxx_std_17)
 add_test(NAME render-nebula-texture COMMAND nebula-texture-test)

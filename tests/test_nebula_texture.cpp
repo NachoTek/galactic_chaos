@@ -9,7 +9,9 @@
 #include <QSize>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <iterator>
 #include <limits>
 #include <vector>
 
@@ -92,6 +94,54 @@ double silhouetteIoU(const QImage &leftImage, const QImage &rightImage, int thre
         }
     }
     return unionCount > 0 ? double(intersection) / double(unionCount) : 0.0;
+}
+
+// Second-harmonic pattern phase of a two-armed Galaxy texture in one radial
+// ring. Canvas coordinates put positive angles clockwise, matching the
+// clockwise disk rotation and positive QML rotation in production.
+double armPhase(const QImage &image, double innerRadius, double outerRadius)
+{
+    const QImage rgba = image.convertToFormat(QImage::Format_RGBA8888);
+    double cosine = 0.0;
+    double sine = 0.0;
+    for (int y = 0; y < rgba.height(); ++y) {
+        const double v = 2.0 * (y + 0.5) / rgba.height() - 1.0;
+        const uchar *line = rgba.constScanLine(y);
+        for (int x = 0; x < rgba.width(); ++x) {
+            const double u = 2.0 * (x + 0.5) / rgba.width() - 1.0;
+            const double radius = std::hypot(u, v);
+            if (radius < innerRadius || radius >= outerRadius) {
+                continue;
+            }
+            const double weight = line[x * 4 + 3] / 255.0;
+            const double theta = std::atan2(v, u);
+            cosine += weight * std::cos(2.0 * theta);
+            sine += weight * std::sin(2.0 * theta);
+        }
+    }
+    return 0.5 * std::atan2(sine, cosine);
+}
+
+void checkTrailingSpiral(const char *name)
+{
+    const QImage image(QStringLiteral(GC_SOURCE_DIR)
+                       + QStringLiteral("/package/contents/ui/components/galaxies/")
+                       + QString::fromLatin1(name) + QStringLiteral(".png"));
+    CHECK(!image.isNull());
+    const double rings[][2] = {
+        {0.26, 0.34}, {0.36, 0.44}, {0.46, 0.54}, {0.56, 0.64}, {0.66, 0.74},
+    };
+    double total = 0.0;
+    for (std::size_t i = 0; i + 1 < std::size(rings); ++i) {
+        const double inner = armPhase(image, rings[i][0], rings[i][1]);
+        const double outer = armPhase(image, rings[i + 1][0], rings[i + 1][1]);
+        const double delta = std::remainder(outer - inner, std::acos(-1.0));
+        // Clockwise rotation means an outer tip that trails must sit at a
+        // smaller clockwise angle than the inner arm.
+        CHECK(delta < -0.15);
+        total += delta;
+    }
+    CHECK(total < -0.8);
 }
 
 } // namespace
@@ -263,6 +313,11 @@ int main(int argc, char **argv)
         QStringLiteral("remnant/not-a-seed"), &reported, QSize());
     CHECK(badRemnant.isNull());
     CHECK(remnantProvider.generatedCount() == 2);
+
+    // #85: Packaged diffuse spiral and barred-spiral arms trail the clockwise
+    // disk rotation in both gallery morphologies.
+    checkTrailingSpiral("spiral");
+    checkTrailingSpiral("barred");
 
     return gctest::report("render-nebula-texture");
 }
