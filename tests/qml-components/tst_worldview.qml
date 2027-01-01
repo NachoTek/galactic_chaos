@@ -93,6 +93,7 @@ Item {
         width: 320
         height: 240
         frameSource: frames
+        autoQuality: false
     }
 
     // Created with its scene already ready, bound from its host as the
@@ -122,9 +123,52 @@ Item {
         name: "WorldView"
         when: windowShown
 
+        function nebulaLayer(item) {
+            const scene = findChild(item, "composedRenderer")
+            for (let i = 0; i < scene.children.length; ++i) {
+                const child = scene.children[i]
+                if (child.cloudTextures !== undefined
+                        && child.legacyCloudTextures !== undefined
+                        && child.galaxyTextures !== undefined)
+                    return child
+            }
+            return null
+        }
+
+        function startupTextureUrls(layer) {
+            // Mirror NebulaLayer's Component.onCompleted preload.
+            var urls = []
+            for (var i = 0; i < layer.legacyCloudTextures.length; ++i)
+                urls.push(layer.legacyCloudTextures[i])
+            for (var j = 0; j < layer.galaxyTextures.length - 1; ++j)
+                urls.push(layer.galaxyTextures[j])
+            for (var k = 0; k < layer.cloudTextures.length; ++k)
+                urls.push(layer.cloudTextures[k])
+            return urls
+        }
+
+        function waitForStartupTextures() {
+            const layer = nebulaLayer(view)
+            verify(layer !== null, "WorldView hosts the shipped NebulaLayer")
+            tryVerify(function() {
+                return startupTextureUrls(layer).every(function(url) {
+                    return layer.textureCanvas.isImageLoaded(url)
+                })
+            }, 3000, "startup Nebula textures finish loading while unready")
+        }
+
+        function nextEventLoopTurn() {
+            var turned = false
+            Qt.callLater(function() { turned = true })
+            tryVerify(function() { return turned }, 1000, "event loop turn")
+        }
+
         // Every test starts from the same view: not ready, with a view, at
-        // the World origin, 320 x 240. The counters are compared as deltas,
-        // so their absolute values do not matter.
+        // the World origin, 320 x 240. Startup Nebula preloads must finish
+        // while it is still unready, so their asynchronous textureReady
+        // invalidations cannot land after a test publishes or makes ready.
+        // The counters are compared as deltas, so their absolute values do
+        // not matter.
         function init() {
             view.ready = false
             view.hasView = true
@@ -132,6 +176,7 @@ Item {
             view.height = 240
             view.viewX = 0
             view.viewY = 0
+            waitForStartupTextures()
         }
 
         function test_ready_view_paints_the_latest_complete_frame() {
@@ -280,6 +325,9 @@ Item {
             const before = view.repaintCount
             view.ready = true
             tryCompare(view, "repaintCount", before + 1)
+            nextEventLoopTurn()
+            compare(view.repaintCount, before + 1,
+                    "becoming ready commits once with no late invalidation")
         }
 
         function test_01_repaints_once_per_published_frame() {
@@ -287,6 +335,9 @@ Item {
             var before = view.repaintCount
             frames.publish(Fx.stars())
             tryCompare(view, "repaintCount", before + 1)
+            nextEventLoopTurn()
+            compare(view.repaintCount, before + 1,
+                    "one published frame commits once with no late invalidation")
         }
 
         function test_02_a_tick_that_changes_no_object_does_not_repaint() {
@@ -294,7 +345,7 @@ Item {
             makeReady()
             var before = view.repaintCount
             frames.tick += 1
-            wait(50)
+            nextEventLoopTurn()
             compare(view.repaintCount, before)
         }
 
@@ -327,6 +378,9 @@ Item {
             view.ready = true
             tryCompare(view, "repaintCount", repaints + 1)
             compare(view.backgroundRepaintCount, backgrounds + 1)
+            nextEventLoopTurn()
+            compare(view.repaintCount, repaints + 1,
+                    "becoming ready commits once with no late invalidation")
         }
 
         function test_06_a_size_change_repaints_the_background_with_the_objects() {
