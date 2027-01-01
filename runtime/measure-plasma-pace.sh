@@ -15,9 +15,14 @@
 #
 # Usage:
 #   runtime/measure-plasma-pace.sh [--no-build] [--window-seconds S]
-#                                  [--windows N] [--warmup S] [--seed N]
-#                                  [--cases name:workload:outputs,...]
-#                                  [--evidence DIR]
+#                                  [--windows N] [--warmup S] [--settle S]
+#                                  [--seed N] [--cases name,...] [--evidence DIR]
+#
+# Defaults: two fixed 12 s measurement windows per speed (--window-seconds 12,
+# --windows 2). Explicit --window-seconds/--windows overrides remain available
+# for diagnostics; they are recorded in host/meta and the same analyzer
+# criteria apply, so a diagnostic override never silently weakens official
+# acceptance.
 #
 # Cases default to baseline-1,baseline-2,dense-1,dense-2.
 set -uo pipefail
@@ -45,8 +50,8 @@ if [ "${GC_PACE_INNER:-0}" = 1 ]; then
     density="${GC_PACE_DENSITY:?}"
     outputs="${GC_PACE_OUTPUTS:?}"
     workload="${GC_PACE_WORKLOAD:?}"
-    window_seconds="${GC_PACE_WINDOW_SECONDS:-2}"
-    window_count="${GC_PACE_WINDOWS:-3}"
+    window_seconds="${GC_PACE_WINDOW_SECONDS:-12}"
+    window_count="${GC_PACE_WINDOWS:-2}"
     warmup="${GC_PACE_WARMUP:-2}"
     settle="${GC_PACE_SETTLE:-0}"
 
@@ -76,9 +81,14 @@ if [ "${GC_PACE_INNER:-0}" = 1 ]; then
     ulimit -c 0
 
     start_group() {
+        local timeout_s=600
+        if [ "${1:-}" = --timeout ]; then
+            timeout_s="$2"
+            shift 2
+        fi
         local log="$1"; shift
         local -a cmd=("$@")
-        setsid timeout -k 10 240 "${cmd[@]}" > "$run_dir/$log.log" 2>&1 &
+        setsid timeout -k 10 "$timeout_s" "${cmd[@]}" > "$run_dir/$log.log" 2>&1 &
         LAST_PID=$!
         NESTED_PIDS+=("$LAST_PID")
     }
@@ -238,7 +248,7 @@ if [ "${GC_PACE_INNER:-0}" = 1 ]; then
     [ -f "$PKG_DIR/contents/ui/imports/galacticchaos/qmldir" ] || fail "installed package missing bundled module"
 
     # --- Nested compositor + authoritative output geometry -----------------
-    start_group kwin kwin_wayland --virtual --socket "$WAYLAND_DISPLAY" \
+    start_group --timeout 900 kwin kwin_wayland --virtual --socket "$WAYLAND_DISPLAY" \
         --no-lockscreen --no-global-shortcuts --no-kactivities \
         --width 1920 --height 1080 --output-count "$outputs"
     ready=0
@@ -298,7 +308,7 @@ if [ "${GC_PACE_INNER:-0}" = 1 ]; then
     }
     start_plasma() {
         local log="$1"
-        start_group "$log" plasmashell --no-respawn
+        start_group --timeout 900 "$log" plasmashell --no-respawn
         PLASMA_PID=$LAST_PID
         for _ in $(seq 1 120); do
             gdbus call --session --dest org.kde.plasmashell --object-path /PlasmaShell \
@@ -393,9 +403,69 @@ if [ "${GC_PACE_INNER:-0}" = 1 ]; then
         printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
             "$label" "$speed" "$s_mono" "$e_mono" "$s_wall" "$e_wall" >> "$run_dir/windows.tsv"
     }
-    for i in $(seq 1 "$window_count"); do
-        record_window "4x-w$i" 4
-    done
+    bracket_timeout=12
+    wait_for_speed_commit() { # <log> <speed> <fresh|after> <since_ns> [timeout_s]
+        python3 - "$@" <<'PY'
+import sys, time
+from pathlib import Path
+path = Path(sys.argv[1])
+speed = float(sys.argv[2])
+mode = sys.argv[3]
+since = int(sys.argv[4])
+timeout = float(sys.argv[5]) if len(sys.argv) > 5 else 12.0
+prefix = "galacticchaos.pacing.publication: "
+deadline = time.monotonic() + timeout
+while True:
+    if path.exists():
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            lines = []
+        for raw in lines:
+            if not raw.startswith(prefix):
+                continue
+            parts = raw[len(prefix):].split()
+            if len(parts) != 6:
+                continue
+            try:
+                mono = int(parts[0])
+                row_speed = float(parts[5])
+            except ValueError:
+                continue
+            if abs(row_speed - speed) > 0.05:
+                continue
+            if (mode == "after" and mono > since) or (
+                mode == "fresh" and mono >= since
+            ):
+                print(mono)
+                raise SystemExit(0)
+    if time.monotonic() >= deadline:
+        print(
+            f"timed out waiting for {speed:g}x publication commit "
+            f"({mode}) at {since} ns",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+    time.sleep(0.05)
+PY
+    }
+    pace_publication_ok=1
+    read -r bracket_start_ns _ < <(stamp)
+    if wait_for_speed_commit "$run_dir/service.log" 4 fresh \
+            "$bracket_start_ns" "$bracket_timeout"; then
+        for i in $(seq 1 "$window_count"); do
+            record_window "4x-w$i" 4
+        done
+        read -r bracket_end_ns _ < <(stamp)
+        if ! wait_for_speed_commit "$run_dir/service.log" 4 after \
+                "$bracket_end_ns" "$bracket_timeout"; then
+            echo "FAIL pace 4x publication tail bracket missing after windows (bounded readiness)" >&2
+            pace_publication_ok=0
+        fi
+    else
+        echo "FAIL pace 4x publication bracket missing before windows (bounded readiness)" >&2
+        pace_publication_ok=0
+    fi
 
     mkdir -p "$run_dir/probes"
     ln -sfn "$PKG_DIR" "$run_dir/package"
@@ -415,9 +485,22 @@ if [ "${GC_PACE_INNER:-0}" = 1 ]; then
         || fail "settings page did not reach 20x (got ${speed_after:-none})"
     printf 'speed_before=%s\nspeed_after=%s\n' "$speed_before" "$speed_after" > "$run_dir/speed-readback.txt"
     sleep "$settle"
-    for i in $(seq 1 "$window_count"); do
-        record_window "20x-w$i" 20
-    done
+    read -r bracket_start_ns _ < <(stamp)
+    if wait_for_speed_commit "$run_dir/service.log" 20 fresh \
+            "$bracket_start_ns" "$bracket_timeout"; then
+        for i in $(seq 1 "$window_count"); do
+            record_window "20x-w$i" 20
+        done
+        read -r bracket_end_ns _ < <(stamp)
+        if ! wait_for_speed_commit "$run_dir/service.log" 20 after \
+                "$bracket_end_ns" "$bracket_timeout"; then
+            echo "FAIL pace 20x publication tail bracket missing after windows (bounded readiness)" >&2
+            pace_publication_ok=0
+        fi
+    else
+        echo "FAIL pace 20x publication bracket missing before windows (bounded readiness)" >&2
+        pace_publication_ok=0
+    fi
     # Let the monitor take a post-window sample so exact endpoints are bracketed.
     sleep 0.3
 
@@ -430,10 +513,17 @@ if [ "${GC_PACE_INNER:-0}" = 1 ]; then
     wait "$MON_PID" 2>/dev/null || true
     MON_PID=""
 
-    echo "PASS startup/config/settings/measurement phases completed" > "$run_dir/phases.txt"
+    if [ "$pace_publication_ok" = 1 ]; then
+        echo "PASS startup/config/settings/measurement phases completed" > "$run_dir/phases.txt"
+    else
+        echo "FAIL pace publication brackets incomplete" > "$run_dir/phases.txt"
+    fi
     stop_plasma
     stop_group "$service_group"
     teardown
+    if [ "$pace_publication_ok" != 1 ]; then
+        exit 1
+    fi
     exit "$TEARDOWN_RC"
 fi
 
@@ -441,8 +531,9 @@ fi
 # Outer orchestration: build once, run the requested matrix cases.
 # ---------------------------------------------------------------------------
 DO_BUILD=1
-WINDOW_SECONDS=2
-WINDOWS=3
+WINDOW_SECONDS=12
+WINDOWS=2
+WINDOW_OPTION_OVERRIDE=0
 WARMUP=2
 SETTLE=0
 SEED=24301
@@ -451,8 +542,8 @@ EVIDENCE=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --no-build) DO_BUILD=0; shift ;;
-        --window-seconds) WINDOW_SECONDS="$2"; shift 2 ;;
-        --windows) WINDOWS="$2"; shift 2 ;;
+        --window-seconds) WINDOW_SECONDS="$2"; WINDOW_OPTION_OVERRIDE=1; shift 2 ;;
+        --windows) WINDOWS="$2"; WINDOW_OPTION_OVERRIDE=1; shift 2 ;;
         --warmup) WARMUP="$2"; shift 2 ;;
         --settle) SETTLE="$2"; shift 2 ;;
         --seed) SEED="$2"; shift 2 ;;
@@ -553,6 +644,12 @@ else
 fi
 COMMIT=$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)
 BRANCH=$(git -C "$REPO" rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)
+if [ "$WINDOW_OPTION_OVERRIDE" = 1 ]; then
+    DIAGNOSTIC=true
+    echo "NOTE diagnostic window override: window_seconds=$WINDOW_SECONDS windows=$WINDOWS (same official analyzer criteria apply; defaults are 12s x 2)" >&2
+else
+    DIAGNOSTIC=false
+fi
 {
     echo "commit=$COMMIT"
     echo "branch=$BRANCH"
@@ -564,7 +661,7 @@ BRANCH=$(git -C "$REPO" rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)
     echo "plasmashell=$(plasmashell --version 2>/dev/null | head -1)"
     echo "qt=$(qmake6 -query QT_VERSION 2>/dev/null || echo unknown)"
     echo "monotonic_clock=CLOCK_MONOTONIC"
-    echo "seed=$SEED window_seconds=$WINDOW_SECONDS windows=$WINDOWS warmup=$WARMUP settle=$SETTLE"
+    echo "seed=$SEED window_seconds=$WINDOW_SECONDS windows=$WINDOWS warmup=$WARMUP settle=$SETTLE diagnostic=$DIAGNOSTIC"
 } > "$EV/host.txt"
 echo "evidence: $EV"
 
@@ -600,8 +697,8 @@ for case_name in "${case_array[@]}"; do
         exit 2
     fi
     mkdir "$run_dir" || { echo "FAIL cannot create case directory: $run_dir" >&2; exit 2; }
-    printf '{"case":"%s","workload":"%s","outputs":%s,"density":%s,"seed":%s,"window_seconds":%s,"windows":%s,"warmup":%s,"settle":%s,"monotonic_clock":"CLOCK_MONOTONIC","commit":"%s","branch":"%s"}\n' \
-        "$case_name" "$workload" "$outputs" "$density" "$SEED" "$WINDOW_SECONDS" "$WINDOWS" "$WARMUP" "$SETTLE" "$COMMIT" "$BRANCH" > "$run_dir/meta.json"
+    printf '{"case":"%s","workload":"%s","outputs":%s,"density":%s,"seed":%s,"window_seconds":%s,"windows":%s,"warmup":%s,"settle":%s,"diagnostic":%s,"monotonic_clock":"CLOCK_MONOTONIC","commit":"%s","branch":"%s"}\n' \
+        "$case_name" "$workload" "$outputs" "$density" "$SEED" "$WINDOW_SECONDS" "$WINDOWS" "$WARMUP" "$SETTLE" "$DIAGNOSTIC" "$COMMIT" "$BRANCH" > "$run_dir/meta.json"
     root=$(mktemp -d "${TMPDIR:-/tmp}/gc-pace-XXXXXX") || exit 1
     if ! mkdir -p "$root/run" "$root/config" "$root/share" "$root/cache" "$root/home" "$root/state" ||
         ! chmod 700 "$root/run"; then

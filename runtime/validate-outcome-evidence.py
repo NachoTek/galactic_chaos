@@ -32,7 +32,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from audit_evidence import NATIVE_TESTS, NESTED_FILES, PACE_LOGS, VIEW_NAME, VISUAL_TESTS, complete_capture
-from plasma_pace_analysis import AnalysisError, analyze_run  # noqa: E402
+from plasma_pace_analysis import (  # noqa: E402
+    DENSE_WINDOW_SECONDS,
+    DENSE_WINDOWS_PER_SPEED,
+    AnalysisError,
+    analyze_run,
+    load_windows,
+)
 
 VALIDATOR = "galactic-chaos-outcome-evidence"
 PROFILES = ["desktop", "cli", "visual-design", "animation"]
@@ -468,11 +474,33 @@ def check_pace(nested: Nested, metadata: dict, errors: list[str]):
         errors.append("nested pace/meta.json must be an object")
         return
     expected = {"case": "nested-2", "workload": "dense", "outputs": 2, "density": 1200,
-                "seed": 24301, "windows": 2, "commit": metadata["head"]}
+                "seed": 24301, "window_seconds": DENSE_WINDOW_SECONDS,
+                "windows": DENSE_WINDOWS_PER_SPEED, "commit": metadata["head"]}
     for key, value in expected.items():
         add(errors, meta.get(key) == value, f"nested pace/meta.json {key} must be {value!r}, got {meta.get(key)!r}")
     add(errors, meta.get("monotonic_clock") in (None, "CLOCK_MONOTONIC"),
         "nested pace/meta.json clock is not CLOCK_MONOTONIC")
+    try:
+        windows = load_windows(nested.path("pace/windows.tsv"), DENSE_WINDOWS_PER_SPEED)
+    except (AnalysisError, OSError, ValueError, KeyError) as exc:
+        errors.append(f"nested pace/windows.tsv rejected: {exc}")
+    else:
+        for window in windows:
+            mono_delta_ns = window["end_mono_ns"] - window["start_mono_ns"]
+            wall_delta_ms = window["end_wall_ms"] - window["start_wall_ms"]
+            min_mono_ns = int(DENSE_WINDOW_SECONDS * 1_000_000_000)
+            max_mono_ns = 13_000_000_000
+            min_wall_ms = int(DENSE_WINDOW_SECONDS * 1000) - 1
+            max_wall_ms = 13_000 + 1
+            add(
+                errors,
+                min_mono_ns <= mono_delta_ns <= max_mono_ns
+                and min_wall_ms <= wall_delta_ms <= max_wall_ms,
+                f"nested pace window {window['label']} measured "
+                f"{mono_delta_ns / 1e9:.3f}s mono / "
+                f"{wall_delta_ms / 1000:.3f}s wall, "
+                f"expected official {DENSE_WINDOW_SECONDS:g} s windows",
+            )
     try:
         result = analyze_run(nested.path("pace/meta.json").parent)
     except (AnalysisError, OSError, ValueError, KeyError, json.JSONDecodeError) as exc:

@@ -470,7 +470,7 @@ fi
 # ---------------------------------------------------------------------------
 # 2. Nested headless compositor.
 # ---------------------------------------------------------------------------
-start_group kwin timeout 300s kwin_wayland --virtual --socket "$WAYLAND_DISPLAY" \
+start_group kwin timeout 900s kwin_wayland --virtual --socket "$WAYLAND_DISPLAY" \
     --no-lockscreen --no-global-shortcuts --no-kactivities \
     --width "$WIDTH" --height "$HEIGHT" --scale "$SCALE" \
     --output-count "$OUTPUTS"
@@ -583,7 +583,7 @@ shell_eval() {
 
 PLASMA_PID=""
 start_plasmashell() { # start_plasmashell <log-name>
-    start_group "$1" timeout 240s plasmashell --no-respawn
+    start_group "$1" timeout 900s plasmashell --no-respawn
     PLASMA_PID=$LAST_PID
     local ok=0
     for _ in $(seq 1 120); do
@@ -878,7 +878,7 @@ fi
 
 export QT_LOGGING_RULES='galacticchaos.pacing.paint.debug=true;galacticchaos.pacing.world.debug=true;galacticchaos.pacing.publication.debug=true;galacticchaos.pacing.advance.debug=true'
 start_capture_world() { # start_capture_world <log> <seed>
-    start_group "$1" timeout 240s env GALACTIC_CHAOS_CAPTURE=1 "$STAGE/bin/galactic-chaos-worldservice" \
+    start_group "$1" timeout 600s env GALACTIC_CHAOS_CAPTURE=1 "$STAGE/bin/galactic-chaos-worldservice" \
         --topology "$TOPO" --seed "$2" --speed 1
     SVC_PID=$LAST_PID
     wait_for_owner org.nachotek.GalacticChaos.WorldService 80
@@ -903,7 +903,7 @@ svc_set_speed() { # svc_set_speed <multiplier>
         --method org.nachotek.GalacticChaos.World1.SetSpeed "$1" >/dev/null 2>&1
 }
 
-start_group dbus-monitor timeout 240s dbus-monitor --session \
+start_group dbus-monitor timeout 600s dbus-monitor --session \
     "type='method_call',interface='org.nachotek.GalacticChaos.World1'"
 MON_PID=$LAST_PID
 sleep 0.5
@@ -1103,19 +1103,69 @@ fi
 check_topology_log "restart phase" plasmashell-restart
 
 # ---------------------------------------------------------------------------
-# 6. Speed: real settings page 4x -> 20x plus repeated equal windows, classified
-#    by the same shared analyzer/criteria as runtime/measure-plasma-pace.sh.
-#    The nested service is the dense reference workload (--density default
-#    1200, survey); the classifier requires real 4x/20x readback, coherent
-#    public diagnostics, saturation of the simulation thread (measured from
-#    advanceTo thread CPU/step cost, not aggregate process CPU), bounded live
-#    progress, and publication tracking. Sparse scaling stays in the pace
-#    matrix and worldservice-speed.
+# 6. Speed: real settings page 4x -> 20x plus fixed two 12 s equal windows per
+#    speed, classified by the same shared analyzer/criteria as
+#    runtime/measure-plasma-pace.sh. The nested service is the dense reference
+#    workload (--density default 1200, survey); the classifier requires real
+#    4x/20x readback, coherent public diagnostics, saturation of the simulation
+#    thread (measured from advanceTo thread CPU/step cost, not aggregate
+#    process CPU), bounded live progress, several publication commits per
+#    window with bounded intercommit gaps, and >=75% publication tracking.
+#    Sparse scaling stays in the pace matrix and worldservice-speed.
 # ---------------------------------------------------------------------------
 PACE_DIR="$EV/pace"
+PACE_WINDOW_SECONDS=12
+# Readiness timeout is deliberately beyond the 5 s intercommit gap bound; an
+# incomplete same-speed publication bracket fails closed.
+PACE_BRACKET_TIMEOUT=12
+wait_for_speed_commit() { # <log> <speed> <fresh|after> <since_ns> [timeout_s]
+    python3 - "$@" <<'PY'
+import sys, time
+from pathlib import Path
+path = Path(sys.argv[1])
+speed = float(sys.argv[2])
+mode = sys.argv[3]
+since = int(sys.argv[4])
+timeout = float(sys.argv[5]) if len(sys.argv) > 5 else 12.0
+prefix = "galacticchaos.pacing.publication: "
+deadline = time.monotonic() + timeout
+while True:
+    if path.exists():
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            lines = []
+        for raw in lines:
+            if not raw.startswith(prefix):
+                continue
+            parts = raw[len(prefix):].split()
+            if len(parts) != 6:
+                continue
+            try:
+                mono = int(parts[0])
+                row_speed = float(parts[5])
+            except ValueError:
+                continue
+            if abs(row_speed - speed) > 0.05:
+                continue
+            if (mode == "after" and mono > since) or (
+                mode == "fresh" and mono >= since
+            ):
+                print(mono)
+                raise SystemExit(0)
+    if time.monotonic() >= deadline:
+        print(
+            f"timed out waiting for {speed:g}x publication commit "
+            f"({mode}) at {since} ns",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+    time.sleep(0.05)
+PY
+}
 mkdir -p "$PACE_DIR"
 PACE_COMMIT=${GC_VERIFICATION_HEAD:-$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)}
-printf '{"case":"nested-%s","workload":"dense","outputs":%s,"density":1200,"seed":24301,"window_seconds":2,"windows":2,"warmup":2,"settle":0,"monotonic_clock":"CLOCK_MONOTONIC","commit":"%s","branch":"nested"}\n' \
+printf '{"case":"nested-%s","workload":"dense","outputs":%s,"density":1200,"seed":24301,"window_seconds":12,"windows":2,"warmup":2,"settle":0,"monotonic_clock":"CLOCK_MONOTONIC","commit":"%s","branch":"nested"}\n' \
     "$SCREEN_COUNT" "$SCREEN_COUNT" "$PACE_COMMIT" > "$PACE_DIR/meta.json"
 ln -sfn ../worldservice.log "$PACE_DIR/service.log"
 
@@ -1138,6 +1188,7 @@ for _ in $(seq 1 120); do
     fi
     sleep 0.1
 done
+pace_publication_ok=1
 if [ "$pace_monitor_ready" = 1 ]; then
     sleep 0.4
     printf 'label\tspeed\tstart_mono_ns\tend_mono_ns\tstart_wall_ms\tend_wall_ms\n' > "$PACE_DIR/windows.tsv"
@@ -1147,13 +1198,26 @@ if [ "$pace_monitor_ready" = 1 ]; then
     record_pace_window() {
         local label="$1" speed="$2" s_mono s_wall e_mono e_wall
         read -r s_mono s_wall < <(stamp_pace)
-        sleep 2
+        sleep "$PACE_WINDOW_SECONDS"
         read -r e_mono e_wall < <(stamp_pace)
         printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
             "$label" "$speed" "$s_mono" "$e_mono" "$s_wall" "$e_wall" >> "$PACE_DIR/windows.tsv"
     }
-    record_pace_window "4x-w1" 4
-    record_pace_window "4x-w2" 4
+    read -r bracket_start_ns _ < <(stamp_pace)
+    if wait_for_speed_commit "$PACE_DIR/service.log" 4 fresh \
+            "$bracket_start_ns" "$PACE_BRACKET_TIMEOUT"; then
+        record_pace_window "4x-w1" 4
+        record_pace_window "4x-w2" 4
+        read -r bracket_end_ns _ < <(stamp_pace)
+        if ! wait_for_speed_commit "$PACE_DIR/service.log" 4 after \
+                "$bracket_end_ns" "$PACE_BRACKET_TIMEOUT"; then
+            record FAIL "pace 4x publication tail bracket missing after windows (bounded readiness)"
+            pace_publication_ok=0
+        fi
+    else
+        record FAIL "pace 4x publication bracket missing before windows (bounded readiness)"
+        pace_publication_ok=0
+    fi
 fi
 note "service speed before settings: ${startup_speed:-?}x"
 
@@ -1169,8 +1233,21 @@ ln -sfn ../settings-probe.log "$PACE_DIR/settings-probe.log"
 speed_after=$(svc_prop speed)
 if [ "$pace_monitor_ready" = 1 ]; then
     sleep 0.5
-    record_pace_window "20x-w1" 20
-    record_pace_window "20x-w2" 20
+    read -r bracket_start_ns _ < <(stamp_pace)
+    if wait_for_speed_commit "$PACE_DIR/service.log" 20 fresh \
+            "$bracket_start_ns" "$PACE_BRACKET_TIMEOUT"; then
+        record_pace_window "20x-w1" 20
+        record_pace_window "20x-w2" 20
+        read -r bracket_end_ns _ < <(stamp_pace)
+        if ! wait_for_speed_commit "$PACE_DIR/service.log" 20 after \
+                "$bracket_end_ns" "$PACE_BRACKET_TIMEOUT"; then
+            record FAIL "pace 20x publication tail bracket missing after windows (bounded readiness)"
+            pace_publication_ok=0
+        fi
+    else
+        record FAIL "pace 20x publication bracket missing before windows (bounded readiness)"
+        pace_publication_ok=0
+    fi
 fi
 note "service speed after settings: ${speed_after:-?}x"
 
@@ -1185,10 +1262,13 @@ pace_rc=1
 if [ "$pace_monitor_ready" = 1 ] && [ -s "$PACE_DIR/monitor.jsonl" ] \
         && [ -s "$PACE_DIR/windows.tsv" ] && [ -s "$PACE_DIR/service.log" ]; then
     python3 "$HARNESS/analyze-plasma-pace.py" "$PACE_DIR" \
-        --wait-for-bracket 8 \
+        --wait-for-bracket 15 \
         --json-out "$PACE_DIR/analysis.json" \
         --text-out "$PACE_DIR/analysis.txt" > "$PACE_DIR/analysis.stdout" 2>&1
     pace_rc=$?
+fi
+if [ "$pace_publication_ok" != 1 ]; then
+    pace_rc=1
 fi
 if [ -n "$PACE_MON_PID" ]; then
     stop_group "$PACE_MON_PID"

@@ -116,14 +116,14 @@ def summary_text(checks: list[str] | None = None) -> str:
 
 def write_pace(run_dir: Path) -> None:
     windows = [
-        ("4x-w1", 4.0, 1.0, 3.0),
-        ("4x-w2", 4.0, 3.4, 5.4),
-        ("20x-w1", 20.0, 6.2, 8.2),
-        ("20x-w2", 20.0, 8.6, 10.6),
+        ("4x-w1", 4.0, 1.0, 13.0),
+        ("4x-w2", 4.0, 13.5, 25.5),
+        ("20x-w1", 20.0, 31.0, 43.0),
+        ("20x-w2", 20.0, 43.5, 55.5),
     ]
     pace_4, pace_20 = 3.7, 2.5
     sim_cores, pub_ratio, discarded_rate = 0.98, 0.98, 0.4
-    settings_time, end_time = 5.8, 11.5
+    settings_time, end_time = 28.0, 58.0
 
     def sim_time(t: float) -> float:
         return pace_4 * t if t <= settings_time else pace_4 * settings_time + pace_20 * (t - settings_time)
@@ -144,7 +144,7 @@ def write_pace(run_dir: Path) -> None:
         "outputs": 2,
         "density": 1200,
         "seed": 24301,
-        "window_seconds": 2,
+        "window_seconds": 12,
         "windows": 2,
         "warmup": 2,
         "settle": 0,
@@ -508,6 +508,43 @@ class ValidatorTests(unittest.TestCase):
     def test_metadata_run_id_mismatch_is_rejected(self):
         write_metadata(self.metadata, run_id="different-run")
         self.assert_rejected("trusted metadata run_id")
+
+    def test_short_dense_windows_are_rejected_by_real_timestamps(self):
+        path = self.nested() / "pace" / "windows.tsv"
+        lines = path.read_text(encoding="utf-8").splitlines()
+        header = lines[0]
+        rows = [line.split("\t") for line in lines[1:]]
+        with path.open("w", encoding="utf-8") as handle:
+            handle.write(header + "\n")
+            for fields in rows:
+                start_ns = int(fields[2])
+                start_wall = int(fields[4])
+                fields[3] = str(start_ns + 2_000_000_000)
+                fields[5] = str(start_wall + 2000)
+                handle.write("\t".join(fields) + "\n")
+        self.assert_rejected("expected official 12 s windows")
+
+    def test_just_under_twelve_second_windows_are_rejected(self):
+        path = self.nested() / "pace" / "windows.tsv"
+        lines = path.read_text(encoding="utf-8").splitlines()
+        header = lines[0]
+        rows = [line.split("\t") for line in lines[1:]]
+        with path.open("w", encoding="utf-8") as handle:
+            handle.write(header + "\n")
+            for fields in rows:
+                start_ns = int(fields[2])
+                start_wall = int(fields[4])
+                fields[3] = str(start_ns + 11_999_000_000)
+                fields[5] = str(start_wall + 11999)
+                handle.write("\t".join(fields) + "\n")
+        self.assert_rejected("expected official 12 s windows")
+
+    def test_nested_pace_metadata_must_record_official_windows(self):
+        path = self.nested() / "pace" / "meta.json"
+        meta = json.loads(path.read_text(encoding="utf-8"))
+        meta["window_seconds"] = 2
+        path.write_text(json.dumps(meta) + "\n", encoding="utf-8")
+        self.assert_rejected("window_seconds")
 
     def test_stale_nested_pace_commit_is_rejected(self):
         meta_path = self.nested() / "pace" / "meta.json"

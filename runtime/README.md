@@ -191,10 +191,35 @@ Evidence lands in `runtime/evidence/<UTC timestamp>/` (git-ignored):
   (`elapsedUsec`), simulation-step/thread-CPU/discarded-backlog, process CPU
   and publication timing. The nested lane and `runtime/measure-plasma-pace.sh`
   use the same analyzer/classifier (`runtime/plasma_pace_analysis.py`) on the
-  shared Linux `CLOCK_MONOTONIC` timeline. Dense capacity evidence requires
-  the simulation thread itself to be saturated (measured advance step cost and
-  capacity), live progress positive/non-collapsed, and publication tracking;
-  aggregate process CPU alone cannot pass. Sparse 4x→20x scaling is covered by
+  shared Linux `CLOCK_MONOTONIC` timeline. Both use two fixed 12 s dense
+  measurement windows per speed by default (the matrix still accepts explicit
+  `--window-seconds`/`--windows` diagnostic overrides, marked in its metadata,
+  under the same criteria). Dense runs apply two additional guards while the
+  sparse baseline keeps its original scaling/75% checks: every dense window
+  must contain several publication commits (at least 4), and every intercommit
+  gap — including the commits bracketing both window boundaries — must stay
+  within 5.0 s. Missing same-speed commits before or after a dense window fail
+  the dense bracket criterion instead of substituting a partial edge gap.
+  Both harnesses wait (bounded at 12 s, beyond the 5 s gap bound, failing
+  closed) for actual same-speed publication commits before collecting and
+  after finishing each speed's window pair, before changing speed or stopping.
+  The bound is derived from the observed capacity-limited dense cadence: 4x
+  commit spacing measured 1.59–2.39 s, so 5.0 s is about 2.1× the worst
+  measured gap; validate it on the capacity-limited runner. The analyzer
+  reports commit timestamps, gaps, and wall/simulation endpoint lags so phase
+  alignment is visible, and rejects a multi-second stall followed by a
+  catch-up burst even if aggregate tracking still reaches 75%. The trusted
+  Dense windows reject in-window publication rows whose recorded speed does
+  not match the requested speed and require unique publication timestamps.
+  The validator additionally rejects nested evidence whose real measured
+  `windows.tsv` timestamps are not two 12–13 s windows per speed (monotonic
+  duration at least exactly 12 s in integer nanoseconds, wall duration 12–13 s
+  with 1 ms rounding allowance); matrix diagnostic overrides remain outside
+  that trusted path. Dense capacity
+  evidence requires the simulation thread itself to be saturated (measured
+  advance step cost and capacity), live progress positive/non-collapsed, and
+  publication tracking (>=75% aggregate); aggregate process CPU alone cannot
+  pass. Sparse 4x→20x scaling is covered by
   `worldservice-speed` and the full pace matrix (baseline density 0 and dense
   density 1200, one and two 1920×1080 outputs, 4x warmup then real
   settings-page 20x).
@@ -241,20 +266,25 @@ Evidence lands in `runtime/evidence/<UTC timestamp>/` (git-ignored):
 - `measure-plasma-pace.sh` — #66 staged Plasma pace matrix: staged KPackage,
   one/two 1920×1080 DPR1 virtual outputs, baseline (`--density 0`) and dense
   (`--density 1200`) survey, persisted 4× warmup, real settings page 20×,
-  repeated equal windows, and per-run `analysis.json`/`analysis.txt` from
-  `analyze-plasma-pace.py` (live/published progress, simulation-step CPU and
-  capacity, discarded backlog, process CPU, publication cadence/lag, public
-  diagnostics). It rejects empty/unknown/duplicate case inventories and
-  unsafe/reused evidence directories, validates teardown proof, and aborts
-  further cases if cleanup fails. It uses the same private-session isolation
-  and bounded teardown rules as the nested harness.
+  two fixed 12 s equal windows per speed by default, and per-run
+  `analysis.json`/`analysis.txt` from `analyze-plasma-pace.py`
+  (live/published progress, simulation-step CPU and capacity, discarded
+  backlog, process CPU, publication cadence/lag plus commit timestamps,
+  intercommit gaps and endpoint lags, public diagnostics). Explicit
+  `--window-seconds`/`--windows` overrides remain diagnostic options and are
+  recorded as `diagnostic: true` without weakening the shared criteria. It
+  rejects empty/unknown/duplicate case inventories and unsafe/reused evidence
+  directories, validates teardown proof, and aborts further cases if cleanup
+  fails. It uses the same private-session isolation and bounded teardown
+  rules as the nested harness.
 - `plasma-pace-monitor.py` — CLOCK_MONOTONIC/CPU sampler and asynchronous
   `Properties.GetAll` diagnostics used by the pace matrix and nested lane.
 - `analyze-plasma-pace.py` — CLI wrapper over `plasma_pace_analysis.py`,
   the shared analyzer/classifier used by the matrix and nested lane.
 - `plasma_pace_analysis.py` — shared finite-window monotonic analysis and
   classification (settings/readback 4x then 20x, public diagnostics,
-  simulation advance capacity, publication tracking, sparse scaling and dense
+  simulation advance capacity, publication tracking >=75%, commit count and
+  bounded-gap evidence including window boundaries, sparse scaling and dense
   capacity-limited rules).
 - `plasma-pace-negative-control.py` — repeatable synthetic negative controls
   proving a flat/slow non-saturated dense run (even with high process CPU), a

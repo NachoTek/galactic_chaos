@@ -15,6 +15,15 @@ CLOCK_MONOTONIC timeline at the exact window endpoints:
 
 All windows must be finite, ordered, equal-duration, non-overlapping and
 bracketed by the traces; missing proof is an error, not a pass.
+
+Dense measurement uses two fixed 12 s windows per speed.  On a capacity-limited
+runner dense publication commits arrive about every 2 s (measured 4x spacing
+1.59-2.39 s), so a 2 s window could contain one commit and its >=75% tracking
+ratio depended on phase.  A normal window now needs several commits, and every
+intercommit gap (including commits bracketing the window boundaries) must stay
+within DENSE_COMMIT_GAP_BOUND_S.  5.0 s is ~2.1x the worst measured
+capacity-limited spacing: keep this bound under validation on the
+capacity-limited runner while the stall-then-catch-up control stays rejected.
 """
 from __future__ import annotations
 
@@ -30,6 +39,13 @@ ADVANCE_PREFIX = "galacticchaos.pacing.advance: "
 WORLD_PREFIX = "galacticchaos.pacing.world: "
 PUBLICATION_PREFIX = "galacticchaos.pacing.publication: "
 SETTINGS_TOTALS_RE = re.compile(r"^Totals: .*0 failed", re.MULTILINE)
+
+# Fixed dense measurement defaults and publication-cadence evidence bounds.
+DENSE_WINDOW_SECONDS = 12.0
+DENSE_WINDOWS_PER_SPEED = 2
+MIN_DENSE_WINDOW_COMMITS = 4
+DENSE_COMMIT_GAP_BOUND_S = 5.0
+PUBLICATION_SPEED_TOLERANCE = 0.05
 
 
 class AnalysisError(ValueError):
@@ -362,7 +378,23 @@ def _analyze_window(window, world_series, advance_series, pubs, cpu_series, prop
         <= max(0.05, 0.03 * max(abs(step_pace), abs(actual_pace)))
     )
 
-    pub_rows = [row for row in pubs if start <= row[0] <= end]
+    same_speed_pubs = [
+        row for row in pubs
+        if abs(row[5] - window["speed"]) <= PUBLICATION_SPEED_TOLERANCE
+    ]
+    all_window_pub_rows = [row for row in pubs if start <= row[0] <= end]
+    mismatched_speed_rows = [
+        row for row in all_window_pub_rows
+        if abs(row[5] - window["speed"]) > PUBLICATION_SPEED_TOLERANCE
+    ]
+    pub_rows = [
+        row for row in all_window_pub_rows
+        if abs(row[5] - window["speed"]) <= PUBLICATION_SPEED_TOLERANCE
+    ]
+    distinct_pub_timestamps = sorted({row[0] for row in pub_rows})
+    unique_publication_timestamps = (
+        len({row[0] for row in all_window_pub_rows}) == len(all_window_pub_rows)
+    )
     pub_spacing = [(b[0] - a[0]) / 1e9 for a, b in zip(pub_rows, pub_rows[1:])]
     max_pub_lag_s = max(((row[4] - row[2]) / 1e6 for row in pub_rows), default=0.0)
     max_pub_lag_ticks = max((row[3] - row[1] for row in pub_rows), default=0)
@@ -373,6 +405,49 @@ def _analyze_window(window, world_series, advance_series, pubs, cpu_series, prop
             publication_commit_pace = (pub_rows[-1][2] - pub_rows[0][2]) / 1e6 / commit_wall
     max_sample_lag_s = max(((row[2] - row[4]) / 1e6 for row in world_rows), default=0.0)
     publication_hz = len(pub_rows) / wall_s
+
+    # Publication cadence evidence: keep the in-window commit timestamps, every
+    # intercommit gap including the commits bracketing the window boundaries,
+    # and wall/simulation endpoint lag.  Boundary commits carry the same
+    # requested speed so a speed-setting transition is not mistaken for a stall.
+    previous_pub = next(
+        (row for row in reversed(same_speed_pubs) if row[0] < start), None
+    )
+    next_pub = next(
+        (row for row in same_speed_pubs if row[0] > end), None
+    )
+    spanning_pubs = []
+    if previous_pub is not None:
+        spanning_pubs.append(previous_pub)
+    spanning_pubs.extend(pub_rows)
+    if next_pub is not None:
+        spanning_pubs.append(next_pub)
+    publication_gaps_ns = [
+        int(later[0]) - int(earlier[0])
+        for earlier, later in zip(spanning_pubs, spanning_pubs[1:])
+    ]
+    publication_gaps_s = [gap_ns / 1e9 for gap_ns in publication_gaps_ns]
+    publication_brackets_complete = (
+        previous_pub is not None and next_pub is not None
+    )
+    max_publication_gap_ns = (
+        max(publication_gaps_ns) if publication_gaps_ns else None
+    )
+    max_publication_gap_s = (
+        max_publication_gap_ns / 1e9 if max_publication_gap_ns is not None else None
+    )
+    at_or_before_start = [row for row in same_speed_pubs if row[0] <= start]
+    at_or_before_end = [row for row in same_speed_pubs if row[0] <= end]
+    start_endpoint_lag_s = (
+        (start - at_or_before_start[-1][0]) / 1e9 if at_or_before_start else None
+    )
+    end_endpoint_lag_s = (
+        (end - at_or_before_end[-1][0]) / 1e9 if at_or_before_end else None
+    )
+    publication_timestamps_ns = [int(row[0]) for row in pub_rows]
+    publication_timestamps_s = [
+        round((row[0] - start) / 1e9, 6) for row in pub_rows
+    ]
 
     cpu_usec_start = cpu_series.value("cpuUsec", start)
     cpu_usec_end = cpu_series.value("cpuUsec", end)
@@ -407,9 +482,14 @@ def _analyze_window(window, world_series, advance_series, pubs, cpu_series, prop
         ("cpu_us_per_step", cpu_us_per_step),
         ("capacity_pace", capacity_pace),
         ("publication_commit_pace", publication_commit_pace),
+        ("max_publication_gap_s", max_publication_gap_s),
+        ("publication_start_endpoint_lag_s", start_endpoint_lag_s),
+        ("publication_end_endpoint_lag_s", end_endpoint_lag_s),
     ):
         if value is not None:
             _finite(value, f"{label}.{name}")
+    for gap in publication_gaps_s:
+        _finite(gap, f"{label}.publication_gaps_s")
 
     return {
         "label": label,
@@ -455,6 +535,39 @@ def _analyze_window(window, world_series, advance_series, pubs, cpu_series, prop
         "publication_interval_ms": round(statistics.median(pub_spacing) * 1000.0, 3)
         if pub_spacing
         else None,
+        "publication_timestamps_ns": publication_timestamps_ns,
+        "publication_timestamps_s": publication_timestamps_s,
+        "publication_distinct_count": len(distinct_pub_timestamps),
+        "publication_unique_timestamps": unique_publication_timestamps,
+        "publication_mismatched_speed_count": len(mismatched_speed_rows),
+        "publication_mismatched_speed_timestamps_ns": [
+            int(row[0]) for row in mismatched_speed_rows
+        ],
+        "publication_gaps_ns": publication_gaps_ns,
+        "publication_gaps_s": [round(gap, 6) for gap in publication_gaps_s],
+        "max_publication_gap_ns": max_publication_gap_ns,
+        "max_publication_gap_s": None
+        if max_publication_gap_s is None
+        else round(max_publication_gap_s, 6),
+        "publication_start_endpoint_lag_s": None
+        if start_endpoint_lag_s is None
+        else round(start_endpoint_lag_s, 6),
+        "publication_end_endpoint_lag_s": None
+        if end_endpoint_lag_s is None
+        else round(end_endpoint_lag_s, 6),
+        "publication_start_endpoint_sim_lag_s": round(
+            world_elapsed_start - published_elapsed_start, 6
+        ),
+        "publication_end_endpoint_sim_lag_s": round(
+            world_elapsed_end - published_elapsed_end, 6
+        ),
+        "publication_brackets_complete": publication_brackets_complete,
+        "publication_previous_bracket_present": previous_pub is not None,
+        "publication_next_bracket_present": next_pub is not None,
+        "publication_previous_commit_ns": None
+        if previous_pub is None
+        else int(previous_pub[0]),
+        "publication_next_commit_ns": None if next_pub is None else int(next_pub[0]),
         "max_publication_lag_sim_s": round(max_pub_lag_s, 5),
         "max_publication_lag_ticks": max_pub_lag_ticks,
         "max_sample_lag_sim_s": round(max_sample_lag_s, 5),
@@ -480,6 +593,16 @@ def summarize_speed(rows):
     sim_thread_aggregate = (
         (total_cpu_ns / 1e9) / (total_wall_ns / 1e9) if total_wall_ns > 0 else 0.0
     )
+    gap_values = [
+        r["max_publication_gap_s"]
+        for r in rows
+        if r["max_publication_gap_s"] is not None
+    ]
+    gap_ns_values = [
+        r["max_publication_gap_ns"]
+        for r in rows
+        if r["max_publication_gap_ns"] is not None
+    ]
     return {
         "windows": len(rows),
         "actual_pace_mean": round(statistics.mean(r["actual_pace"] for r in rows), 5),
@@ -513,6 +636,9 @@ def summarize_speed(rows):
             statistics.mean(r["publication_hz"] for r in rows), 3
         ),
         "publication_count_total": sum(r["publication_count"] for r in rows),
+        "min_publication_count": min(r["publication_count"] for r in rows),
+        "max_publication_gap_ns": max(gap_ns_values) if gap_ns_values else None,
+        "max_publication_gap_s": round(max(gap_values), 6) if gap_values else None,
         "max_publication_lag_sim_s": round(
             max(r["max_publication_lag_sim_s"] for r in rows), 5
         ),
@@ -606,6 +732,80 @@ def _evaluate(meta, rows, by_speed, props, settings_ok, clock_name):
             f"publication_counts={[r['publication_count'] for r in rows]}",
         )
     )
+
+    if meta["workload"] == "dense":
+        mismatch_counts = [
+            r["publication_mismatched_speed_count"] for r in rows
+        ]
+        speeds_match = all(count == 0 for count in mismatch_counts)
+        criteria.append(
+            (
+                "dense publication rows match the requested window speed",
+                speeds_match,
+                f"mismatched_speed_counts={mismatch_counts} "
+                f"mismatched_timestamps_ns="
+                f"{[r['publication_mismatched_speed_timestamps_ns'] for r in rows]}",
+            )
+        )
+
+        unique_flags = [r["publication_unique_timestamps"] for r in rows]
+        unique_ok = all(unique_flags)
+        criteria.append(
+            (
+                "dense publication timestamps are unique",
+                unique_ok,
+                f"unique={unique_flags} "
+                f"publication_counts={[r['publication_count'] for r in rows]} "
+                f"distinct_counts={[r['publication_distinct_count'] for r in rows]}",
+            )
+        )
+
+        publication_counts = [r["publication_count"] for r in rows]
+        distinct_counts = [r["publication_distinct_count"] for r in rows]
+        many_commits = all(
+            count >= MIN_DENSE_WINDOW_COMMITS for count in distinct_counts
+        )
+        criteria.append(
+            (
+                f"dense windows contain several publication commits "
+                f"(>= {MIN_DENSE_WINDOW_COMMITS})",
+                many_commits,
+                f"publication_counts={publication_counts} "
+                f"distinct_counts={distinct_counts} "
+                f"required_per_window={MIN_DENSE_WINDOW_COMMITS}",
+            )
+        )
+
+        brackets = [r["publication_brackets_complete"] for r in rows]
+        bracketed = all(brackets)
+        criteria.append(
+            (
+                "dense publication windows have same-speed commits bracketing "
+                "both boundaries",
+                bracketed,
+                f"previous_present={[r['publication_previous_bracket_present'] for r in rows]} "
+                f"next_present={[r['publication_next_bracket_present'] for r in rows]}",
+            )
+        )
+
+        publication_gaps_ns = [r["max_publication_gap_ns"] for r in rows]
+        gap_bound_ns = int(round(DENSE_COMMIT_GAP_BOUND_S * 1_000_000_000))
+        bounded_gaps = all(
+            gap is not None and gap <= gap_bound_ns
+            for gap in publication_gaps_ns
+        )
+        criteria.append(
+            (
+                "dense publication intercommit gaps bounded "
+                f"(<= {DENSE_COMMIT_GAP_BOUND_S:.1f}s including window boundaries)",
+                bounded_gaps,
+                f"max_gaps_ns={publication_gaps_ns} "
+                f"max_gaps_s={[r['max_publication_gap_s'] for r in rows]} "
+                f"bound_ns={gap_bound_ns} bound_s={DENSE_COMMIT_GAP_BOUND_S:.3f} "
+                f"endpoint_lags_s="
+                f"{[(r['publication_start_endpoint_lag_s'], r['publication_end_endpoint_lag_s']) for r in rows]}",
+            )
+        )
 
     if meta["workload"] == "baseline":
         criteria.append(
@@ -775,7 +975,9 @@ def format_report(meta, rows, by_speed, ratio, criteria, passed):
         "label\trequested\tspeed_mean\twall_s\tactual_pace\tpublished_pace\tpub/actual\t"
         "actual_tick_hz\tsteps\tstep_pace\tstep_cpu_us\tsim_cores\tcapacity_pace\t"
         "discarded_sim_s\tproc_cpu_cores\tpub_hz\tpub_count\tcommit_pace\t"
-        "max_pub_lag_s\tmax_sample_lag_s\tprops_pace\tprogress_source"
+        "max_pub_lag_s\tmax_sample_lag_s\tprops_pace\tprogress_source\t"
+        "pub_timestamps_s\tpub_gaps_s\tmax_pub_gap_s\t"
+        "pub_start_endpoint_lag_s\tpub_end_endpoint_lag_s"
     )
     for row in rows:
         interval = "" if row["publication_interval_ms"] is None else f"{row['publication_interval_ms']:.2f}"
@@ -785,6 +987,24 @@ def format_report(meta, rows, by_speed, ratio, criteria, passed):
         )
         step_us = "" if row["cpu_us_per_step"] is None else f"{row['cpu_us_per_step']:.3f}"
         capacity = "" if row["capacity_pace"] is None else f"{row['capacity_pace']:.3f}"
+        timestamps = "[" + ",".join(
+            f"{value:.3f}" for value in row["publication_timestamps_s"]
+        ) + "]"
+        gaps = "[" + ",".join(
+            f"{value:.3f}" for value in row["publication_gaps_s"]
+        ) + "]"
+        max_gap = (
+            "" if row["max_publication_gap_s"] is None
+            else f"{row['max_publication_gap_s']:.3f}"
+        )
+        start_lag = (
+            "" if row["publication_start_endpoint_lag_s"] is None
+            else f"{row['publication_start_endpoint_lag_s']:.3f}"
+        )
+        end_lag = (
+            "" if row["publication_end_endpoint_lag_s"] is None
+            else f"{row['publication_end_endpoint_lag_s']:.3f}"
+        )
         text.append(
             f"{row['label']}\t{row['requested_speed']:g}\t{row['speed_mean']:.3f}\t"
             f"{row['wall_s']:.3f}\t{row['actual_pace']:.3f}\t{row['published_pace']:.3f}\t"
@@ -794,7 +1014,24 @@ def format_report(meta, rows, by_speed, ratio, criteria, passed):
             f"{row['process_cpu_cores']:.3f}\t{row['publication_hz']:.2f}\t"
             f"{row['publication_count']}\t{commit_pace}\t"
             f"{row['max_publication_lag_sim_s']:.3f}\t{row['max_sample_lag_sim_s']:.3f}\t"
-            f"{props_pace}\t{row['progress_source']}"
+            f"{props_pace}\t{row['progress_source']}\t{timestamps}\t{gaps}\t"
+            f"{max_gap}\t{start_lag}\t{end_lag}"
+        )
+    text.append("")
+    for row in rows:
+        text.append(
+            f"publication timing {row['label']}: commit timestamps_ns="
+            f"{row['publication_timestamps_ns']} offsets_s="
+            f"{row['publication_timestamps_s']} gaps_s={row['publication_gaps_s']} "
+            f"max_gap_s={row['max_publication_gap_s']} "
+            f"max_gap_ns={row['max_publication_gap_ns']} endpoint lag "
+            f"wall_s=[start={row['publication_start_endpoint_lag_s']}, "
+            f"end={row['publication_end_endpoint_lag_s']}] sim_s=[start="
+            f"{row['publication_start_endpoint_sim_lag_s']}, "
+            f"end={row['publication_end_endpoint_sim_lag_s']}] "
+            f"brackets_complete={row['publication_brackets_complete']} "
+            f"bracketing_commits_ns=[previous={row['publication_previous_commit_ns']}, "
+            f"next={row['publication_next_commit_ns']}]"
         )
     text.append("")
     for key, summary in by_speed.items():
@@ -808,7 +1045,9 @@ def format_report(meta, rows, by_speed, ratio, criteria, passed):
             f"step_cpu_us={summary['cpu_us_per_step_aggregate']} "
             f"capacity_pace={summary['capacity_pace_aggregate']} "
             f"discarded_sim_s={summary['discarded_sim_s_total']:.3f} "
-            f"pub_hz={summary['publication_hz_mean']:.2f}"
+            f"pub_hz={summary['publication_hz_mean']:.2f} "
+            f"min_pub_count={summary['min_publication_count']} "
+            f"max_pub_gap_s={summary['max_publication_gap_s']}"
         )
     text.append(f"pace ratio 20x/4x = {ratio:.3f}")
     for criterion in criteria:
