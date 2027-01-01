@@ -12,9 +12,16 @@ Window {
     readonly property bool dual: views.length === 2
     readonly property int originX: Math.min(...views.map(output => output.x))
     readonly property int originY: Math.min(...views.map(output => output.y))
+    readonly property var seed8Milestones: [3200, 3333, 3387, 3568]
     readonly property var milestones: world.seedText === "8"
-            ? (dual ? [1200, 1317, 1500] : [1200, 1317, 1500, 1522, 7860, 7907, 8027])
-            : (world.seedText === "19" ? [3261, 3441, 3981] : [120, 720])
+            ? (dual
+               ? seed8Milestones
+               : seed8Milestones.concat([3748, 3865, 3928, 4108]))
+            : (world.seedText === "126"
+               ? [1230, 1231, 1550, 1952]
+               : (world.seedText === "897"
+                  ? [12871, 12990, 12991, 13111]
+                  : [120, 720]))
     property int next: 0
     property var paintedOutputs: new Set()
     width: Math.max(...views.map(output => output.x + output.width)) - originX
@@ -37,8 +44,11 @@ Window {
         }
     }
 
-    function outputPainted(outputId) {
-        if (world.tick !== milestones[next] || paintedOutputs.has(outputId))
+    function outputPainted(outputId, paintedTick) {
+        // Wait for a completed paint of the exact held Frame. Checking only
+        // world.tick can grab a stale Canvas paint that completes after the
+        // World reached the stop tick but before the final Frame commits.
+        if (paintedTick !== milestones[next] || paintedOutputs.has(outputId))
             return
         paintedOutputs.add(outputId)
         if (paintedOutputs.size === views.length)
@@ -74,7 +84,9 @@ Window {
         Repeater {
             model: window.views
             Viewer.VirtualOutput {
+                id: output
                 required property var modelData
+                property var paintedWorldView: null
                 x: modelData.x - window.originX
                 y: modelData.y - window.originY
                 width: modelData.width
@@ -86,7 +98,23 @@ Window {
                 world: window.world
                 qualityPin: viewerQuality
                 badgesVisible: false
-                onObjectsPainted: window.outputPainted(outputId)
+                Component.onCompleted: {
+                    for (let i = 0; i < children.length; ++i) {
+                        if (children[i].objectName === "worldView") {
+                            paintedWorldView = children[i]
+                            return
+                        }
+                    }
+                    console.error("No worldView child for output " + output.outputId)
+                    Qt.exit(1)
+                }
+                Connections {
+                    target: output.paintedWorldView
+                    function onFramePainted(state, quality) {
+                        if (state && state.frame)
+                            window.outputPainted(output.outputId, state.frame.tick)
+                    }
+                }
             }
         }
     }

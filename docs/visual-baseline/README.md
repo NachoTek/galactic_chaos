@@ -15,10 +15,11 @@ Tick.
 
 | Scenario | Seed | World / effective settings | Physics version | Tick or range | Expected event or visual feature | Matched exact capture |
 | --- | ---: | --- | ---: | --- | --- | --- |
-| Close passage | 8 | 1920×1080, density 1200, Q0 | 4 | 1200–1522 | Galaxy encounter begins at 1317, a Star is captured at 1393, and a Star is flung at 1522 | `survey-{1200,1317,1500,1522}.png` |
-| Starburst and merger | 8 | 1920×1080, density 1200, Q0 | 4 | 1317–1500, merger 7860–8027 | Nearby Nebula activates at 1317 and a Galaxy merger is recorded at 7907 | `survey-{1317,1500,7860,7907,8027}.png` |
-| Dust-poor encounter | 19 | 1920×1080, density 1200, Q0 | 4 | 3261–3981 | Encounter begins inside a Nebula with 345.667 dust (1037 shared by three Nebulae), below the 400-unit trigger, and produces no Starburst | `survey-{3261,3441,3981}.png` |
-| Passage across a seam | 8 | Same World and settings, with Views split at x = 640 | 4 | 1200–1500 | Encounter begins at 1317, near the View seam at x = 640 | `survey-dual-{1200,1317,1500}.png` |
+| Close passage | 8 | 1920×1080, density 1200, Q0 | 8 | 3200–3865 | Galaxy encounters begin at 3333, a Star is captured and a Starburst starts at 3387, and a Star is flung at 3865 | `survey-{3200,3333,3387,3568,3865}.png` |
+| Starburst | 8 | 1920×1080, density 1200, Q0 | 8 | 3333–4108 | Nebula 41483 activates at 3387 and forms Stars at 3387, 3568, 3748 and 3928; the burst clears at 4108 | `survey-{3387,3568,3748,3928,4108}.png` |
+| Merger | 897 | 1920×1080, density 1200, Q0 | 8 | 12871–13111 | Two central black holes merge into one core at 12991; 12990 still shows both cores | `survey-{12871,12990,12991,13111}.png` |
+| Dust-poor encounter | 126 | 1920×1080, density 1200, Q0 | 8 | 1230–1952 | Encounter begins inside Nebula 41485 at 1231 with 345.023 dust remaining (1037 shared by three Nebulae), below the 400-unit trigger, and produces no Starburst | `survey-{1230,1231,1550,1952}.png` |
+| Passage across a seam | 8 | Same World and settings, with Views split at x = 640 | 8 | 3200–3568 | Encounters begin at 3333; the 3387 contact and Starburst are near the View seam at x = 640 | `survey-dual-{3200,3333,3387,3568}.png` |
 | Tidal deformation replay | 24301 | 1920×1080, density 1200, Q0 | 8 | 7900, 7908, 7910, 7911, 8000 | First tidal strip at 6848, first tidal disruption at 6850, star 30420 disrupted at 7911, and live debris at 8000 | Automated tests `core-tidal-survey`, `core-tidal-deformation`, `viewer-deformation-replay` |
 | Central black-hole coalescence | 24301 | 1920×1080, density 0 (standard configuration) | 8 | 425578, 425579 | Two central horizons before contact; one combined horizon at contact | Automated test `viewer-single-window-seek` |
 | Supernova remnant orbit | 24301 | 1920×1080, density 1200, Q0 | 8 | 1875, 1995, 2475, 3315, 4035, 4755, 5355, 5475 | The shock stays centered at the collapse point while the diffuse remnant inherits the progenitor orbit and follows the StarProjection curve | Automated test `core-supernovae`; matched Viewer captures |
@@ -59,9 +60,12 @@ Build on a host with the repository's Qt and KDE dependencies, then run the
 capture host over Xvfb. `Capture.qml` hosts the normal Viewer Virtual output at
 1:1 scale and grabs the composed scene, including the native Star geometry. The
 Viewer also opens these layouts interactively if you omit `--qml`. The capture
-host uses the reference Ticks above for seeds 8 and 19 and captures Ticks 120
-and 720 for other seeds. Use the interactive Single-window Viewer with `G` and
-`F12` to capture other Ticks.
+host uses the reference Ticks above for seeds 8, 126 and 897 and captures Ticks
+120 and 720 for other seeds. It waits for every View to finish painting the
+exact milestone Frame tick before grabbing. It runs the World at 1×, so late
+references take several minutes under software rendering; the command allows
+900 seconds. Use the interactive Single-window Viewer with `G` and `F12` to
+capture other Ticks.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -73,17 +77,17 @@ mkdir -p build/baseline-captures
     xvfb-run -a -s '-screen 0 4096x1200x24' env \
         QT_QPA_PLATFORM=xcb QSG_RHI_BACKEND=opengl \
         LIBGL_ALWAYS_SOFTWARE=1 QT_SCALE_FACTOR=1 \
-        timeout 120 "$repo/build/galactic-chaos-viewer" \
+        timeout 900 "$repo/build/galactic-chaos-viewer" \
             --qml "$repo/docs/visual-baseline/Capture.qml" \
             --layout "$repo/runtime/viewer/layouts/baseline-1080p.json" \
             --scene survey --seed 24301 --density 1200 --quality 0
 )
 ```
 
-Use seed `8` or `19` in the command for the corresponding single-output
-reference. For the seam reference, use seed `8` and a version-1 layout with
-these outputs. They preserve the same 1920×1080 World while moving the View
-boundary to x = 640, near the encounter.
+Use seed `8`, `126` or `897` in the command for the corresponding
+single-output reference. For the seam reference, use seed `8` and a version-1
+layout with these outputs. They preserve the same 1920×1080 World while moving
+the View boundary to x = 640, near the encounter.
 
 ```json
 {
@@ -97,9 +101,14 @@ boundary to x = 640, near the encounter.
 }
 ```
 
+Each split Virtual output draws its own 1px Viewer frame and BackgroundLayer
+sky gradient and vignette, so a split capture is not byte-identical to the
+single-output frame; World objects and the deep field align across x = 640.
+
 The historical captures used Qt 6.12.1, Xvfb with no compositor, and OpenGL on
 Mesa llvmpipe 27.0.0-devel (LLVM 23.1.5) on an AMD Ryzen 5 3600X. They record
-composition and encounter milestones on physics version 3. Native Plasma parity
+composition and encounter milestones on physics version 3. The ordinary Survey
+references above were regenerated on physics version 8. Native Plasma parity
 and pacing belong to the verification lanes; see [`VERIFICATION.md`](../../VERIFICATION.md).
 
 The packaged Galaxy and legacy fallback Nebula textures can be checked without

@@ -307,7 +307,8 @@ scenarios in the main Viewer and across a seam.
 ```sh
 ./build/galactic-chaos-viewer --scene survey
 ./build/galactic-chaos-viewer --single-window --seed 8 --density 1200 --quality 0
-./build/galactic-chaos-viewer --single-window --seed 19 --density 1200 --quality 0
+./build/galactic-chaos-viewer --single-window --seed 126 --density 1200 --quality 0
+./build/galactic-chaos-viewer --single-window --seed 897 --density 1200 --quality 0
 ./build/galactic-chaos-viewer --density 0
 ```
 
@@ -320,16 +321,17 @@ adaptive policy. Levels 0, 1 and 2 pin full, balanced and low quality.
 
 ### Seeded encounters and Starbursts
 
-Seed 8 at 1080p, density 1200, full quality begins a Galaxy encounter at tick
-1317: the encounter triggers a nearby Nebula's Starburst, and the Galaxies
-merge at tick 7907. With `--record-routine-star-events`, the routine Star
-capture at 1393 and fling at 1522 are recorded and shown in the Timeline by
-default (the `Show routine Star events` toggle remains available as a
-visibility filter); without the flag those routine events are not recorded.
-Seed 19 has the same total initial dust but divides it between three Nebulae.
-Its encounter begins inside a Nebula at tick 3261 with about 346 dust units
-available there; that is below the 400-unit Starburst trigger, so the encounter
-produces no Starburst. See the [seeded encounter references](../../docs/verification/seeded-encounter-references.md)
+Seed 8 at 1080p, density 1200, full quality begins Galaxy encounters at tick
+3333. A second contact at 3387 triggers a nearby Nebula's Starburst and forms
+Stars at 3387, 3568, 3748 and 3928; the burst clears at 4108. With
+`--record-routine-star-events`, the routine Star capture at 3387 and fling at
+3865 are recorded and shown in the Timeline by default (the `Show routine Star
+events` toggle remains available as a visibility filter); without the flag
+those routine events are not recorded. Seed 897 records a Galaxy merger at tick
+12991 when two central black holes coalesce into one core. Seed 126 has the
+same total initial dust divided between three Nebulae. Its encounter begins
+inside a Nebula at tick 1231 with about 345 dust units available there; that is
+below the 400-unit Starburst trigger, so the encounter produces no Starburst. See the [seeded encounter references](../../docs/verification/seeded-encounter-references.md)
 for exact Ticks, expected results and the Timeline workflow.
 
 A Galaxy encounter can trigger one burst per Nebula while the Galaxies are in
