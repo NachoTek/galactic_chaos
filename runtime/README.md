@@ -125,6 +125,88 @@ Evidence lands in `runtime/evidence/<UTC timestamp>/` (git-ignored):
 | `installed-import.log` | the direct directory-import proof run against the installed package |
 | `probes/` | the staged probes; `probes/../package` symlinks the installed KPackage |
 
+## Dense installed pacing measurement (#42)
+
+`runtime/measure-dense-plasma.sh` measures completed shared-View paints in
+actual Plasma wallpaper containments on `1`, `2` or `4` adjacent horizontal
+1920×1080 DPR-1 virtual outputs (`Virtual-0` at x=0, then every 1920 px). Its
+command line is:
+
+```sh
+runtime/measure-dense-plasma.sh BUILD EVIDENCE survey {1|2|4} \
+    [--seed SEED] [--window START:END] [--publish-hz HZ] \
+    [--visual-parity | --supernova-parity TICK[,TICK...] | --supernova-live TICKS]
+```
+
+`survey` is the only accepted scene; the retired scripted scenes are rejected
+with status 2. The default seed is `24301` (or `GC_PACING_SEED`), and the
+default tick window is `240:1200` (or `GC_PACING_WINDOW`). `--window` accepts
+`START:END` or `START-END`; use it with `--seed` to measure an ordinary Survey
+window around a current encounter. For ordinary Survey at physics version 8,
+density 1200 and seed 8, the verified gapless encounter windows are:
+
+| Outputs | Gapless window | Event references |
+| ---: | --- | --- |
+| 1 | `3100:4100` | collision 3333, capture 3387, fling 3865 |
+| 2 | `900:1650` | collision 1191, fling 1483 |
+| 4 | `1800:3100` | collision 2089, capture 2089, fling 2925 |
+
+These Ticks are event references from independent same-geometry engine runs,
+not detected from the publication overlap flag.
+
+Confirmed ordinary Survey merger windows at the same physics version 8 and
+density 1200 were also verified independently through the full engine:
+
+| Outputs | Seed | Gapless window | Merger tick |
+| ---: | ---: | --- | ---: |
+| 1 | 897 | `12500:13600` | 12991 |
+| 2 | 123 | `11300:12500` | 11883 |
+| 4 | 96 | `4300:5500` | 4840 |
+
+`--publish-hz` overrides the service's publication and render cadence together
+and cannot be combined with `--visual-parity`, `--supernova-parity` or
+`--supernova-live`. Those special capture modes accept only `1` or `2`
+outputs; `4` is rejected with status 2. The timing wait is progress-based:
+`GC_PACING_STALL_SECONDS` (default 300) fails only after that long without a
+new published tick, so long 84,000-Star runs can reach late windows instead
+of hitting a fixed wall-clock timeout.
+
+The run keeps `EVIDENCE/timing` and `EVIDENCE/captures` as separate Plasma
+sessions with the same seed, density, speed, cadence, scene and tick window.
+Timing writes `timing/capture-plan.tsv` for the capture replay, choosing an
+actual timed publication nearest the window midpoint and preferring a tick
+that every View painted. The capture replay enables `GALACTIC_CHAOS_CAPTURE=1`,
+arms that exact tick, and captures only after all Views hold it; the capture
+summary validates the held tick's exact native Star count against the timed
+publication, plus quality and geometry. Archived unheld runs retain their
+window-based summary validation. The summary reports publication rate and
+p50/p95/p99/max intervals separately from each
+View's distinct completed paint rate, intervals and quality. It also records
+the seed, density, speed, service cadence, host, compositor (`kwin` and
+`plasmashell` versions), the checkout's source git SHA and
+`src/core/world.h` `kPhysicsVersion` explicitly labeled as checkout metadata,
+the actual staged service SHA-256, and the Qt GPU/renderer line. The checkout
+SHA is not claimed as the built binary revision.
+
+An existing timing trace can be re-summarized for any sub-window without
+starting Plasma:
+
+```sh
+python3 runtime/summarize-dense-plasma.py EVIDENCE survey 4 timing \
+    --seed 8 --window 3100-3700
+```
+
+The summary command line is
+`summarize-dense-plasma.py EVIDENCE SCENE OUTPUTS {timing|captures} [--seed SEED] [--window START:END] [--write-plan] [--allow-missing-images]`.
+Without `--window` it uses the archived scene windows; without `--write-plan`
+it does not modify the evidence directory. Requested ticks must be bracketed
+by observed publications; a truncated trace is rejected with requested and
+observed bounds, and the timing summary prints both. Capture summaries require
+every referenced PNG to exist and be nonempty; pass `--allow-missing-images`
+only to summarize historical archives whose PNGs were not retained. The
+`--visual-parity`, `--supernova-parity` and `--supernova-live` modes remain
+available for installed capture runs with one or two outputs.
+
 ## What each check means
 
 - **pristine QML env** — `QML_IMPORT_PATH` and `QML2_IMPORT_PATH` are unset for
