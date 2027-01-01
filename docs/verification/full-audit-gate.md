@@ -128,6 +128,87 @@ To roll back live enforcement, remove the audit context from the branch rule
 and preserve the native CI context and other protection settings. Read the
 rule back after the change and retain the attempt history.
 
+### Test-repository rollout record
+
+Recorded on 2026-12-31 and 2027-01-01 in a disposable loopback Forgejo 17.0.1
+fixture (`auditor/galactic-chaos-native-test`) with a real Forgejo Actions
+runner, a test-only HTTPS evidence bridge and an isolated remote pilot
+container. No production repository or live service was modified. Live rule
+readbacks and merge evidence are tracked on
+[#64](https://code.nachotek.com/NachoTek/galactic-chaos/issues/64).
+
+**Trusted inputs and images.** The trusted policy and pilot snapshot was
+`f210a0d8012f32e2c54d2cfd03a151d1cfa25f81` (same tree as merged #112,
+`8d30a4484492399281a070eb3376e42de4875fef`). The fixture base was
+`645e5f89d223ad8a6a2497a7a8fa75118cf754f8`, the old passing head
+`fc26f87f149f79d903ef409a16648ec62bd53377` (#111), the new passing head
+`8d30a4484492399281a070eb3376e42de4875fef` (#112), and the retarget probe
+`4bddb89cb249ae04e850f8951c92a3970fcc6af3` (#55). Runtime was Forgejo
+`17.0.1+gitea-1.22.0` (`codeberg.org/forgejo/forgejo:17.0.1-rootless`),
+`forgejo-runner` v7.0.0, native job image
+`ghcr.io/catthehacker/ubuntu:act-24.04`, and isolated pilot image
+`gc-audit-pilot:pr96` built from the Arch Plasma 6.8 pilot definition.
+
+**AUDIT-01.** Manual admission of PR 1 at the old passing head (opened before
+webhook enrollment) created run `20261231T145559Z-163c2177`. Attempts 1 and 3
+failed trusted canonical head fetch, attempt 2 failed in the worker, and
+attempt 4 passed all six lanes and validated. Independent review verified the
+six lanes, dual-display seam captures, receipt and anonymous HTTPS digest.
+Trusted publication posted `outcome-verification/full-audit` status id 4 =
+`success` on the exact head, and merge returned HTTP 200 (merge commit
+`36400fe65022729d669a1759ded5f27de0ec5351`). Repeat run
+`pilot-20261231T154551Z` on the same head passed all six lanes with valid
+archive SHA-256
+`ac68960d162dd0fdda72e4c928e48e0badc9932b87c20c5f5989068823174870`.
+An earlier pilot run failed the Viewer window check and was not published.
+
+**AUDIT-02.** With only real native CI green on the current head, the baseline
+merge returned HTTP 405. Twelve mutations were each rejected by the trusted
+validation or publish path (exit 1) and immediately followed by an actual
+merge attempt returning HTTP 405 with the PR open, no audit success on the
+current head and `main` unchanged. The rejected mutations were skipped check,
+failed check, omitted requirement, missing log, missing capture, altered
+requirement, wrong receipt head, wrong worker head, truncated artifact,
+inaccessible local artifact, altered trusted policy and inaccessible artifact
+URL. For stale head, after updating the passing PR from `fc26f87...` to
+`8d30a448...`, the publisher refused the old archive and receipt without
+posting a status, a merge attempt returned HTTP 405, the old head retained its
+audit success and the new head had zero audit statuses. The stale probe
+changed only the receipt `pr` field from 1 to 2 so the genuine old-head
+archive and run ID were routed to the updated PR.
+
+**AUDIT-03.** Eighteen signed webhook deliveries were recorded. Standalone
+branch and tag create/push, PR to `other`, title-only edit, PR close and
+`main` push events were ineligible and created no jobs. One early PR-to-other
+delivery was blocked with HTTP 503 after a transient API 401 and created no
+job. Retarget edit to `main` was admitted as run `20270101T015017Z-200ed00f`
+(HTTP 202). The automatic consumer fetched the canonical head and the worker
+failed fast because the trusted probe commit lacks `verification.json`.
+Reopening the same head returned the existing run ID without creating another
+job. Updating the passing PR 2 to `8d30a448...` was admitted as fresh run
+`20270101T015057Z-1d80766f`. Attempt 1 failed the nested lane (62/63) on the
+wrong pilot image `gc-audit-pilot:arch-plasma6.8`, which lacked
+`org.kde.plasma.private.volume`. An operator `retry` queued attempt 2, and the
+automatic consumer ran it with `gc-audit-pilot:pr96`. All six lanes passed and
+validated.
+
+**Publication, handoff and retention.** Sanitized archive SHA-256
+`8a6432f7e716ef3c9799b5b05c6926319af3b3536ff6bff9078bfacfeca224c8`
+(2,235,905 bytes, 20 entries) was inspected and published through the trusted
+dispatcher with the separate publisher credential. Status id 4 had state
+`success` on `8d30a448...` and was read back by exact SHA. Positive merge
+returned HTTP 200, `main` became `a1b071cc0f91190552f95613a8bc2cf69c1830ca`,
+and the anonymous HTTPS evidence readback matched the digest. Storage location
+was the private disposable fixture state with evidence staged only on the
+test-only HTTPS bridge, not production Homecloud. Reviewer access was verified
+anonymously by digest. Raw logs and attempts stayed private, and fixture
+state, attempt history, receipts and evidence are retained through the rollout
+retention period. The maintainer owns retention and cleanup. The test webhook
+was removed, temporary remote dispatcher containers and tunnel were stopped,
+and the local disposable fixture services were stopped gracefully. Its Forgejo
+data, including the branch rule with both required contexts, runner config and
+logs, bridge state and owned evidence were retained for maintainer handoff.
+
 ## Branch rule preflight
 
 The live Forgejo 17.0.1 rule readback on 2026-12-27 showed
@@ -145,6 +226,6 @@ context alongside the native context.
 | Native success on a new head, audit success on the prior head | HTTP 405, required status checks unsuccessful |
 | Both statuses successful on the current head | HTTP 200, merged state confirmed by PR readback |
 
-The preflight verifies status enforcement mechanics. The audit runner and
-publisher still need an end-to-end run, including independent evidence review
-and event coverage, before changing the live rule.
+This preflight established status enforcement mechanics. The test-repository
+rollout record above covers the end-to-end runner, publisher, rejection and
+event exercises.
