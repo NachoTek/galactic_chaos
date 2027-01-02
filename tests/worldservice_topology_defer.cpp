@@ -114,5 +114,32 @@ int main(int argc, char **argv)
     CHECK(after.at(0).toMap().value(QStringLiteral("id")).toString()
           == QStringLiteral("DP-3"));
 
+    // RefreshTopology requires the real D-Bus unique sender that performed
+    // SetTopology; a direct adapter call has no D-Bus sender and is rejected.
+    CHECK(!service.RefreshTopology({view("direct", 0, 0, 800, 600)}));
+    const QVariantList afterDirect = snapshotViews(service.Snapshot());
+    CHECK(afterDirect.size() == expected.size());
+    CHECK(afterDirect.at(0).toMap().value(QStringLiteral("id")).toString()
+          == QStringLiteral("DP-3"));
+
+    // Explicit topology (CLI/env/default) is already configured and has no
+    // first SetTopology writer, so both methods reject without changing views.
+    {
+        galactic::Topology explicitTopology({
+            galactic::DisplayRect{"DP-1", 0.0, 0.0, 1920.0, 1080.0, 1.0},
+            galactic::DisplayRect{"DP-2", 1920.0, 0.0, 1920.0, 1080.0, 1.0},
+        });
+        WorldService explicitService(explicitTopology, 0x5EEDULL, 1.0 / 30.0, 600);
+        CHECK(explicitService.topologyConfigured());
+        CHECK(!explicitService.SetTopology({view("late", 0, 0, 800, 600)}));
+        CHECK(!explicitService.RefreshTopology({view("late", 0, 0, 800, 600)}));
+        const QVariantList explicitViews = snapshotViews(explicitService.Snapshot());
+        CHECK(explicitViews.size() == 2);
+        CHECK(explicitViews.at(0).toMap().value(QStringLiteral("id")).toString()
+              == QStringLiteral("DP-1"));
+        CHECK(explicitViews.at(1).toMap().value(QStringLiteral("id")).toString()
+              == QStringLiteral("DP-2"));
+    }
+
     return gctest::report("worldservice-topology-defer");
 }

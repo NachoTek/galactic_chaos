@@ -736,6 +736,32 @@ double tidalDenseCoreRadius(double mass)
     return 1.5 + std::log10(std::max(mass, 1.0)) * 0.6;
 }
 
+bool World::refreshGeometry(const WorldGeometry &geometry)
+{
+    if (!geometry.isValid()) {
+        return false;
+    }
+    const WorldBounds &bounds = geometry.bounds;
+    if (!std::isfinite(bounds.minX) || !std::isfinite(bounds.minY)
+        || !std::isfinite(bounds.maxX) || !std::isfinite(bounds.maxY)
+        || !std::isfinite(bounds.width()) || !std::isfinite(bounds.height())
+        || !std::isfinite(bounds.area())) {
+        return false;
+    }
+    // computeWorldSizing rounds area * density to long long before clamping;
+    // reject a non-finite or unrepresentable budget so it cannot overflow.
+    const double limit = std::ldexp(1.0, 63);
+    const double stars = geometry.coveredArea * config_.density.starsPerLogicalPixelSquared;
+    const double galaxies = geometry.coveredArea * config_.density.galaxiesPerLogicalPixelSquared;
+    if (!(stars >= 0.0) || !(galaxies >= 0.0) || !std::isfinite(stars)
+        || !std::isfinite(galaxies) || stars >= limit || galaxies >= limit) {
+        return false;
+    }
+    geometry_ = geometry;
+    sizing_ = computeWorldSizing(geometry_, config_.density);
+    return true;
+}
+
 World World::generate(const WorldGeometry &geometry, std::uint64_t seed, const WorldConfig &config)
 {
     World world;

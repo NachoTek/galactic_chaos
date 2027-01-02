@@ -254,6 +254,13 @@ public:
         return generate(topology.worldGeometry(), seed, config);
     }
 
+    // Replace the World's effective extent without creating a new universe
+    // (#22). Existing objects, clock, seed, history, RNG state and config are
+    // untouched; the new bounds and sizing apply to debris escape, dust pacing
+    // and the next cycle. Returns false (changing nothing) for invalid bounds
+    // or non-finite/overflowing area or sizing budgets.
+    bool refreshGeometry(const WorldGeometry &geometry);
+
     // Advance one fixed timestep, appending events to events().
     void step();
     // Advance an explicitly supplied timestep (still deterministic).

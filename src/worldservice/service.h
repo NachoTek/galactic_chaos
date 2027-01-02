@@ -13,8 +13,10 @@
 #include "worldservice/simhost.h"
 
 #include <QObject>
+#include <QDBusContext>
 #include <QDBusPendingCall>
 #include <QDBusUnixFileDescriptor>
+#include <QString>
 #include <QVariantList>
 #include <QVariantMap>
 
@@ -29,7 +31,7 @@
 class QElapsedTimer;
 class QTimer;
 
-class WorldService final : public QObject
+class WorldService final : public QObject, public QDBusContext
 {
     Q_OBJECT
     Q_CLASSINFO("D-Bus Interface", "org.nachotek.GalacticChaos.World1")
@@ -81,8 +83,21 @@ public Q_SLOTS:
     // Additive v1.1 method: the first client supplies the real output set as
     // the same array of {id,x,y,w,h,dpr} dicts Snapshot() reports in `views`.
     // Accepted only while no World exists; a second call (or a service started
-    // with an explicit topology) returns false and changes nothing.
+    // with an explicit topology) returns false and changes nothing. The
+    // first successful SetTopology call's real D-Bus unique sender is recorded
+    // for RefreshTopology(); it never transfers, even if that connection later
+    // disconnects or reconnects under a new unique name.
     bool SetTopology(QVariantList outputs);
+
+    // Additive v1.1 method (#22): the first SetTopology() sender may replace
+    // the authoritative output set when the shell's screen list changes. It
+    // atomically replaces the topology, Snapshot()'s views and the World's
+    // effective geometry/sizing (used by debris escape and the next cycle)
+    // without regenerating the World: existing objects, simulation state, seed,
+    // clock, timer and change log are untouched. Rejected for an
+    // explicit-topology service, any other D-Bus sender, a non-D-Bus call, or
+    // an empty/invalid/partial/non-finite/duplicate/overflowing set.
+    bool RefreshTopology(QVariantList outputs);
 
     // Runtime debug speed (#11). Additive method on the frozen v1 interface:
     // clients that never call it are unaffected and run at 1x. Before a World
@@ -137,6 +152,10 @@ private:
     QByteArray m_starPoints;
     QVariantList m_sceneObjects;
     bool m_ready = false;
+    // Unique D-Bus sender of the first successful SetTopology(). Empty for
+    // explicit topology or non-D-Bus configuration: RefreshTopology() then
+    // rejects every caller. Never reassigned (no transfer).
+    QString m_topologyWriter;
     std::deque<DeltaEntry> m_log;
 
     struct PackedPublication {

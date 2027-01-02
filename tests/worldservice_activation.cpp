@@ -279,6 +279,20 @@ QString viewIds(const QVariantList &views)
     return ids.join(QLatin1Char(','));
 }
 
+QVariantMap outputSpec(const char *id, double x, double y, double width, double height,
+                       double dpr = 1.0)
+{
+    QVariantMap map;
+    map.insert(QStringLiteral("id"), QString::fromLatin1(id));
+    map.insert(QStringLiteral("x"), x);
+    map.insert(QStringLiteral("y"), y);
+    map.insert(QStringLiteral("width"), width);
+    map.insert(QStringLiteral("height"), height);
+    map.insert(QStringLiteral("dpr"), dpr);
+    map.insert(QStringLiteral("enabled"), true);
+    return map;
+}
+
 void describeViews(const char *label, const QVariantList &views)
 {
     std::printf("activation: %s views=[%s]\n", label, viewIds(views).toLocal8Bit().constData());
@@ -432,6 +446,58 @@ int main(int argc, char **argv)
     check(snapshotMatchesViewerSurvey(snap, topologyInput),
           "activated Snapshot matches the Viewer survey at its reported seed, topology and tick");
 
+    // #22: a live source change (output disabled/enabled) must update the
+    // service's Snapshot views through RefreshTopology without regenerating
+    // the World (same seed, tick/motion continues).
+    const qulonglong refreshSeed = snap.value(QStringLiteral("seed")).toULongLong();
+    const qulonglong refreshTick = snap.value(QStringLiteral("tick")).toULongLong();
+    const QVariantList singleOutput = {
+        outputSpec("HDMI-A-1", 0.0, 0.0, 480.0, 320.0, 1.0),
+    };
+    topologySource.setOutputs(singleOutput);
+    check(waitUntil([&]() {
+              const QVariantList current = viewList(serviceSnapshot());
+              return current.size() == 1
+                  && current.at(0).toMap().value(QStringLiteral("id")).toString()
+                      == QStringLiteral("HDMI-A-1");
+          }, 5000),
+          "client source change refreshed Snapshot views to one output");
+    const QVariantMap afterDisable = serviceSnapshot();
+    check(afterDisable.value(QStringLiteral("seed")).toULongLong() == refreshSeed,
+          "topology refresh preserved the World seed");
+    check(waitUntil([&]() {
+              return serviceSnapshot().value(QStringLiteral("tick")).toULongLong() > refreshTick;
+          }, 5000),
+          "topology refresh preserved World continuity (tick still advances)");
+    topologySource.setOutputs(topologyInput);
+    check(waitUntil([&]() { return viewList(serviceSnapshot()).size() == 3; }, 5000)
+              && viewsMatchClient(viewList(serviceSnapshot())),
+          "client source restore refreshed Snapshot views back to the union");
+
+    // A stopped client is silent: changing its source must not touch the
+    // running service.
+    {
+        JsonTopologySource stoppedSource;
+        stoppedSource.setOutputs({outputSpec("STOPPED-A", 0.0, 0.0, 640.0, 480.0, 1.0)});
+        WorldServiceClient stoppedClient;
+        stoppedClient.setTopologySource(&stoppedSource);
+        stoppedClient.start();
+        check(waitUntil([&]() { return stoppedClient.status() == WorldServiceClient::Ready; }, 5000),
+              "secondary client joined the running World");
+        stoppedClient.stop();
+        const QVariantMap beforeStopChange = serviceSnapshot();
+        const QVariantList beforeStopViews = viewList(beforeStopChange);
+        const qulonglong beforeStopTick =
+            beforeStopChange.value(QStringLiteral("tick")).toULongLong();
+        stoppedSource.setOutputs({outputSpec("STOPPED-B", 0.0, 0.0, 800.0, 600.0, 1.0)});
+        check(waitUntil([&]() {
+                  const QVariantMap current = serviceSnapshot();
+                  return current.value(QStringLiteral("tick")).toULongLong() > beforeStopTick + 1
+                      && viewList(current) == beforeStopViews;
+              }, 5000),
+              "stopped client source change left service views unchanged while ticks advanced");
+    }
+
     {
         V1Subscriber legacy;
         check(legacy.subscribe(snap), "v1 subscriber registered for Delta after Snapshot");
@@ -504,17 +570,79 @@ int main(int argc, char **argv)
           "replacement Snapshot matches its fresh reported seed");
     check(waitUntil([&]() { return qAbs(serviceSpeed() - 4.0) < 1e-6; }, 5000),
           "persisted pace was re-applied to the replacement owner (4x, not 1x)");
-
     std::printf("activation: first_pid=%lld second_pid=%lld speed=%.2f\n",
                 static_cast<long long>(firstPid), static_cast<long long>(secondPid),
                 serviceSpeed());
 
-    // Tear down the disposable owner so the bus/script exits promptly; an
-    // orphaned activated child would otherwise hold the test's stderr pipe.
-    if (secondPid > 0) {
-        ::kill(pid_t(secondPid), SIGKILL);
+    // Removing the containment that performed the first SetTopology must not
+    // kill live topology refresh: a secondary containment on the same existing
+    // owner shares the process screen list and D-Bus unique sender.
+    {
+        JsonTopologySource survivorSource;
+        survivorSource.setOutputs(topologyInput);
+        WorldServiceClient survivor;
+        survivor.setTopologySource(&survivorSource);
+        survivor.start();
+        check(waitUntil([&]() { return survivor.status() == WorldServiceClient::Ready; }, 5000),
+              "secondary containment joined the existing replacement owner");
+        client.stop();
+        const QVariantMap beforeSurvivor = serviceSnapshot();
+        const qulonglong survivorSeed =
+            beforeSurvivor.value(QStringLiteral("seed")).toULongLong();
+        survivorSource.setOutputs(singleOutput);
+        check(waitUntil([&]() {
+                  const QVariantList current = viewList(serviceSnapshot());
+                  return current.size() == 1
+                      && current.at(0).toMap().value(QStringLiteral("id")).toString()
+                          == QStringLiteral("HDMI-A-1");
+              }, 5000),
+              "surviving containment refreshed topology after initial containment removal");
+        check(serviceSnapshot().value(QStringLiteral("seed")).toULongLong() == survivorSeed,
+              "survivor refresh preserved the same World seed");
+        survivor.stop();
     }
+
+    // Owner loss must not let a topology source change activate a new service:
+    // RefreshTopology is only attempted against a live owner.
+    client.start();
+    check(waitUntil([&]() { return client.status() == WorldServiceClient::Ready; }, 5000),
+          "original client rejoined the replacement owner to observe owner loss");
+    check(secondPid > 0 && ::kill(pid_t(secondPid), SIGKILL) == 0,
+          "killed the second owner");
+    check(waitUntil([&]() { return client.status() != WorldServiceClient::Ready; }, 5000),
+          "client observed second owner loss");
+    topologySource.setOutputs(singleOutput);
+    const bool reactivated = waitUntil([&]() { return servicePid() >= 0; }, 1000);
+    check(!reactivated, "source change after owner loss did not activate a service");
+    check(client.status() != WorldServiceClient::Ready,
+          "client stayed disconnected after source change");
     client.stop();
+
+    // Cold activation: a source change synchronously immediately after start()
+    // (before any event loop turn) must survive owner acquisition and leave the
+    // service at the newer topology B, not the initial SetTopology(A).
+    {
+        check(servicePid() < 0, "no service owner before cold-activation refresh check");
+        JsonTopologySource coldSource;
+        coldSource.setOutputs({outputSpec("COLD-A", 0.0, 0.0, 320.0, 240.0, 1.0)});
+        WorldServiceClient coldClient;
+        coldClient.setTopologySource(&coldSource);
+        coldClient.start();
+        coldSource.setOutputs({outputSpec("COLD-B", 0.0, 0.0, 640.0, 480.0, 1.0)});
+        check(waitUntil([&]() { return coldClient.status() == WorldServiceClient::Ready; }, 10000),
+              "cold-activated client became Ready after immediate source change");
+        const qint64 coldPid = servicePid();
+        const QVariantList coldViews = viewList(serviceSnapshot());
+        check(coldViews.size() == 1
+                  && coldViews.at(0).toMap().value(QStringLiteral("id")).toString()
+                      == QStringLiteral("COLD-B"),
+              "synchronous pre-event source change won after cold activation");
+        coldClient.stop();
+        if (coldPid > 0) {
+            check(::kill(pid_t(coldPid), SIGKILL) == 0, "killed cold-activation owner");
+        }
+    }
+
     return g_failures == 0 ? 0 : 1;
 }
 

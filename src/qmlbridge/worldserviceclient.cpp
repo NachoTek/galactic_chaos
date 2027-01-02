@@ -9,6 +9,7 @@
 #include <QDBusConnectionInterface>
 #include <QDBusError>
 #include <QDBusMessage>
+#include <QDBusPendingCallWatcher>
 #include <QDBusReply>
 #include <QDBusVariant>
 #include <QFile>
@@ -144,6 +145,10 @@ void WorldServiceClient::start()
     }
 
     m_watcher->addWatchedService(QString::fromLatin1(kService));
+    // Subscribe to the authoritative in-process screen list (or the bound
+    // source) before the first epoch publishes topology, so a screen change
+    // arriving just after startup still refreshes the service.
+    attachTopologySource();
 
     // Begin the epoch immediately. When no owner exists yet, the first method
     // call to the well-known name is what makes the bus activate the service
@@ -175,7 +180,11 @@ void WorldServiceClient::stop()
                        SLOT(onRenderFrameFd(qulonglong, qulonglong, QDBusUnixFileDescriptor, QByteArray)));
     }
     m_watcher->removeWatchedService(QString::fromLatin1(kService));
+    detachTopologySource();
     m_started = false;
+    ++m_epoch;
+    m_topologyDirty = false;
+    m_refreshUnsupported = false;
     m_tick = 0;
     m_elapsedUsec = 0;
     m_revision = 0;
@@ -339,7 +348,11 @@ void WorldServiceClient::onServiceOwnerChanged(const QString &service, const QSt
 
     if (newOwner.isEmpty()) {
         // Authority gone: drop the cursor and state; a stale delta must never
-        // be applied to a restarted service epoch.
+        // be applied to a restarted service epoch. Invalidate any in-flight
+        // topology refresh reply from the old epoch as well.
+        ++m_epoch;
+        m_topologyDirty = false;
+        m_refreshUnsupported = false;
         setCursor(0);
         m_tick = 0;
         m_elapsedUsec = 0;
@@ -361,6 +374,13 @@ void WorldServiceClient::onServiceOwnerChanged(const QString &service, const QSt
 
 void WorldServiceClient::beginEpoch()
 {
+    ++m_epoch;
+    // Preserve m_topologyDirty across owner acquisition: a source change after
+    // start()'s SetTopology(A) was sent but before the new owner arrives must
+    // still refresh to B once the epoch becomes Ready.
+    m_refreshUnsupported = false;
+    if (!m_topologyConnection)
+        attachTopologySource();
     setDeltaSubscription(!m_renderOnly);
     setCursor(0);
     setStatus(Connecting);
@@ -402,7 +422,10 @@ void WorldServiceClient::setTopologySource(QObject *source)
         return;
     }
     m_topologySource = source;
+    attachTopologySource();
     Q_EMIT topologySourceChanged();
+    if (m_started)
+        onTopologyOutputsChanged();
 }
 
 void WorldServiceClient::ensureInternalTopology()
@@ -415,6 +438,104 @@ void WorldServiceClient::ensureInternalTopology()
     if (qobject_cast<QGuiApplication *>(QCoreApplication::instance())) {
         m_internalTopology = new ScreenTopologySource(this);
     }
+}
+
+void WorldServiceClient::attachTopologySource()
+{
+    detachTopologySource();
+    ensureInternalTopology();
+    QObject *source = m_topologySource ? m_topologySource.data() : m_internalTopology;
+    auto *topology = dynamic_cast<TopologySource *>(source);
+    if (!topology)
+        return;
+    // Every containment has its own client and provider in the same shell
+    // process, all reading the same QGuiApplication screen list. Destroying or
+    // stopping the containment that performed the first SetTopology does not
+    // stop the survivors: they share the process's D-Bus unique sender.
+    m_topologyConnection = connect(topology, &TopologySource::outputsChanged, this,
+                                   &WorldServiceClient::onTopologyOutputsChanged);
+}
+
+void WorldServiceClient::detachTopologySource()
+{
+    if (m_topologyConnection) {
+        disconnect(m_topologyConnection);
+        m_topologyConnection = {};
+    }
+}
+
+void WorldServiceClient::onTopologyOutputsChanged()
+{
+    if (!m_started) {
+        return;
+    }
+    if (status() == Connecting) {
+        // The epoch's SetTopology/Snapshot is in flight; apply the newest
+        // topology once the Snapshot proves the owner is live.
+        m_topologyDirty = true;
+        return;
+    }
+    if (status() != Ready || m_refreshUnsupported) {
+        return;
+    }
+    sendRefreshTopology();
+}
+
+void WorldServiceClient::flushPendingTopologyRefresh()
+{
+    if (m_topologyDirty && m_started && status() == Ready) {
+        m_topologyDirty = false;
+        sendRefreshTopology();
+    }
+}
+
+void WorldServiceClient::sendRefreshTopology()
+{
+    if (!m_started || status() != Ready || m_refreshUnsupported) {
+        return;
+    }
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected()) {
+        return;
+    }
+    const QVariantList views = gatherTopology();
+    if (views.isEmpty()) {
+        // A refresh is a complete replacement; never push an empty topology.
+        return;
+    }
+    m_topologyDirty = false;
+    const quint64 epoch = m_epoch;
+    QDBusMessage message = QDBusMessage::createMethodCall(
+        QString::fromLatin1(kService), QString::fromLatin1(kPath),
+        QString::fromLatin1(kInterface), QStringLiteral("RefreshTopology"));
+    // Never let a topology refresh bus-activate a stopped service. A stale
+    // call racing an owner change is harmless: any new/deferred owner rejects
+    // RefreshTopology until it has its own first writer.
+    message.setAutoStartService(false);
+    message << QVariant::fromValue(views);
+    auto *watcher = new QDBusPendingCallWatcher(bus.asyncCall(message), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this,
+            [this, watcher, epoch]() {
+        watcher->deleteLater();
+        if (!m_started || epoch != m_epoch) {
+            return;
+        }
+        const QDBusMessage reply = watcher->reply();
+        if (reply.type() == QDBusMessage::ErrorMessage) {
+            if (reply.errorName()
+                == QLatin1String("org.freedesktop.DBus.Error.UnknownMethod")) {
+                // Older services have no RefreshTopology: stay compatible and
+                // stop retrying for the rest of this service epoch.
+                m_refreshUnsupported = true;
+            }
+            return;
+        }
+        // A false reply is expected for an explicit-topology service or a
+        // separate-process writer; it is non-fatal and leaves the World intact.
+        if (m_topologyDirty) {
+            flushPendingTopologyRefresh();
+        }
+    });
 }
 
 QVariantList WorldServiceClient::gatherTopology()
@@ -542,6 +663,7 @@ void WorldServiceClient::applySnapshot(const QVariantMap &snapshot)
     Q_EMIT elapsedUsecChanged();
     Q_EMIT revisionChanged();
     Q_EMIT objectsChanged();
+    flushPendingTopologyRefresh();
 }
 
 void WorldServiceClient::applyDelta(qulonglong tick, qulonglong elapsedUsec,

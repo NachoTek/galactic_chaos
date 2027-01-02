@@ -56,12 +56,14 @@
 #include <QJsonObject>
 #include <QList>
 #include <QPointF>
+#include <QPointer>
 #include <QQmlEngine>
 #include <QQmlError>
 #include <QQuickItem>
 #include <QQuickView>
 #include <QRectF>
 #include <QScreen>
+#include <QStringList>
 #include <QTimer>
 #include <QUrl>
 #include <QVariantList>
@@ -86,11 +88,14 @@ struct Options
     QString qmlPath;
     QString fixturePath;
     QString capturePath;
+    bool captureSpecified = false;
     QString label = "run";
     QString rawDir;
     int captureWidth = 0;    // World width of the captured fixture, for scaling
     int captureHeight = 0;
     int outputs = 1;
+    QString screenName;
+    bool screenSpecified = false;
     int quality = 0;         // 0..2, or -1 with --auto
     bool autoQuality = false;
     int multiply = 1;
@@ -194,7 +199,7 @@ void usage(const char *argv0)
     std::printf(
         "usage: %s [--qml FILE] [--fixture FILE] [--capture FILE]\n"
         "          [--capture-width N] [--capture-height N] [--at-tick T]\n"
-        "          [--outputs N] [--quality 0|1|2] [--auto] [--multiply N]\n"
+        "          [--outputs N] [--screen NAME] [--quality 0|1|2] [--auto] [--multiply N]\n"
         "          [--warmup S] [--duration S] [--label NAME] [--raw-dir DIR]\n"
         "          [--animate [--animate-seed N] [--animate-speed F] [--animate-hz N]]\n"
         "          [--publish-only] [--visual-density N] [--scene survey]\n",
@@ -214,12 +219,33 @@ bool parseArgs(int argc, char **argv, Options *opt, QString *error)
         const QString arg = QString::fromLocal8Bit(argv[i]);
         if (arg == "--qml") opt->qmlPath = value(i, arg);
         else if (arg == "--fixture") opt->fixturePath = value(i, arg);
-        else if (arg == "--capture") opt->capturePath = value(i, arg);
+        else if (arg == "--capture") {
+            opt->captureSpecified = true;
+            opt->capturePath = value(i, arg);
+        }
+        else if (arg == "-platform" || arg == "--platform") {
+            if (i + 1 >= argc) {
+                *error = arg + " needs a value";
+                return false;
+            }
+            ++i; // Leave Qt's platform option and value for QGuiApplication.
+        }
+        else if (arg.startsWith("-platform=") || arg.startsWith("--platform=")) {
+            // Qt platform option; QGuiApplication consumes it from argv.
+        }
         else if (arg == "--label") opt->label = value(i, arg);
         else if (arg == "--raw-dir") opt->rawDir = value(i, arg);
         else if (arg == "--capture-width") opt->captureWidth = value(i, arg).toInt();
         else if (arg == "--capture-height") opt->captureHeight = value(i, arg).toInt();
         else if (arg == "--outputs") opt->outputs = value(i, arg).toInt();
+        else if (arg == "--screen") {
+            if (opt->screenSpecified) {
+                *error = "--screen may only be specified once";
+                return false;
+            }
+            opt->screenSpecified = true;
+            opt->screenName = value(i, arg);
+        }
         else if (arg == "--quality") opt->quality = value(i, arg).toInt();
         else if (arg == "--multiply") opt->multiply = value(i, arg).toInt();
         else if (arg == "--warmup") opt->warmupSeconds = value(i, arg).toDouble();
@@ -245,16 +271,33 @@ bool parseArgs(int argc, char **argv, Options *opt, QString *error)
         if (!error->isEmpty())
             return false;
     }
-    if (opt->capturePath.isEmpty() && opt->qmlPath.isEmpty()) {
+    if (opt->captureSpecified && opt->screenSpecified) {
+        *error = "--screen cannot be combined with --capture";
+        return false;
+    }
+    if (opt->captureSpecified && opt->capturePath.isEmpty()) {
+        *error = "--capture needs a non-empty output path";
+        return false;
+    }
+    if (!opt->captureSpecified && opt->qmlPath.isEmpty()) {
         *error = "measurement mode needs --qml (ComposedRenderer.qml)";
         return false;
     }
-    if (opt->capturePath.isEmpty() && !opt->animate && opt->fixturePath.isEmpty()) {
+    if (!opt->captureSpecified && !opt->animate && opt->fixturePath.isEmpty()) {
         *error = "measurement mode needs --fixture or --animate";
         return false;
     }
     if (opt->outputs < 1) {
         *error = "--outputs must be >= 1";
+        return false;
+    }
+    if (opt->screenSpecified && opt->screenName.isEmpty()) {
+        *error = "--screen needs a non-empty output name";
+        return false;
+    }
+    if (opt->screenSpecified && opt->outputs != 1) {
+        *error = QStringLiteral("--screen selects a single output and cannot be combined with --outputs %1")
+                     .arg(opt->outputs);
         return false;
     }
     if (!opt->animate && (opt->visualDensity > 0 || opt->publishOnly)) {
@@ -400,17 +443,14 @@ struct Animator
     QVariantList objects() const { return frameObjects(galactic::buildViewModel(*world)); }
 };
 
-int runCapture(int argc, char **argv)
+int runCapture(int argc, char **argv, const Options &opt)
 {
-    QCoreApplication app(argc, argv);
-    Q_UNUSED(app);
-
-    Options opt;
-    QString error;
-    if (!parseArgs(argc, argv, &opt, &error)) {
-        std::fprintf(stderr, "frameprobe: %s\n", qPrintable(error));
+    if (opt.capturePath.isEmpty()) {
+        std::fprintf(stderr, "frameprobe: --capture needs a non-empty output path\n");
         return 2;
     }
+    QCoreApplication app(argc, argv);
+    Q_UNUSED(app);
 
     WorldServiceClient client;
     client.start();
@@ -470,15 +510,9 @@ int runCapture(int argc, char **argv)
     return 0;
 }
 
-int runMeasure(int argc, char **argv)
+int runMeasure(int argc, char **argv, Options opt)
 {
     QGuiApplication app(argc, argv);
-    Options opt;
-    QString error;
-    if (!parseArgs(argc, argv, &opt, &error)) {
-        std::fprintf(stderr, "frameprobe: %s\n", qPrintable(error));
-        return 2;
-    }
     if (opt.animate && opt.multiply != 1) {
         // Animation owns the object list; stress tiling would not be a scene.
         std::fprintf(stderr, "frameprobe: --multiply ignored with --animate\n");
@@ -486,6 +520,7 @@ int runMeasure(int argc, char **argv)
     }
 
     QVariantList objects;
+    QString error;
     if (!opt.animate) {
         if (!readFixture(opt.fixturePath, &objects, &error)) {
             std::fprintf(stderr, "frameprobe: %s\n", qPrintable(error));
@@ -499,6 +534,37 @@ int runMeasure(int argc, char **argv)
             return a->geometry().x() < b->geometry().x();
         return a->name() < b->name();
     });
+    QScreen *selectedScreen = nullptr;
+    if (opt.screenSpecified) {
+        QList<QScreen *> matches;
+        for (QScreen *screen : screens) {
+            if (screen->name() == opt.screenName)
+                matches.push_back(screen);
+        }
+        if (matches.isEmpty()) {
+            QStringList names;
+            for (QScreen *screen : screens) {
+                const QString name = screen->name();
+                names.push_back(name.isEmpty() ? QStringLiteral("<unnamed>")
+                                               : QStringLiteral("'%1'").arg(name));
+            }
+            std::fprintf(stderr,
+                         "frameprobe: screen '%s' not found; Qt sees %s\n",
+                         qPrintable(opt.screenName),
+                         names.isEmpty() ? "(no screens)"
+                                         : qPrintable(names.join(QStringLiteral(", "))));
+            return 1;
+        }
+        if (matches.size() > 1) {
+            std::fprintf(stderr,
+                         "frameprobe: screen '%s' is ambiguous: %lld Qt screens share that name\n",
+                         qPrintable(opt.screenName),
+                         static_cast<long long>(matches.size()));
+            return 1;
+        }
+        selectedScreen = matches.first();
+        screens = QList<QScreen *>{selectedScreen};
+    }
     if (screens.size() < opt.outputs) {
         std::fprintf(stderr, "frameprobe: wanted %d output(s), Qt sees %lld\n",
                      opt.outputs, static_cast<long long>(screens.size()));
@@ -563,6 +629,48 @@ int runMeasure(int argc, char **argv)
                             new gc::NebulaTextureProvider);
     QList<QQuickView *> views;
     QList<Recorder *> recorders;
+    QPointer<QScreen> selectedScreenGuard;
+    bool selectedScreenLost = false;
+    QEventLoop loop;
+    const bool hasSelectedScreen = selectedScreen != nullptr;
+    const auto markSelectedScreenLost = [&]() {
+        if (selectedScreenLost)
+            return;
+        selectedScreenLost = true;
+        for (QQuickView *view : views)
+            view->hide();
+        loop.quit();
+    };
+    auto selectedScreenWasLost = [&]() -> bool {
+        if (hasSelectedScreen && !selectedScreenLost
+            && (!selectedScreenGuard
+                || !QGuiApplication::screens().contains(selectedScreenGuard.data())))
+            markSelectedScreenLost();
+        return selectedScreenLost;
+    };
+    if (hasSelectedScreen) {
+        selectedScreenGuard = selectedScreen;
+        QObject::connect(&app, &QGuiApplication::screenRemoved, &loop,
+                         [&](QScreen *removed) {
+                             if (removed == selectedScreenGuard.data())
+                                 markSelectedScreenLost();
+                         });
+        QObject::connect(selectedScreen, &QObject::destroyed, &loop,
+                         [&]() { markSelectedScreenLost(); });
+    }
+    const auto closeViews = [&]() {
+        for (QQuickView *view : views)
+            view->close();
+        qDeleteAll(views);
+        views.clear();
+    };
+    const auto abortSelectedScreenLost = [&](const char *when) -> int {
+        std::fprintf(stderr,
+                     "frameprobe: selected screen '%s' was lost (%s); aborting\n",
+                     qPrintable(opt.screenName), when);
+        closeViews();
+        return 1;
+    };
     QElapsedTimer clock;
     clock.start();
 
@@ -594,12 +702,22 @@ int runMeasure(int argc, char **argv)
     }
 
     for (int i = 0; i < opt.outputs; ++i) {
+        if (selectedScreenWasLost())
+            return abortSelectedScreenLost("before showing a window");
         QScreen *screen = screens[i];
+        const QString screenName = screen->name();
         const QRect geo = screen->geometry();
 
         QQuickView *view = new QQuickView(&engine, nullptr);
+        views.push_back(view);
         view->setColor(Qt::black);
         view->setScreen(screen);
+        QObject::connect(view, &QQuickWindow::screenChanged, &loop,
+                         [&](QScreen *newScreen) {
+                             if (hasSelectedScreen
+                                 && (!newScreen || newScreen != selectedScreenGuard.data()))
+                                 markSelectedScreenLost();
+                         });
         view->setResizeMode(QQuickView::SizeRootObjectToView);
         view->setSource(QUrl::fromLocalFile(opt.qmlPath));
         if (view->status() != QQuickView::Ready) {
@@ -622,16 +740,19 @@ int runMeasure(int argc, char **argv)
         rootItem->setProperty("driveFrames", !opt.publishOnly);
 
         view->setGeometry(geo);
+        if (selectedScreenWasLost())
+            return abortSelectedScreenLost("during QML setup before show");
         view->showFullScreen();
         std::fprintf(stderr, "frameprobe: view %d shown on %s %dx%d\n", i,
-                     qPrintable(screen->name()), geo.width(), geo.height());
+                     qPrintable(screenName), geo.width(), geo.height());
         std::fflush(stderr);
 
         Recorder *rec = new Recorder;
         recorders.push_back(rec);
-        views.push_back(view);
         QObject::connect(view, &QQuickWindow::frameSwapped, view,
                          [rec, &clock]() { rec->onFrame(clock.nsecsElapsed()); });
+        if (selectedScreenWasLost())
+            return abortSelectedScreenLost("while showing the probe");
     }
 
     qint64 filterStartNs = 0;
@@ -717,7 +838,6 @@ int runMeasure(int argc, char **argv)
         }
     });
 
-    QEventLoop loop;
     QTimer::singleShot(int((opt.warmupSeconds + opt.durationSeconds) * 1000.0) + 250,
                        &loop, &QEventLoop::quit);
     QTimer::singleShot(int((opt.warmupSeconds + opt.durationSeconds) * 1000.0) + 1500,
@@ -727,6 +847,8 @@ int runMeasure(int argc, char **argv)
     loop.exec();
     std::fprintf(stderr, "frameprobe: event loop exited\n");
     std::fflush(stderr);
+    if (selectedScreenWasLost())
+        return abortSelectedScreenLost("before reporting a result");
 
     // If the event loop ended without the end filter (e.g. SIGTERM), still
     // report whatever was collected up to now.
@@ -883,9 +1005,7 @@ int runMeasure(int argc, char **argv)
                 QJsonDocument(result).toJson(QJsonDocument::Compact).constData());
     std::fflush(stdout);
 
-    for (QQuickView *v : views)
-        v->close();
-    qDeleteAll(views);
+    closeViews();
     return deterministic ? 0 : 1;
 }
 
@@ -893,9 +1013,15 @@ int runMeasure(int argc, char **argv)
 
 int main(int argc, char **argv)
 {
-    for (int i = 1; i < argc; ++i) {
-        if (QString::fromLocal8Bit(argv[i]) == "--capture")
-            return runCapture(argc, argv);
+    Options opt;
+    QString error;
+    // Parse once before Qt sees argv: platform plugins may consume options
+    // such as --screen, and the probe must never silently drop its guard.
+    if (!parseArgs(argc, argv, &opt, &error)) {
+        std::fprintf(stderr, "frameprobe: %s\n", qPrintable(error));
+        return 2;
     }
-    return runMeasure(argc, argv);
+    if (opt.captureSpecified)
+        return runCapture(argc, argv, opt);
+    return runMeasure(argc, argv, opt);
 }

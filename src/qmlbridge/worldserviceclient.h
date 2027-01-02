@@ -5,6 +5,7 @@
 
 #include <QDBusServiceWatcher>
 #include <QHash>
+#include <QMetaObject>
 #include <QObject>
 #include <QPointer>
 #include <QVariantList>
@@ -136,6 +137,7 @@ private Q_SLOTS:
     void onTopologyError(const QDBusError &error, const QDBusMessage &message);
     void onRestoreSpeedReply(const QDBusMessage &message);
     void onRestoreSpeedError(const QDBusError &error, const QDBusMessage &message);
+    void onTopologyOutputsChanged();
 
 private:
     void setStatus(Status status);
@@ -157,6 +159,10 @@ private:
     void beginEpoch();
     QVariantList gatherTopology();
     void ensureInternalTopology();
+    void attachTopologySource();
+    void detachTopologySource();
+    void sendRefreshTopology();
+    void flushPendingTopologyRefresh();
     void afterTopology(bool accepted);
     void restoreSpeedThenRefresh();
     void setTopologyPublished(bool published);
@@ -195,5 +201,12 @@ private:
     bool m_speedExplicit = false;
     QPointer<QObject> m_topologySource;
     QObject *m_internalTopology = nullptr;
+    QMetaObject::Connection m_topologyConnection;
     bool m_topologyPublished = false;
+    // Topology refresh state is per service epoch: an old owner's reply, or a
+    // source change while no owner is live, must never carry into a new epoch
+    // and must never activate a stopped service.
+    quint64 m_epoch = 0;
+    bool m_topologyDirty = false;
+    bool m_refreshUnsupported = false;
 };

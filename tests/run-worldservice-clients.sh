@@ -74,6 +74,16 @@ start_service() {
     wait_for_live_snapshot
 }
 
+start_deferred_service() {
+    local seed=$1
+    "$WORLDSERVICE" --density 64 --log-ticks 32 \
+        --world-config black-hole-horizon-scale=0 --seed "$seed" --speed 0.25 &
+    svc=$!
+    # The service defers World generation for up to 10 s waiting for the first
+    # SetTopology(); waiting for the owner never calls the well-known name.
+    wait_for_owner
+}
+
 run_protocol_checks() {
     "$CLIENT" stable
     # QueryDelta catch-up from the cursor and gap/fallback signalling.
@@ -85,11 +95,19 @@ run_protocol_checks() {
 seed_birth=12332787361993376026
 seed_merger=7377132307322161639
 
+# Additive RefreshTopology contract on a deferred service: first writer only,
+# strict validation, atomic view update, World continuity and no transfer after
+# the writer connection disconnects or reconnects.
+start_deferred_service "$seed_birth"
+"$CLIENT" topology-refresh
+stop_service
+
 # Seed with a known birth at world tick 182 (Star 4446). A snapshot before the
 # birth and one after it must replay through QueryDelta to exact membership.
 start_service "$seed_birth"
 "$CLIENT" lifecycle 182 add 4446
 run_protocol_checks
+"$CLIENT" topology-explicit
 stop_service
 
 # Seed with births 4447/4448 at tick 182 and a merger removing Star 2942 at

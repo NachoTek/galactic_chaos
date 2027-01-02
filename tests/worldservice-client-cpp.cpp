@@ -18,6 +18,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
+#include <optional>
 
 // Client proof against the real WorldService (Ticket #20): the service now
 // publishes live simulated state, not a single star fixture.
@@ -67,6 +69,107 @@ static QVariantMap call(const char *method, const QVariant &arg = {})
     const QDBusReply<QVariantMap> reply =
         QDBusConnection::sessionBus().call(makeCall(method, arg));
     return replyValueOrDie(reply, method);
+}
+
+static QVariantMap makeView(const char *id, double x, double y, double w, double h,
+                            double dpr = 1.0)
+{
+    QVariantMap view;
+    view.insert(QStringLiteral("id"), QString::fromLatin1(id));
+    view.insert(QStringLiteral("x"), x);
+    view.insert(QStringLiteral("y"), y);
+    view.insert(QStringLiteral("w"), w);
+    view.insert(QStringLiteral("h"), h);
+    view.insert(QStringLiteral("dpr"), dpr);
+    return view;
+}
+
+static QVariantList snapshotViews(const QVariantMap &raw)
+{
+    const QVariant value = raw.value(QStringLiteral("views"));
+    if (value.metaType().id() == qMetaTypeId<QDBusArgument>())
+        return decodeObjects(value);
+    return value.toList();
+}
+
+static QStringList viewIds(const QVariantList &views)
+{
+    QStringList ids;
+    for (const QVariant &entry : views)
+        ids << entry.toMap().value(QStringLiteral("id")).toString();
+    return ids;
+}
+
+// Calls SetTopology/RefreshTopology on a specific connection so the test can
+// exercise the service's real unique-sender restriction.
+static bool topologyCall(const QDBusConnection &bus, const char *method,
+                         const QVariantList &views, bool *ok, QString *error)
+{
+    QDBusMessage message = makeCall(method);
+    message << QVariant::fromValue(views);
+    const QDBusMessage reply = bus.call(message, QDBus::Block, 5000);
+    if (reply.type() != QDBusMessage::ReplyMessage || reply.arguments().isEmpty()) {
+        *ok = false;
+        *error = reply.errorMessage().isEmpty() ? QStringLiteral("no reply") : reply.errorMessage();
+        return false;
+    }
+    *ok = true;
+    error->clear();
+    return reply.arguments().first().toBool();
+}
+
+static bool waitForTickAbove(qulonglong baseline, qulonglong *lastTick, int timeoutMs = 5000)
+{
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < timeoutMs) {
+        const qulonglong tick = call("Snapshot").value(QStringLiteral("tick")).toULongLong();
+        if (lastTick)
+            *lastTick = tick;
+        if (tick > baseline)
+            return true;
+        QThread::msleep(20);
+    }
+    return false;
+}
+
+static bool busNameHasOwner(const QString &name)
+{
+    QDBusMessage message = QDBusMessage::createMethodCall(
+        QStringLiteral("org.freedesktop.DBus"), QStringLiteral("/org/freedesktop/DBus"),
+        QStringLiteral("org.freedesktop.DBus"), QStringLiteral("NameHasOwner"));
+    message << name;
+    const QDBusMessage reply =
+        QDBusConnection::sessionBus().call(message, QDBus::Block, 5000);
+    return reply.type() == QDBusMessage::ReplyMessage && !reply.arguments().isEmpty()
+        && reply.arguments().first().toBool();
+}
+
+static bool waitForBusNameGone(const QString &name, int timeoutMs = 2000)
+{
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < timeoutMs) {
+        if (!busNameHasOwner(name))
+            return true;
+        QThread::msleep(10);
+    }
+    return !busNameHasOwner(name);
+}
+
+struct CheckCounter {
+    int failures = 0;
+    void check(bool condition, const QString &what)
+    {
+        std::printf("%s %s\n", condition ? "PASS" : "FAIL", what.toLocal8Bit().constData());
+        if (!condition)
+            ++failures;
+    }
+};
+
+static bool viewsAre(const QVariantMap &snapshot, const QStringList &ids)
+{
+    return viewIds(snapshotViews(snapshot)) == ids;
 }
 
 struct Snapshot {
@@ -600,6 +703,212 @@ static int runLifecycle(const QStringList &args)
     return 0;
 }
 
+static int runTopologyRefresh()
+{
+    CheckCounter checks;
+    const QStringList twoIds = {QStringLiteral("DP-1"), QStringLiteral("DP-2")};
+    const QVariantList two = {
+        makeView("DP-1", 0, 0, 1920, 1080),
+        makeView("DP-2", 1920, 0, 1920, 1080),
+    };
+    const QVariantList one = {makeView("DP-1", 0, 0, 1280, 800)};
+    QVariantMap missingField = makeView("broken", 0, 0, 800, 600);
+    missingField.remove(QStringLiteral("h"));
+    const QVariantList partial = {
+        makeView("DP-1", 0, 0, 1920, 1080),
+        missingField,
+    };
+    QVariantMap nanView = makeView("DP-1", 0, 0, 1920, 1080);
+    nanView.insert(QStringLiteral("x"), std::numeric_limits<double>::quiet_NaN());
+    const QVariantList nonFinite = {nanView};
+    const QVariantList duplicate = {
+        makeView("DP-1", 0, 0, 1920, 1080),
+        makeView("DP-1", 1920, 0, 1920, 1080),
+    };
+
+    std::optional<QDBusConnection> writer(
+        QDBusConnection::connectToBus(QDBusConnection::SessionBus,
+                                      QStringLiteral("topology-writer-a")));
+    std::optional<QDBusConnection> intruder(
+        QDBusConnection::connectToBus(QDBusConnection::SessionBus,
+                                      QStringLiteral("topology-intruder")));
+    if (!writer->isConnected() || !intruder->isConnected()) {
+        std::cerr << "could not open named test connections\n";
+        return 1;
+    }
+    const QString originalWriterName = writer->baseService();
+
+    bool ok = false;
+    QString error;
+    const bool firstSet = topologyCall(*writer, "SetTopology", two, &ok, &error);
+    checks.check(ok && firstSet,
+                 QStringLiteral("first writer SetTopology accepted: %1").arg(error));
+    checks.check(viewsAre(call("Snapshot"), twoIds),
+                 QStringLiteral("initial Snapshot views are the two supplied outputs"));
+
+    qulonglong runningTick = 0;
+    const bool running = waitForTickAbove(0, &runningTick);
+    checks.check(running,
+                 QStringLiteral("World is running before refresh (tick=%1)").arg(runningTick));
+    const QVariantMap before = call("Snapshot");
+    const qulonglong beforeTick = before.value(QStringLiteral("tick")).toULongLong();
+    const qulonglong beforeSeed = before.value(QStringLiteral("seed")).toULongLong();
+    qulonglong advancedPriorTick = 0;
+    const bool advancedPrior = waitForTickAbove(beforeTick, &advancedPriorTick);
+    checks.check(advancedPrior,
+                 QStringLiteral("World tick advanced before refresh (%1 -> %2)")
+                     .arg(beforeTick)
+                     .arg(advancedPriorTick));
+
+    const bool refreshed = topologyCall(*writer, "RefreshTopology", one, &ok, &error);
+    checks.check(ok && refreshed,
+                 QStringLiteral("first writer RefreshTopology accepted: %1").arg(error));
+    const QVariantMap after = call("Snapshot");
+    const QVariantList afterViews = snapshotViews(after);
+    checks.check(viewIds(afterViews) == QStringList({QStringLiteral("DP-1")})
+                     && afterViews.size() == 1
+                     && afterViews.first().toMap().value(QStringLiteral("w")).toDouble()
+                         == 1280.0
+                     && afterViews.first().toMap().value(QStringLiteral("h")).toDouble()
+                         == 800.0,
+                 QStringLiteral("RefreshTopology atomically replaced Snapshot views"));
+    checks.check(after.value(QStringLiteral("seed")).toULongLong() == beforeSeed,
+                 QStringLiteral("refresh preserved the World seed"));
+    const qulonglong afterTick = after.value(QStringLiteral("tick")).toULongLong();
+    checks.check(afterTick >= advancedPriorTick,
+                 QStringLiteral("immediate post-refresh tick did not roll back (%1 -> %2)")
+                     .arg(advancedPriorTick)
+                     .arg(afterTick));
+    const QVariantMap history = call("QueryDelta", QVariant::fromValue(beforeTick));
+    const qulonglong historyFrom = history.value(QStringLiteral("fromTick")).toULongLong();
+    const qulonglong historyTo = history.value(QStringLiteral("toTick")).toULongLong();
+    const QVariantList historyDeltas = decodeObjects(history.value(QStringLiteral("deltas")));
+    bool historyHasObjects = false;
+    for (const QVariant &entry : historyDeltas) {
+        if (!decodeObjects(entry.toMap().value(QStringLiteral("objects"))).isEmpty()) {
+            historyHasObjects = true;
+            break;
+        }
+    }
+    checks.check(historyFrom <= beforeTick && historyTo >= afterTick && historyHasObjects,
+                 QStringLiteral("QueryDelta history retained across refresh (cursor=%1 from=%2 "
+                                "to=%3 deltas=%4 after=%5)")
+                     .arg(beforeTick)
+                     .arg(historyFrom)
+                     .arg(historyTo)
+                     .arg(int(historyDeltas.size()))
+                     .arg(afterTick));
+    const QVariantList beforeObjects = decodeObjects(before.value(QStringLiteral("objects")));
+    const QVariantList afterObjects = decodeObjects(after.value(QStringLiteral("objects")));
+    const QString anchorId = beforeObjects.isEmpty()
+        ? QString()
+        : beforeObjects.first().toMap().value(QStringLiteral("id")).toString();
+    bool retainedObject = false;
+    for (const QVariant &entry : afterObjects) {
+        if (entry.toMap().value(QStringLiteral("id")).toString() == anchorId) {
+            retainedObject = true;
+            break;
+        }
+    }
+    checks.check(!anchorId.isEmpty() && retainedObject,
+                 QStringLiteral("post-refresh Snapshot retained object %1").arg(anchorId));
+
+    const bool restored = topologyCall(*writer, "RefreshTopology", two, &ok, &error);
+    checks.check(ok && restored,
+                 QStringLiteral("first writer can refresh back to two outputs: %1").arg(error));
+    checks.check(viewsAre(call("Snapshot"), twoIds),
+                 QStringLiteral("Snapshot views returned to two outputs"));
+
+    const bool intruderRefresh = topologyCall(*intruder, "RefreshTopology", one, &ok, &error);
+    checks.check(ok && !intruderRefresh,
+                 QStringLiteral("separate D-Bus sender RefreshTopology rejected: %1").arg(error));
+    const bool intruderSet = topologyCall(*intruder, "SetTopology", one, &ok, &error);
+    checks.check(ok && !intruderSet,
+                 QStringLiteral("separate D-Bus sender SetTopology rejected: %1").arg(error));
+    const bool repeatedSet = topologyCall(*writer, "SetTopology", one, &ok, &error);
+    checks.check(ok && !repeatedSet,
+                 QStringLiteral("repeated SetTopology still returns false: %1").arg(error));
+
+    const QList<QPair<QString, QVariantList>> invalid = {
+        {QStringLiteral("empty"), QVariantList{}},
+        {QStringLiteral("partial"), partial},
+        {QStringLiteral("nonfinite"), nonFinite},
+        {QStringLiteral("duplicate"), duplicate},
+    };
+    for (const auto &entry : invalid) {
+        const bool accepted = topologyCall(*writer, "RefreshTopology", entry.second, &ok, &error);
+        checks.check(ok && !accepted,
+                     QStringLiteral("RefreshTopology rejected %1 topology: %2")
+                         .arg(entry.first, error));
+    }
+    checks.check(viewsAre(call("Snapshot"), twoIds),
+                 QStringLiteral("rejected refreshes never changed the views"));
+
+    // No transfer: drop the writer's connection reference and wait until the
+    // bus daemon confirms its unique name is gone before testing another
+    // sender and a reconnected writer (new unique name).
+    writer.reset();
+    QDBusConnection::disconnectFromBus(QStringLiteral("topology-writer-a"));
+    checks.check(waitForBusNameGone(originalWriterName),
+                 QStringLiteral("original writer unique name left the bus (%1)")
+                     .arg(originalWriterName));
+    const bool afterDisconnectIntruder =
+        topologyCall(*intruder, "RefreshTopology", one, &ok, &error);
+    checks.check(ok && !afterDisconnectIntruder,
+                 QStringLiteral("separate sender rejected after writer disconnect: %1").arg(error));
+    writer.emplace(QDBusConnection::connectToBus(QDBusConnection::SessionBus,
+                                                  QStringLiteral("topology-writer-a")));
+    checks.check(writer->isConnected() && writer->baseService() != originalWriterName,
+                 QStringLiteral("reconnected writer has a new unique name (%1 -> %2)")
+                     .arg(originalWriterName, writer->baseService()));
+    const bool reconnectedRefresh = topologyCall(*writer, "RefreshTopology", one, &ok, &error);
+    checks.check(ok && !reconnectedRefresh,
+                 QStringLiteral("reconnected original writer rejected (no transfer): %1").arg(error));
+    const bool reconnectedSet = topologyCall(*writer, "SetTopology", one, &ok, &error);
+    checks.check(ok && !reconnectedSet,
+                 QStringLiteral("reconnected writer SetTopology still rejected: %1").arg(error));
+    checks.check(viewsAre(call("Snapshot"), twoIds),
+                 QStringLiteral("views stayed unchanged after writer disconnect/reconnect"));
+    checks.check(call("Snapshot").value(QStringLiteral("seed")).toULongLong() == beforeSeed,
+                 QStringLiteral("World seed stayed unchanged across rejected/reconnected writers"));
+
+    writer.reset();
+    intruder.reset();
+    QDBusConnection::disconnectFromBus(QStringLiteral("topology-writer-a"));
+    QDBusConnection::disconnectFromBus(QStringLiteral("topology-intruder"));
+    return checks.failures == 0 ? 0 : 1;
+}
+
+static int runTopologyExplicit()
+{
+    CheckCounter checks;
+    const QStringList defaultIds = {QStringLiteral("DP-1"), QStringLiteral("DP-2")};
+    const QVariantMap before = call("Snapshot");
+    const qulonglong beforeSeed = before.value(QStringLiteral("seed")).toULongLong();
+    checks.check(before.value(QStringLiteral("topologyConfigured")).toBool(),
+                 QStringLiteral("explicit-topology service reports topologyConfigured"));
+    checks.check(viewsAre(before, defaultIds),
+                 QStringLiteral("explicit-topology service starts with its configured views"));
+
+    const QVariantList replacement = {makeView("OTHER", 0, 0, 640, 480)};
+    bool ok = false;
+    QString error;
+    const bool setAccepted =
+        topologyCall(QDBusConnection::sessionBus(), "SetTopology", replacement, &ok, &error);
+    checks.check(ok && !setAccepted,
+                 QStringLiteral("SetTopology rejected on explicit topology: %1").arg(error));
+    const bool refreshed =
+        topologyCall(QDBusConnection::sessionBus(), "RefreshTopology", replacement, &ok, &error);
+    checks.check(ok && !refreshed,
+                 QStringLiteral("RefreshTopology rejected on explicit topology: %1").arg(error));
+    const QVariantMap after = call("Snapshot");
+    checks.check(viewsAre(after, defaultIds),
+                 QStringLiteral("explicit-topology views stayed unchanged"));
+    checks.check(after.value(QStringLiteral("seed")).toULongLong() == beforeSeed,
+                 QStringLiteral("explicit-topology World seed stayed unchanged"));
+    return checks.failures == 0 ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
@@ -616,6 +925,10 @@ int main(int argc, char **argv)
         return runMotion();
     if (mode == QLatin1String("lifecycle"))
         return runLifecycle(args.mid(2));
+    if (mode == QLatin1String("topology-refresh"))
+        return runTopologyRefresh();
+    if (mode == QLatin1String("topology-explicit"))
+        return runTopologyExplicit();
 
     std::cerr << "unknown mode\n";
     return 2;

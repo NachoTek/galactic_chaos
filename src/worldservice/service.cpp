@@ -10,8 +10,10 @@
 #include <QDBusArgument>
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
+#include <QDBusContext>
 #include <QDBusMessage>
 #include <QDBusVariant>
+#include <QSet>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QTimer>
@@ -201,6 +203,126 @@ bool parseTopologyViews(const QVariantList &views, galactic::Topology *out, QStr
     return true;
 }
 
+// Strict parser for RefreshTopology: unlike SetTopology's tolerant ingestion
+// (which preserves its historical skip-invalid-entry semantics), a refresh is
+// a complete authoritative replacement and must never partially apply or
+// silently drop an output. Every entry must be a dict with a unique non-empty
+// string id and finite positive geometry/DPR.
+bool strictNumber(const QVariantMap &object, const char *key, double *out, QString *error)
+{
+    const QVariant raw = object.value(QLatin1String(key));
+    if (!raw.isValid()) {
+        if (error) {
+            *error = QStringLiteral("output is missing '%1'").arg(QLatin1String(key));
+        }
+        return false;
+    }
+    QVariant value = raw;
+    if (value.metaType().id() == qMetaTypeId<QDBusVariant>()) {
+        value = value.value<QDBusVariant>().variant();
+    }
+    const int typeId = value.metaType().id();
+    if (typeId == QMetaType::QString || typeId == QMetaType::QByteArray
+        || typeId == QMetaType::Bool || !value.canConvert<double>()) {
+        if (error) {
+            *error = QStringLiteral("output '%1' is not numeric").arg(QLatin1String(key));
+        }
+        return false;
+    }
+    bool converted = false;
+    const double number = value.toDouble(&converted);
+    if (!converted || !std::isfinite(number)) {
+        if (error) {
+            *error = QStringLiteral("output '%1' is not finite").arg(QLatin1String(key));
+        }
+        return false;
+    }
+    *out = number;
+    return true;
+}
+
+bool strictAliasNumber(const QVariantMap &object, const char *primary, const char *alias,
+                       double *out, QString *error)
+{
+    if (object.contains(QLatin1String(primary))) {
+        return strictNumber(object, primary, out, error);
+    }
+    if (object.contains(QLatin1String(alias))) {
+        return strictNumber(object, alias, out, error);
+    }
+    if (error) {
+        *error = QStringLiteral("output is missing '%1'/'%2'")
+                     .arg(QLatin1String(primary), QLatin1String(alias));
+    }
+    return false;
+}
+
+bool parseTopologyViewsStrict(const QVariantList &views, galactic::Topology *out, QString *error)
+{
+    if (views.isEmpty()) {
+        if (error) {
+            *error = QStringLiteral("topology contained no outputs");
+        }
+        return false;
+    }
+    std::vector<galactic::DisplayRect> displays;
+    displays.reserve(static_cast<std::size_t>(views.size()));
+    QSet<QString> ids;
+    for (const QVariant &entry : views) {
+        const QVariantMap object = decodeDict(entry);
+        if (object.isEmpty()) {
+            if (error) {
+                *error = QStringLiteral("topology entry is not an output dict");
+            }
+            return false;
+        }
+        const QVariant idValue = object.value(QStringLiteral("id"));
+        if (idValue.metaType().id() != QMetaType::QString) {
+            if (error) {
+                *error = QStringLiteral("output id is missing or not a string");
+            }
+            return false;
+        }
+        const QString id = idValue.toString();
+        if (id.isEmpty()) {
+            if (error) {
+                *error = QStringLiteral("output id is empty");
+            }
+            return false;
+        }
+        if (ids.contains(id)) {
+            if (error) {
+                *error = QStringLiteral("duplicate output id '%1'").arg(id);
+            }
+            return false;
+        }
+        if (object.contains(QStringLiteral("enabled"))
+            && !object.value(QStringLiteral("enabled")).toBool()) {
+            if (error) {
+                *error = QStringLiteral("output '%1' is disabled").arg(id);
+            }
+            return false;
+        }
+        double x = 0.0, y = 0.0, w = 0.0, h = 0.0, dpr = 0.0;
+        if (!strictNumber(object, "x", &x, error) || !strictNumber(object, "y", &y, error)
+            || !strictAliasNumber(object, "width", "w", &w, error)
+            || !strictAliasNumber(object, "height", "h", &h, error)
+            || !strictNumber(object, "dpr", &dpr, error)) {
+            return false;
+        }
+        if (w <= 0.0 || h <= 0.0 || dpr <= 0.0) {
+            if (error) {
+                *error = QStringLiteral("output '%1' has non-positive size or dpr").arg(id);
+            }
+            return false;
+        }
+        ids.insert(id);
+        displays.push_back(galactic::DisplayRect{id.toStdString(), x, y, w, h, dpr});
+    }
+    *out = galactic::Topology(std::move(displays));
+    return true;
+}
+
 bool validSpeed(double speed)
 {
     return std::isfinite(speed) && speed >= galactic::kMinSpeedMultiplier
@@ -318,8 +440,60 @@ bool WorldService::SetTopology(QVariantList outputs)
         return false;
     }
     generate(parsed);
+    if (calledFromDBus()) {
+        const QString sender = message().service();
+        if (sender.startsWith(QLatin1Char(':'))) {
+            m_topologyWriter = sender;
+        }
+    }
     std::fprintf(stderr, "worldservice: topology configured by first client (%zu outputs)\n",
                  parsed.displayCount());
+    return true;
+}
+
+bool WorldService::RefreshTopology(QVariantList outputs)
+{
+    if (!calledFromDBus()) {
+        std::fprintf(stderr, "worldservice: RefreshTopology rejected; not called over D-Bus\n");
+        return false;
+    }
+    if (!m_ready) {
+        std::fprintf(stderr, "worldservice: RefreshTopology rejected; topology not configured\n");
+        return false;
+    }
+    const QString sender = message().service();
+    if (m_topologyWriter.isEmpty() || sender.isEmpty()
+        || !sender.startsWith(QLatin1Char(':')) || sender != m_topologyWriter) {
+        // Explicit-topology services have no writer at all. A different
+        // connection (including the original client after it disconnected and
+        // reconnected with a new unique name) is never authorized.
+        std::fprintf(stderr,
+                     "worldservice: RefreshTopology rejected; sender is not the first topology writer\n");
+        return false;
+    }
+    galactic::Topology parsed;
+    QString error;
+    if (!parseTopologyViewsStrict(outputs, &parsed, &error)) {
+        std::fprintf(stderr, "worldservice: RefreshTopology rejected: %s\n",
+                     error.toLocal8Bit().constData());
+        return false;
+    }
+    // Atomically replace the effective geometry/sizing, then the reported
+    // topology/views. Never regenerate the World or touch the simulation, seed,
+    // timer, clock, publication state or change log. The slot runs on the
+    // service thread, serialized with stepping/capture; the encoder thread
+    // works only on its captured input.
+    const galactic::WorldGeometry geometry = parsed.worldGeometry();
+    if (!m_sim || !m_sim->world().refreshGeometry(geometry)) {
+        std::fprintf(stderr,
+                     "worldservice: RefreshTopology rejected: invalid or overflowing world geometry\n");
+        return false;
+    }
+    QVariantList views = topologyViewList(parsed);
+    m_topology = std::move(parsed);
+    m_views = std::move(views);
+    std::fprintf(stderr, "worldservice: topology refreshed by first client (%zu outputs)\n",
+                 m_topology.displayCount());
     return true;
 }
 

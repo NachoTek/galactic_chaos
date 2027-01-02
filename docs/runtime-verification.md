@@ -441,22 +441,16 @@ forbids anything proportional to the jump. Under CTest the same test passes as
 
 There is **no user-facing pause**: no `speed = 0` (rejected by
 `kMinSpeedMultiplier = 0.01`), no `Paused` D-Bus property, no settings
-checkbox. A pause toggle is a **separate feature awaiting a DK decision**; it
-is out of scope for #22's suspend/resume behaviour and this change does not
-add one.
+checkbox. DK ruled on 2026-12-10 that no user pause UI/toggle is needed;
+pause/suspend means system state only.
 
 ### What remains open
 
-- A user pause/resume feature (wire method or property + settings UI). Needs a
-  product decision; deliberately not designed here.
 - Real-GPU and mixed-DPR behaviour: see `docs/live-session.md` for the manual
-  checks DK must approve and run; nothing in this repo has been measured on the
-  live session.
-- Runtime output hotplug: nested KWin fixes its output count for its lifetime.
-  The client publishes topology on each service owner epoch; a hotplugged
-  output after the first `SetTopology` is not expected to resize the existing
-  World (first writer wins), so a live observation is the next step, not a
-  claim.
+  checks DK must approve and run; physical live output checks remain open.
+- Runtime topology changes and mixed virtual scaling: isolated private-session
+  result is in [Private nested topology session](#private-nested-topology-session-tested-result);
+  physical output hotplug remains untested.
 
 ## Native resolution / DPR path
 
@@ -474,10 +468,41 @@ Verified headlessly: the containment size per view (1280x800 logical) and that
 Plasma renders the containment at exactly that size
 (`grabContainmentImage` dimensions match).
 
-**DPR > 1 is not testable here.** `kwin_wayland --virtual --scale N` raises the
-*logical* size of the virtual output (`--scale 2` → `2560x1600` at `dpr=1`); it
-does not report a scaled surface. Per-DPR rasterisation and mixed-DPR seams
-remain visual/manual checks on real HiDPI outputs. No HiDPI claim is made.
+## Private nested topology session (tested result)
+
+Fresh private KWin Wayland Plasma at baseline `f48e0fe` (Qt 6.12.1, two
+1920x1080 virtual modes; scaling `Virtual-1` to 2 gave Qt logical `Virtual-0`
+1920x1080@1 origin 0,0 and `Virtual-1` 960x540@2 origin 1920,0). The initial
+staged fix was verified in `.verification/session22-6z_f_ta4`: the same incoming
+D-Bus sender `:1.18` and service `:1.21` kept seed `5049859705174560174`
+through ticks 518→1834→3106, while `Snapshot()` views changed 2→1→2 and bounds
+changed 2880x1080→1920x1080→2880x1080; Qt's logical outputs produced 1920x1080
+containment captures each. The old service with the updated plugin retained
+its original views and the simulation advanced after `UnknownMethod`.
+
+This is private-session evidence only. Physical output hotplug and real
+mixed-DPR checks remain untested; no display-changing commands belong in live
+verification.
+
+## Frame-probe CLI regression suite
+
+The frame-probe CLI tests set their own private HOME/XDG, Qt offscreen platform
+and disabled D-Bus and require a built `galactic-chaos-frame-probe` binary. From
+the repository root, run:
+
+```bash
+python3 -m unittest discover -s tests/python -p 'test_frame_probe_cli.py' -v
+```
+
+By default the tests discover `runtime/build/galactic-chaos-frame-probe`, then
+`.verification/build/galactic-chaos-frame-probe`. An explicit
+`GC_FRAME_PROBE=/path/to/galactic-chaos-frame-probe` overrides discovery and
+must exist (a missing explicit binary fails rather than skips):
+
+```bash
+GC_FRAME_PROBE=/path/to/galactic-chaos-frame-probe \
+  python3 -m unittest discover -s tests/python -p 'test_frame_probe_cli.py' -v
+```
 
 ## Activation path (v1.1) — no topology injection
 
@@ -662,12 +687,9 @@ What the bus actually does:
 
 ## Residual limits
 
-- **Hotplug** (adding/removing an output at runtime) is not exercised:
-  `kwin_wayland --virtual --output-count` is fixed for the compositor's
-  lifetime and exposes no runtime output add/remove. `ScreenTopologySource`
-  connects `screenAdded`/`screenRemoved`/`geometryChanged`/DPI/size/orientation
-  and is unit-tested against the live screen list, but a nested hotplug proof
-  would need a different compositor/test backend.
+- **Runtime topology changes:** private logical disable/re-enable and mixed
+  virtual scaling are covered by the [tested private-session result](#private-nested-topology-session-tested-result).
+  Physical output add/remove remains unproven.
 - **Live session** behaviour is out of scope by policy; this lane never touches
   it.
 - `kwin_wayland --virtual` is headless: real GPU behaviour, colour/glow on

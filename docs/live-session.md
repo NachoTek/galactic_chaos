@@ -1,25 +1,30 @@
 # Live-session verification — DK's real Plasma session (#16, #19, #22)
 
-Status: **partially executed.** On 2026-12-10 the real-GPU presented-frame
-probe (Check 1) was run on DK's live session at `00743c9` with explicit approval;
-Checks 2–4 remain unexecuted because Galactic Chaos is **not installed or
-selected** as the live wallpaper on this machine (no package, no bus owner) and
-because both connected outputs run at scale 1. See "Results — 2026-12-10"
-below. Everything in the rest of this document is a runbook for checks that need
-DK's real GPU, real outputs, real HiDPI/DPR and real hotplug event.
-Before 2026-12-10 no live-session command had been run by an agent; the probe
-below ran with DK's explicit approval. Any further live-session command still
-requires DK's explicit approval. The disposable nested lane
-(`runtime/nested-plasma-check.sh`, `runtime/measure-paced-frames.sh`) remains
-the default for anything that restarts a shell.
+Status: **partially executed (Check 1 only, 2026-12-10).** On 2026-12-10 the
+real-GPU presented-frame probe (Check 1) was run on DK's live session at
+`00743c9` with explicit approval; Checks 2–4 remain unexecuted. At that
+baseline Galactic Chaos was **not installed or selected** as the live wallpaper
+on this machine (no package, no bus owner) and both connected outputs ran at
+scale 1. Later dated install and packaging work did not apply or select it on
+the live session; see "Status update — 2026-12-11 to 2026-12-13 (#30 / #22)"
+below. "Results — 2026-12-10" below is preserved as recorded. Everything in the
+rest of this document is a runbook for checks that need DK's real GPU, real
+outputs, real HiDPI/DPR and real hotplug event. Before 2026-12-10 no live-session
+command had been run by an agent; the probe below ran with DK's explicit
+approval. Any further live-session command still requires DK's explicit
+approval. The disposable nested lane (`runtime/nested-plasma-check.sh`,
+`runtime/measure-paced-frames.sh`) remains the default for anything that
+restarts a shell.
 
-What this lane is for: the nested lane proves load, slicing, activation and
-topology math, but it is `kwin_wayland --virtual`, headless, DPR 1 only, and
-cannot add/remove outputs. The open questions are real presented-frame pacing
-on the actual GPU, rasterisation at DPR > 1 / mixed DPR, and what a runtime
-hotplug does to a running service. Suspend/resume has a deterministic proof in
-`docs/runtime-verification.md`; the live run below is an observation, not the
-proof.
+What this lane is for: the disposable nested lane proves load, slicing,
+activation and logical topology behavior in a headless `kwin_wayland --virtual`
+session; it is not DK's live desktop or physical hardware. Private-session
+baseline `f48e0fe`, tested runtime topology/scaling result and old-service
+compatibility are recorded once in [Private nested topology session](runtime-verification.md#private-nested-topology-session-tested-result).
+The remaining live questions are real-GPU presented-frame pacing, physical
+mixed-DPR rasterisation on DK's outputs, and physical runtime hotplug.
+Suspend/resume has a deterministic proof in `docs/runtime-verification.md`; the
+live run below is an observation, not the proof.
 
 ## Hard safety rules
 
@@ -56,7 +61,6 @@ Record the approval, the commit SHA and the timestamp with the evidence.
 ## Preconditions and evidence to capture
 
 ```bash
-cd /home/terminalsausage/repos/gc-wt-resume
 git rev-parse HEAD
 date -Is
 kscreen-doctor -o          # read-only output list: name, geometry, scale
@@ -72,6 +76,9 @@ cmake --build runtime/live-build -j"$(nproc)" \
       --target galactic-chaos-frame-probe > /tmp/gc-live-build.log 2>&1
 ```
 
+The offscreen frame-probe CLI suite command and required binary are in
+[runtime verification](runtime-verification.md#frame-probe-cli-regression-suite).
+
 Evidence goes in a timestamped directory outside the repo (or a git-ignored
 one), e.g. `/tmp/gc-live-<UTC>/`. Every harness/probe invocation redirects to
 a log file; never pipe through `tail`.
@@ -82,12 +89,23 @@ The probe measures the shipped `ComposedRenderer.qml` on real
 `QQuickWindow::frameSwapped` timestamps. It uses the real 69-star fixture and
 scales it to the output's logical geometry.
 
-**Warning:** the probe calls `showFullScreen()`: one output is covered by a
-black render window for `warmup + duration + ~2 s` (about 35 s with the
+**Warning:** the probe calls `showFullScreen()`: the selected output is covered
+by a black render window for `warmup + duration + ~2 s` (about 35 s with the
 defaults). This is expected and harmless, but DK must be willing to lose that
-output for the duration. `--outputs 2` covers two outputs.
+named output for the duration. Use `--screen NAME` with the exact, unique Qt
+`QScreen` name named in DK's approval: it is single-output only, fails closed
+before any window is shown on an empty, unknown or ambiguous name, or when
+combined with `--outputs` other than 1, and aborts without a result if the
+selected screen disappears. The unknown-name error lists the Qt-visible screen
+names. The legacy `--outputs 1` default still selects the leftmost sorted screen
+for compatibility and must not substitute for a named-output approval.
+`--outputs 2` covers two outputs and requires explicit approval naming both,
+not the single-output sentence below.
 
 ```bash
+# Set output to the exact Qt QScreen name named in DK's approval. It is
+# intentionally empty here so an unedited command fails closed (no window).
+output=
 TS=$(date -u +%Y%m%dT%H%M%SZ)
 EV=/tmp/gc-live-$TS
 mkdir -p "$EV"
@@ -95,7 +113,7 @@ runtime/live-build/galactic-chaos-frame-probe \
   --qml package/contents/ui/components/ComposedRenderer.qml \
   --fixture runtime/fixtures/scene-69.json \
   --capture-width 3840 --capture-height 1080 \
-  --outputs 1 --quality 0 --warmup 3 --duration 30 \
+  --screen "$output" --quality 0 --warmup 3 --duration 30 \
   --label "live-$(hostname)-p95" --raw-dir "$EV/raw" \
   > "$EV/frameprobe.log" 2>&1
 echo "probe exit=$?"
@@ -105,7 +123,8 @@ Interpretation:
 
 - Quote the `RESULT {...}` JSON line: `p50_ms`, `p95_ms`, `p99_ms`, `max_ms`,
   `over20ms`, `frames`, `fps_from_p95`, and each view's `screen`,
-  `logical_width/height`, `dpr`.
+  `logical_width/height`, `dpr`. Confirm `views[0].screen` is the approved
+  output name; do not accept a run on a different or unnamed screen.
 - The project's decision threshold is p95 > 19 ms sustained
   (`docs/render-performance.md`); 16.7 ms is one 60 Hz interval.
 - Nested-lane reference (not a live claim): one 1280×800 output p95 17.21 ms,
@@ -121,7 +140,10 @@ whether any other GPU work was running.
 
 Run Check 1 on the HiDPI output and read `views[].dpr` from the `RESULT` JSON;
 it must report the output's actual `devicePixelRatio` (not 1.0) and the
-`logical_width/height` must be the logical size from `kscreen-doctor`.
+`logical_width/height` must be the logical size from `kscreen-doctor`. The
+[tested private nested session](runtime-verification.md#private-nested-topology-session-tested-result)
+covers mixed virtual scaling, but it does not substitute for this live
+physical-output check.
 
 Then confirm the wallpaper's per-view cross-check in the live shell log
 (read-only):
@@ -149,19 +171,47 @@ needs a screenshot DK takes.
 The deterministic proof is the CTest `worldservice-resume`; this live check
 only confirms the deployed service sees the same clock.
 
-1. Find the service and record two properties (the service must already own
-   `org.nachotek.GalacticChaos.WorldService`):
+1. Find the service and record two properties. The service must already own
+   `org.nachotek.GalacticChaos.WorldService`. Do **not** read properties via
+   the well-known name: even `busctl --auto-start=no get-property` activated an
+   installed service in an isolated test. Resolve `GetNameOwner` from the bus
+   driver first; if it is absent, stop and record no owner. Read properties only
+   through the returned unique `:1.xx` name and compare owners before/after:
 
 ```bash
-busctl --user get-property org.nachotek.GalacticChaos.WorldService \
-  /org/nachotek/GalacticChaos/World org.nachotek.GalacticChaos.World1 tick
-busctl --user get-property org.nachotek.GalacticChaos.WorldService \
-  /org/nachotek/GalacticChaos/World org.nachotek.GalacticChaos.World1 elapsedUsec
+world_owner() {
+  busctl --user --no-pager call org.freedesktop.DBus /org/freedesktop/DBus \
+    org.freedesktop.DBus GetNameOwner s org.nachotek.GalacticChaos.WorldService \
+    2>/dev/null | sed -n 's/^s "\(.*\)"$/\1/p'
+}
+owner_before=$(world_owner)
+if [ -z "$owner_before" ]; then
+  echo "WorldService has no owner; stop, record it and do not activate" >&2
+else
+  busctl --user --no-pager get-property "$owner_before" \
+    /org/nachotek/GalacticChaos/World org.nachotek.GalacticChaos.World1 tick
+  busctl --user --no-pager get-property "$owner_before" \
+    /org/nachotek/GalacticChaos/World org.nachotek.GalacticChaos.World1 elapsedUsec
+fi
 ```
 
-2. DK suspends the machine (`systemctl suspend`), waits, and resumes.
-3. Immediately after resume, read both properties again, then once more about
-   a second later.
+2. DK suspends the machine, waits, and resumes (DK's action only).
+3. Immediately after resume, re-resolve the owner and stop if it is empty or
+   differs from `owner_before` (the service changed). Read both properties
+   through `$owner_after`, then once more about a second later, checking the
+   owner still matches:
+
+```bash
+owner_after=$(world_owner)
+if [ -z "$owner_after" ] || [ "$owner_after" != "$owner_before" ]; then
+  echo "WorldService owner missing or changed; stop and record it" >&2
+else
+  busctl --user --no-pager get-property "$owner_after" \
+    /org/nachotek/GalacticChaos/World org.nachotek.GalacticChaos.World1 tick
+  busctl --user --no-pager get-property "$owner_after" \
+    /org/nachotek/GalacticChaos/World org.nachotek.GalacticChaos.World1 elapsedUsec
+fi
+```
 
 Expected: the World/cycle clock (`elapsedUsec`, microseconds) advanced by
 roughly the *awake* wall time — no jump of the suspend duration. A suspended
@@ -176,26 +226,109 @@ for one: none exists (see `docs/runtime-verification.md`).
 
 ## Check 4 — output hotplug add/remove
 
-DK physically plugs or unplugs an output (no command from the agent). Observe:
+The approval sentence above covers read-only journal and D-Bus **property**
+reads. `Snapshot()` is a D-Bus **method** call, not a property read: call it only
+if DK gives explicit additional approval naming this read-only `Snapshot()`
+observation. If that additional approval is not given, leave the stale-Snapshot
+gap unverified. Do not call the well-known service name or any method that can
+activate a service.
+
+Before DK changes any cable, observe (reusing the `world_owner()` helper from
+Check 3):
+
+```bash
+owner_before=$(world_owner)
+kscreen-doctor -o > /tmp/gc-live-kscreen-before.txt
+if [ -n "$owner_before" ]; then
+  busctl --user --no-pager get-property "$owner_before" \
+    /org/nachotek/GalacticChaos/World org.nachotek.GalacticChaos.World1 topologyConfigured
+else
+  echo "WorldService has no owner; stop and do not activate" >&2
+fi
+```
+
+DK physically plugs or unplugs an output (no command from the agent).
+
+After the cable change, observe:
 
 ```bash
 journalctl --user -b -u plasma-plasmashell --no-pager -n 200 > /tmp/gc-live-hotplug.txt 2>&1
 grep -E "TOPOLOGY|output" /tmp/gc-live-hotplug.txt
-busctl --user get-property org.nachotek.GalacticChaos.WorldService \
-  /org/nachotek/GalacticChaos/World org.nachotek.GalacticChaos.World1 topologyConfigured
+kscreen-doctor -o > /tmp/gc-live-kscreen-after.txt
+owner_after=$(world_owner)
+if [ -z "$owner_after" ] || [ "$owner_after" != "$owner_before" ]; then
+  echo "WorldService owner missing or changed; record it" >&2
+else
+  busctl --user --no-pager get-property "$owner_after" \
+    /org/nachotek/GalacticChaos/World org.nachotek.GalacticChaos.World1 topologyConfigured
+fi
 ```
 
-What the code currently predicts (to be confirmed, not claimed):
+Only with DK's explicit additional approval for the read-only `Snapshot()`
+method call, use this helper (it resolves the unique owner via Python D-Bus and
+prints only sorted `views` fields `id,x,y,w,h,dpr`, plus `seedText,tick`):
 
-- `ScreenTopologySource` refreshes its in-process screen list; a new output's
-  wallpaper root logs `TOPOLOGY root ... matched` or `has no matching output`.
-- The client publishes topology with `SetTopology` only at a service owner
-  epoch (first start / service restart), and the service is first-writer-wins.
-  An already-configured World is therefore **not** resized by a hotplug; the
-  new output may draw nothing (no matching view) until the service is
-  restarted.
-- Removing an output can leave the World with the old union; observe, don't
-  assume.
+```bash
+snapshot_readonly() {
+  python3 - "$1" <<'PY'
+import sys
+import dbus
+
+EXPECTED_OWNER = sys.argv[1]
+SERVICE = "org.nachotek.GalacticChaos.WorldService"
+PATH = "/org/nachotek/GalacticChaos/World"
+IFACE = "org.nachotek.GalacticChaos.World1"
+
+bus = dbus.SessionBus()
+try:
+    owner = str(bus.call_blocking(
+        "org.freedesktop.DBus", "/org/freedesktop/DBus",
+        "org.freedesktop.DBus", "GetNameOwner", "s", (SERVICE,)))
+except dbus.DBusException as exc:
+    print(f"no owner: {exc}", file=sys.stderr)
+    sys.exit(1)
+if owner != EXPECTED_OWNER:
+    print(f"owner changed: {owner} != {EXPECTED_OWNER}", file=sys.stderr)
+    sys.exit(1)
+snapshot = bus.call_blocking(owner, PATH, IFACE, "Snapshot", "", ())
+views = []
+for raw in snapshot["views"]:
+    views.append({
+        "id": str(raw["id"]),
+        "x": raw["x"],
+        "y": raw["y"],
+        "w": raw["w"],
+        "h": raw["h"],
+        "dpr": raw["dpr"],
+    })
+for view in sorted(views, key=lambda v: v["id"]):
+    print("view id={id} x={x} y={y} w={w} h={h} dpr={dpr}".format(**view))
+print("seedText={} tick={}".format(snapshot["seedText"], snapshot["tick"]))
+PY
+}
+snapshot_readonly "$owner_before" > /tmp/gc-live-snapshot-before.txt
+# after the cable change:
+snapshot_readonly "$owner_after" > /tmp/gc-live-snapshot-after.txt
+```
+
+`topologyConfigured` alone cannot detect stale `Snapshot()` views. Compare both
+Snapshot outputs' sorted `views` and `seedText,tick` with the matching
+`kscreen-doctor` files and Qt/`TOPOLOGY` screen lines before and after the cable
+change; if Snapshot approval was not given, record that gap as untested.
+
+What the code does (observe, do not assume):
+
+- `ScreenTopologySource` refreshes its in-process screen list; each wallpaper
+  root logs `TOPOLOGY root ... matched` or `has no matching output`.
+- The service accepts additive `RefreshTopology` only from the unique bus
+  sender of the successful initial `SetTopology`; it updates runtime views and
+  bounds without changing service identity or seed and without regeneration.
+  Authority is not transferred on client reconnect, explicit CLI topology is
+  immutable, and an older service without `RefreshTopology` keeps its original
+  views while simulation continues.
+- Private logical scaling/disable-enable is covered by the
+  [tested private nested session](runtime-verification.md#private-nested-topology-session-tested-result);
+  physical hotplug remains untested.
 
 Record: the pre/post `kscreen-doctor -o`, journal lines, whether the new output
 drew anything (DK's screenshot), and whether the service restarted (check the
@@ -283,4 +416,36 @@ wallpaper actually runs. Do not conclude a mapping bug from the probe alone.
 unchanged; no nested compositors or stray probe processes. Evidence:
 `/tmp/gc-live-20261211T023442Z/` (copy in
 `2-Life/Projects/galactic_chaos/state/gc-live-20261211T023442Z/`).
+
+## Status update — 2026-12-11 to 2026-12-13 (#30 / #22)
+
+The 2026-12-10 results, approval record, verdicts and skips above are historical
+and unchanged. Later #22/#30 history updates the blockers, not that run:
+
+- **2026-12-11 — live install, not applied.** A rootless install ran at
+  `64969a4` into `$HOME/.local` (15/15 manifest files, no shell/config change,
+  selection unchanged). `kpackagetool6` listed the package and the activation
+  file used an absolute path, but the running shell could not import the QML
+  module from `~/.local/lib/qml` and the already-started session bus had not
+  discovered the service file. Status recorded on #22: installed and
+  registered, **not applied**, not usable by the running shell; filed as #30.
+- **2026-12-13 — #30 packaging fix, live apply still not recorded.** #30 closed
+  on `main` at `90e7324` (merge of `gc/bundle-qml-module`), which bundles the
+  QML module inside the wallpaper package. Verification there was 39/39 CTest
+  and 66/66 nested Plasma checks with no `QML_IMPORT_PATH`/`QML2_IMPORT_PATH`,
+  plus a missing-plugin negative control. The closing record explicitly left
+  the live reinstall-and-apply residual with #22; no reinstall, re-login,
+  wallpaper selection or live containment evidence is recorded for DK's
+  desktop. #22 therefore remains open for live applied/rendering evidence,
+  mixed-display (DPR ≠ 1) validation and runtime hotplug; on the 2026-12-10
+  record both connected outputs are scale 1. DK ruled no pause UI: pause/suspend
+  is system-state only and is covered by the deterministic `worldservice-resume`
+  test, not by a live suspend observation.
+- **Consequence for this runbook.** The installed user-prefix activation file
+  means reading through the well-known name could auto-start the service; an
+  isolated test confirmed even `--auto-start=no get-property` did so. Property
+  reads above therefore resolve `GetNameOwner` first, stop when absent, read via
+  the unique owner name and compare owners before/after. The live wallpaper must
+  still be selected and the service observed owning the bus before Checks 3–4;
+  no new live-session approval has been recorded since 2026-12-10.
 

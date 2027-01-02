@@ -94,8 +94,10 @@ public:
 
     void stepOnce() { world_.step(); }
     const galactic::World &world() const { return world_; }
-    // Mutable access exists for deterministic tests that plant a body; the
-    // service itself never mutates the World outside World::step().
+    // Mutable access exists for deterministic tests that plant a body and for
+    // the service's accepted live topology refresh (effective bounds/sizing
+    // only, no reset); the service never otherwise mutates the World outside
+    // World::step().
     galactic::World &world() { return world_; }
 
     std::uint64_t publishedTick() const { return publishedTick_; }
