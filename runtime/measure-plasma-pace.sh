@@ -28,6 +28,8 @@
 set -uo pipefail
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck source=runtime/private-session.sh
+source "$REPO/runtime/private-session.sh"
 BUILD="$REPO/runtime/build"
 STAGE="$REPO/runtime/stage"
 QMLTESTRUNNER="/usr/lib/qt6/bin/qmltestrunner"
@@ -650,6 +652,7 @@ if [ "$WINDOW_OPTION_OVERRIDE" = 1 ]; then
 else
     DIAGNOSTIC=false
 fi
+probe_root=$(mktemp -d "${TMPDIR:-/tmp}/gc-pace-host-XXXXXX") || exit 1
 {
     echo "commit=$COMMIT"
     echo "branch=$BRANCH"
@@ -657,12 +660,13 @@ fi
     echo "host=$(uname -sr)"
     echo "cpu=$(lscpu | sed -n 's/^Model name:[[:space:]]*//p' | head -1)"
     echo "cores=$(nproc)"
-    echo "kwin=$(kwin_wayland --version 2>/dev/null | head -1)"
-    echo "plasmashell=$(plasmashell --version 2>/dev/null | head -1)"
-    echo "qt=$(qmake6 -query QT_VERSION 2>/dev/null || echo unknown)"
+    echo "kwin=$(gc_run_host_probe "$probe_root" kwin_wayland --version 2>/dev/null | head -1)"
+    echo "plasmashell=$(gc_run_host_probe "$probe_root" plasmashell --version 2>/dev/null | head -1)"
+    echo "qt=$(gc_run_host_probe "$probe_root" qmake6 -query QT_VERSION 2>/dev/null || echo unknown)"
     echo "monotonic_clock=CLOCK_MONOTONIC"
     echo "seed=$SEED window_seconds=$WINDOW_SECONDS windows=$WINDOWS warmup=$WARMUP settle=$SETTLE diagnostic=$DIAGNOSTIC"
 } > "$EV/host.txt"
+rm -rf -- "$probe_root" 2>/dev/null || true
 echo "evidence: $EV"
 
 if [ "$DO_BUILD" = 1 ]; then

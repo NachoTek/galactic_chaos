@@ -18,12 +18,12 @@
 
 #include <QCoreApplication>
 #include <QDBusConnection>
-#include <QDBusInterface>
-#include <QDBusReply>
+#include <QDBusMessage>
 #include <QDBusVariant>
 #include <QDBusVirtualObject>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QMetaType>
 #include <QVariantList>
 #include <QVariantMap>
 
@@ -31,12 +31,14 @@
 #include <csignal>
 #include <cstdio>
 #include <functional>
+#include <limits>
 
 namespace {
 
 constexpr auto kService = "org.nachotek.GalacticChaos.WorldService";
 constexpr auto kPath = "/org/nachotek/GalacticChaos/World";
 constexpr auto kInterface = "org.nachotek.GalacticChaos.World1";
+constexpr int kProbeTimeoutMs = 1000;
 
 int g_failures = 0;
 
@@ -48,6 +50,7 @@ void check(bool condition, const char *what)
         std::printf("FAIL  %s\n", what);
         ++g_failures;
     }
+    std::fflush(stdout);
 }
 
 bool waitUntil(const std::function<bool()> &predicate, int timeoutMs)
@@ -160,8 +163,8 @@ void checkFrameHandoff()
         const auto barrier = QDBusMessage::createMethodCall(
             QStringLiteral("org.freedesktop.DBus"), QStringLiteral("/org/freedesktop/DBus"),
             QStringLiteral("org.freedesktop.DBus"), QStringLiteral("GetId"));
-        sender.call(barrier, QDBus::Block);
-        QDBusConnection::sessionBus().call(barrier, QDBus::Block);
+        sender.call(barrier, QDBus::Block, kProbeTimeoutMs);
+        QDBusConnection::sessionBus().call(barrier, QDBus::Block, kProbeTimeoutMs);
         check(waitUntil([&]() { return receiver.tick() == 4; }, 3000)
                   && published.size() == 2
                   && published.constLast().value(QStringLiteral("tick")).toULongLong() == 4
@@ -175,15 +178,96 @@ void checkFrameHandoff()
     QDBusConnection::disconnectFromBus(QStringLiteral("frame-fixture"));
 }
 
+void failProbe(const char *what, const QString &detail = {})
+{
+    if (detail.isEmpty()) {
+        std::printf("FAIL  %s\n", what);
+    } else {
+        std::printf("FAIL  %s: %s\n", what, detail.toLocal8Bit().constData());
+    }
+    ++g_failures;
+    std::fflush(stdout);
+}
+
+bool isAbsentError(const QDBusMessage &reply)
+{
+    return reply.type() == QDBusMessage::ErrorMessage
+        && reply.errorName() == QLatin1String("org.freedesktop.DBus.Error.NameHasNoOwner");
+}
+
+QString replyDetail(const QDBusMessage &reply)
+{
+    if (reply.type() == QDBusMessage::ErrorMessage) {
+        return QStringLiteral("%1: %2").arg(reply.errorName(), reply.errorMessage());
+    }
+    return QStringLiteral("unexpected reply type %1 with %2 argument(s)")
+        .arg(int(reply.type()))
+        .arg(reply.arguments().size());
+}
+
+struct OwnerProbe
+{
+    enum State { Present, Absent, Error };
+    State state = Error;
+    QString unique;
+};
+
+OwnerProbe probeOwner()
+{
+    OwnerProbe result;
+    QDBusMessage message = QDBusMessage::createMethodCall(
+        QStringLiteral("org.freedesktop.DBus"), QStringLiteral("/org/freedesktop/DBus"),
+        QStringLiteral("org.freedesktop.DBus"), QStringLiteral("GetNameOwner"));
+    message.setAutoStartService(false);
+    message << QString::fromLatin1(kService);
+    const QDBusMessage reply =
+        QDBusConnection::sessionBus().call(message, QDBus::Block, kProbeTimeoutMs);
+    if (isAbsentError(reply)) {
+        result.state = OwnerProbe::Absent;
+        return result;
+    }
+    if (reply.type() != QDBusMessage::ReplyMessage || reply.arguments().size() != 1) {
+        failProbe("service owner probe failed", replyDetail(reply));
+        return result;
+    }
+    const QVariant raw = reply.arguments().first();
+    if (raw.metaType().id() != QMetaType::QString) {
+        failProbe("service owner probe returned a malformed owner");
+        return result;
+    }
+    const QString owner = raw.toString();
+    if (!owner.startsWith(QLatin1Char(':'))) {
+        failProbe("service owner probe returned a non-unique owner", owner);
+        return result;
+    }
+    result.state = OwnerProbe::Present;
+    result.unique = owner;
+    return result;
+}
+
 QVariantMap serviceSnapshot()
 {
-    QDBusInterface api(QString::fromLatin1(kService), QString::fromLatin1(kPath),
-                       QString::fromLatin1(kInterface), QDBusConnection::sessionBus());
-    const QDBusReply<QVariantMap> reply = api.call(QStringLiteral("Snapshot"));
-    if (!reply.isValid()) {
+    const OwnerProbe owner = probeOwner();
+    if (owner.state != OwnerProbe::Present) {
         return {};
     }
-    return gc::decodeObjectMap(reply.value());
+    QDBusMessage message = QDBusMessage::createMethodCall(
+        owner.unique, QString::fromLatin1(kPath), QString::fromLatin1(kInterface),
+        QStringLiteral("Snapshot"));
+    message.setAutoStartService(false);
+    const QDBusMessage reply =
+        QDBusConnection::sessionBus().call(message, QDBus::Block, kProbeTimeoutMs);
+    if (reply.type() != QDBusMessage::ReplyMessage) {
+        if (!isAbsentError(reply)) {
+            failProbe("service Snapshot probe failed", replyDetail(reply));
+        }
+        return {};
+    }
+    if (reply.arguments().size() != 1) {
+        failProbe("service Snapshot probe returned a malformed reply", replyDetail(reply));
+        return {};
+    }
+    return gc::decodeObjectMap(reply.arguments().first());
 }
 
 // A v1 subscriber takes a Snapshot and then listens only to Delta. Topology
@@ -247,22 +331,77 @@ private:
 
 double serviceSpeed()
 {
-    QDBusInterface api(QString::fromLatin1(kService), QString::fromLatin1(kPath),
-                       QString::fromLatin1(kInterface), QDBusConnection::sessionBus());
-    QVariant value = api.property("speed");
+    const OwnerProbe owner = probeOwner();
+    if (owner.state != OwnerProbe::Present) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    QDBusMessage message = QDBusMessage::createMethodCall(
+        owner.unique, QString::fromLatin1(kPath), QStringLiteral("org.freedesktop.DBus.Properties"),
+        QStringLiteral("Get"));
+    message.setAutoStartService(false);
+    message << QString::fromLatin1(kInterface) << QStringLiteral("speed");
+    const QDBusMessage reply =
+        QDBusConnection::sessionBus().call(message, QDBus::Block, kProbeTimeoutMs);
+    if (reply.type() != QDBusMessage::ReplyMessage) {
+        if (!isAbsentError(reply)) {
+            failProbe("service speed probe failed", replyDetail(reply));
+        }
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    if (reply.arguments().size() != 1) {
+        failProbe("service speed probe returned a malformed reply", replyDetail(reply));
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    QVariant value = reply.arguments().first();
     if (value.canConvert<QDBusVariant>()) {
         value = value.value<QDBusVariant>().variant();
     }
-    return value.toDouble();
+    bool ok = false;
+    const double speed = value.toDouble(&ok);
+    if (!ok) {
+        failProbe("service speed probe returned a malformed value");
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    return speed;
 }
 
 qint64 servicePid()
 {
-    QDBusInterface bus(QStringLiteral("org.freedesktop.DBus"), QStringLiteral("/org/freedesktop/DBus"),
-                       QStringLiteral("org.freedesktop.DBus"), QDBusConnection::sessionBus());
-    const QDBusReply<uint> reply = bus.call(QStringLiteral("GetConnectionUnixProcessID"),
-                                           QString::fromLatin1(kService));
-    return reply.isValid() ? qint64(reply.value()) : -1;
+    const OwnerProbe owner = probeOwner();
+    if (owner.state == OwnerProbe::Absent) {
+        return -1;
+    }
+    if (owner.state != OwnerProbe::Present) {
+        // Error already failed the test; return a non-negative sentinel so
+        // "no owner" assertions cannot false-pass.
+        return 0;
+    }
+    QDBusMessage message = QDBusMessage::createMethodCall(
+        QStringLiteral("org.freedesktop.DBus"), QStringLiteral("/org/freedesktop/DBus"),
+        QStringLiteral("org.freedesktop.DBus"), QStringLiteral("GetConnectionUnixProcessID"));
+    message.setAutoStartService(false);
+    message << owner.unique;
+    const QDBusMessage reply =
+        QDBusConnection::sessionBus().call(message, QDBus::Block, kProbeTimeoutMs);
+    if (isAbsentError(reply)) {
+        return -1;
+    }
+    if (reply.type() != QDBusMessage::ReplyMessage || reply.arguments().size() != 1) {
+        failProbe("service PID probe failed", replyDetail(reply));
+        return 0;
+    }
+    const QVariant raw = reply.arguments().first();
+    if (raw.metaType().id() != QMetaType::UInt) {
+        failProbe("service PID probe returned a malformed PID");
+        return 0;
+    }
+    bool ok = false;
+    const uint pid = raw.toUInt(&ok);
+    if (!ok || pid == 0) {
+        failProbe("service PID probe returned a malformed PID");
+        return 0;
+    }
+    return qint64(pid);
 }
 
 QVariantList viewList(const QVariantMap &snapshot)
@@ -400,6 +539,7 @@ bool snapshotMatchesViewerSurvey(const QVariantMap &snapshot, const QVariantList
 
 int main(int argc, char **argv)
 {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     QCoreApplication app(argc, argv);
     checkFrameHandoff();
 

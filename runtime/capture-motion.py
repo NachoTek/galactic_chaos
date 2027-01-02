@@ -13,8 +13,25 @@ WORLD_BUS = "org.nachotek.GalacticChaos.WorldService"
 WORLD_PATH = "/org/nachotek/GalacticChaos/World"
 WORLD_INTERFACE = "org.nachotek.GalacticChaos.World1"
 TICKS_PER_SECOND = 120
-# A seeded survey Frame with visible central masses in both reference Views.
+# Seeded survey reference starts for 1920x1080 DPR 1 at speed 1x over 5 s.
+# Both views of the dual-output check still have trackable central masses at
+# 1479 -> 2079. On one output seed 24301 that window exposes no displaced
+# feature that passes the matcher; 3000 -> 3600 moves central IDs 2 and 6 by
+# 6.22 px with correlation gains 0.670 and 0.788. Waiting for tick 3000 takes
+# about 25 s, which the existing 45 s reference capture deadline covers.
 REFERENCE_TICK = 1479
+SINGLE_REFERENCE_TICK = 3000
+
+
+def reference_tick(views, speed, seconds):
+    if speed != 1 or seconds != 5:
+        return None
+    if not all((view["width"], view["height"], view["dpr"]) == (1920, 1080, 1)
+               for view in views):
+        return None
+    # Only the single-output case needs the later reference; keep the dual
+    # and any other matching multi-view captures on the established tick.
+    return SINGLE_REFERENCE_TICK if len(views) == 1 else REFERENCE_TICK
 
 
 def snapshot(world):
@@ -70,14 +87,13 @@ def main():
     try:
         if not world.SetSpeed(args.speed):
             raise RuntimeError(f"speed {args.speed} rejected")
-        reference = args.speed == 1 and args.seconds == 5 and all(
-            (view["width"], view["height"], view["dpr"]) == (1920, 1080, 1) for view in views)
-        if reference and world.SetCaptureTick(REFERENCE_TICK):
-            first = REFERENCE_TICK
+        reference = reference_tick(views, args.speed, args.seconds)
+        if reference is not None and world.SetCaptureTick(reference):
+            first = reference
         else:
             first = arm(world, max(4, round(0.5 * args.speed * TICKS_PER_SECOND)))
         capture_state(world, plasma, views, args.evidence, first, "motion-before",
-                      time.monotonic() + (45 if reference else 20))
+                      time.monotonic() + (45 if reference is not None else 20))
         if args.freeze:
             time.sleep(args.seconds)
             second = first

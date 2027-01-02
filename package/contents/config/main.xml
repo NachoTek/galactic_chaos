@@ -18,5 +18,18 @@
       <min>0.25</min>
       <max>60</max>
     </entry>
+
+    <!-- Private measurement opt-in (#16/#43). It is intentionally not exposed
+         in configGeneral.qml: staged visual parity writes QualityPin through
+         Plasma's scripting API before the package root loads so installed
+         captures match the Viewer at Q0. -1 keeps automatic quality. -->
+    <entry name="QualityPin" type="Int">
+      <label>Render quality pin (measurement)</label>
+      <tooltip>Private parity-capture switch: -1 uses automatic quality; 0..2
+      pins a quality level.</tooltip>
+      <default>-1</default>
+      <min>-1</min>
+      <max>2</max>
+    </entry>
   </group>
 </kcfg>

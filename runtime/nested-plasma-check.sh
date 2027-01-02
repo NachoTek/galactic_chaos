@@ -56,26 +56,617 @@ HARNESS=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO=${GC_VERIFICATION_SOURCE_ROOT:-${HARNESS%/*}}
 
 # ---------------------------------------------------------------------------
-# Outer half: create the private session bus, then re-exec below it.
+# Self-contained private-session helpers. run-pinned-audit.py mounts only this
+# script under /policy/runtime, so it cannot source runtime/private-session.sh:
+# the same verified-session, pidfd reaping and socket-release logic lives here.
 # ---------------------------------------------------------------------------
-if [ -z "${GC_NESTED_INNER:-}" ]; then
-    # The bus daemon scans XDG_DATA_HOME/dbus-1/services at startup, so the
-    # service description must exist BEFORE dbus-run-session starts. The
-    # activation phase later relies on this file (not on a hand-started
-    # service) to prove the normally activated path.
-    GC_NEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/gc-nested-XXXXXX")
-    mkdir -p "$GC_NEST_ROOT/run" "$GC_NEST_ROOT/config" "$GC_NEST_ROOT/share/dbus-1/services" \
-             "$GC_NEST_ROOT/cache" "$GC_NEST_ROOT/home"
-    cat > "$GC_NEST_ROOT/share/dbus-1/services/org.nachotek.GalacticChaos.WorldService.service" <<EOF
-[D-BUS Service]
-Name=org.nachotek.GalacticChaos.WorldService
-Exec=$REPO/runtime/stage/bin/galactic-chaos-worldservice
-EOF
-    export XDG_DATA_HOME="$GC_NEST_ROOT/share"
-    exec dbus-run-session -- env GC_NESTED_INNER=1 GC_NEST_ROOT="$GC_NEST_ROOT" \
-        XDG_DATA_HOME="$XDG_DATA_HOME" bash "${BASH_SOURCE[0]}" "$@"
-fi
+session_id_of() { # <pid>
+    local pid="${1:-}" line rest state ppid pgrp session _
+    [[ $pid =~ ^[1-9][0-9]*$ ]] || return 1
+    line=$(< "/proc/$pid/stat") || return 1
+    rest=${line##*) }
+    read -r state ppid pgrp session _ <<<"$rest"
+    [[ $session =~ ^[1-9][0-9]*$ ]] || return 1
+    printf '%s\n' "$session"
+}
 
+# Freshly scan /proc for processes whose private XDG_RUNTIME_DIR matches or
+# whose session is one of the verified fresh setsid sessions for this run,
+# open a pidfd to pin each identity, re-verify membership before signalling,
+# and send the signal through the pidfd. The initial scan is cleanup input
+# only: success/failure is decided by the final scan after termination. Never
+# signal a PID retained from an earlier scan. Exit 0 only when the scan
+# succeeds and no matching process remains; exit 1 lists survivors on stdout;
+# exit 2 reports a scanner error.
+reap_private_runtime() { # <runtime-dir> [timeout-seconds] [exclude-pid] [session-id...]
+    local runtime_dir="${1:-}"
+    if [[ -z $runtime_dir || $runtime_dir != /* || $runtime_dir == / ]]; then
+        echo "reap_private_runtime: refusing invalid runtime directory: '$runtime_dir'" >&2
+        return 2
+    fi
+    local -a scanner_args=("$runtime_dir" "${2:-3}" "${3:-}")
+    if (( $# > 3 )); then
+        shift 3
+        scanner_args+=("$@")
+    fi
+    env -u XDG_RUNTIME_DIR GC_PRIVATE_SCANNER=1 \
+        python3 - "${scanner_args[@]}" <<'PY'
+import errno
+import os
+import signal
+import sys
+import time
+
+runtime_dir = sys.argv[1]
+try:
+    timeout = float(sys.argv[2])
+except ValueError:
+    sys.stderr.write("reap_private_runtime: invalid timeout\n")
+    raise SystemExit(2)
+if timeout < 0:
+    sys.stderr.write("reap_private_runtime: invalid timeout\n")
+    raise SystemExit(2)
+exclude_pid = int(sys.argv[3]) if sys.argv[3] else None
+sessions = []
+for raw in sys.argv[4:]:
+    if not raw:
+        continue
+    if ":" in raw:
+        sid_text, start_text = raw.split(":", 1)
+        if not sid_text.isdigit() or not start_text.isdigit():
+            sys.stderr.write(f"reap_private_runtime: invalid session token: {raw}\n")
+            raise SystemExit(2)
+        sid = int(sid_text)
+        start = int(start_text)
+    else:
+        sid_text, start_text = raw, None
+        if not sid_text.isdigit():
+            sys.stderr.write(f"reap_private_runtime: invalid session token: {raw}\n")
+            raise SystemExit(2)
+        sid = int(sid_text)
+        start = None
+    if sid <= 1:
+        sys.stderr.write(f"reap_private_runtime: invalid session id: {raw}\n")
+        raise SystemExit(2)
+    sessions.append({"sid": sid, "start": start, "leader": "absent"})
+needle = ("XDG_RUNTIME_DIR=" + runtime_dir).encode()
+scanner_marker = b"GC_PRIVATE_SCANNER=1"
+sessions_only = os.environ.get("REAP_SESSIONS_ONLY") == "1"
+my_uid = os.getuid()
+
+
+def read_stat_fields(pid):
+    with open(f"/proc/{pid}/stat", "rb") as handle:
+        return handle.read().rsplit(b")", 1)[1].split()
+
+
+def ancestors():
+    excluded = set()
+    pid = os.getpid()
+    while pid > 1 and pid not in excluded:
+        excluded.add(pid)
+        try:
+            pid = int(read_stat_fields(pid)[1])
+        except (OSError, IndexError, ValueError):
+            break
+    excluded.add(1)
+    return excluded
+
+
+EXCLUDED = ancestors()
+if exclude_pid is not None:
+    EXCLUDED.add(exclude_pid)
+
+for session in sessions:
+    sid = session["sid"]
+    start = session["start"]
+    # A live leader must match the recorded uid, session, start time and
+    # private runtime environment. Nondumpable leaders are allowed to have an
+    # unreadable environment, but still require a recorded start time.
+    try:
+        leader_uid = os.stat(f"/proc/{sid}").st_uid
+    except OSError as exc:
+        if exc.errno not in (errno.ENOENT, errno.ESRCH):
+            sys.stderr.write(
+                f"reap_private_runtime: cannot verify session leader "
+                f"{sid}: {exc}\n"
+            )
+            raise SystemExit(2)
+        continue
+    if leader_uid != my_uid:
+        sys.stderr.write(
+            f"reap_private_runtime: unverified session leader: {sid}\n"
+        )
+        raise SystemExit(2)
+    try:
+        leader_sid = os.getsid(sid)
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ESRCH):
+            continue
+        sys.stderr.write(
+            f"reap_private_runtime: cannot verify session leader {sid}: {exc}\n"
+        )
+        raise SystemExit(2)
+    if leader_sid != sid:
+        sys.stderr.write(
+            f"reap_private_runtime: unverified session leader: {sid}\n"
+        )
+        raise SystemExit(2)
+    if start is None:
+        sys.stderr.write(
+            f"reap_private_runtime: unverified session id {sid}: missing start time\n"
+        )
+        raise SystemExit(2)
+    try:
+        fields = read_stat_fields(sid)
+        try:
+            actual_start = int(fields[19])
+        except (IndexError, ValueError):
+            raise ValueError("missing start time")
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ESRCH):
+            continue
+        sys.stderr.write(
+            f"reap_private_runtime: cannot verify session leader {sid}: {exc}\n"
+        )
+        raise SystemExit(2)
+    except ValueError:
+        sys.stderr.write(
+            f"reap_private_runtime: unverified session leader: {sid}\n"
+        )
+        raise SystemExit(2)
+    if actual_start != start:
+        sys.stderr.write(
+            f"reap_private_runtime: unverified session leader: {sid}\n"
+        )
+        raise SystemExit(2)
+    try:
+        with open(f"/proc/{sid}/environ", "rb") as handle:
+            leader_env = handle.read().split(b"\0")
+    except OSError as exc:
+        if exc.errno in (errno.EACCES, errno.EPERM):
+            pass
+        elif exc.errno in (errno.ENOENT, errno.ESRCH):
+            continue
+        else:
+            sys.stderr.write(
+                f"reap_private_runtime: cannot read session leader environ "
+                f"{sid}: {exc}\n"
+            )
+            raise SystemExit(2)
+    else:
+        if needle not in leader_env:
+            sys.stderr.write(
+                f"reap_private_runtime: unverified session leader environment: "
+                f"{sid}\n"
+            )
+            raise SystemExit(2)
+    session["leader"] = "verified"
+
+
+def process_dead(pid):
+    try:
+        rest = read_stat_fields(pid)
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ESRCH):
+            return True
+        sys.stderr.write(
+            f"reap_private_runtime: cannot read /proc/{pid}/stat: {exc}\n"
+        )
+        raise SystemExit(2)
+    return rest and rest[0] in (b"Z", b"X")
+
+
+def same_uid(pid):
+    try:
+        return os.stat(f"/proc/{pid}").st_uid == my_uid
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ESRCH, errno.EACCES, errno.EPERM):
+            return False
+        sys.stderr.write(
+            f"reap_private_runtime: cannot stat /proc/{pid}: {exc}\n"
+        )
+        raise SystemExit(2)
+
+
+def is_private(pid):
+    if process_dead(pid) or not same_uid(pid):
+        return False
+    try:
+        with open(f"/proc/{pid}/environ", "rb") as handle:
+            environ = handle.read()
+    except OSError as exc:
+        # A process may vanish during the scan, and a nondumpable process's
+        # environment is inaccessible even to its owner. Any other read
+        # failure is unexpected and must fail closed rather than look clean.
+        if exc.errno not in (errno.ENOENT, errno.ESRCH, errno.EACCES, errno.EPERM):
+            sys.stderr.write(
+                f"reap_private_runtime: cannot read /proc/{pid}/environ: {exc}\n"
+            )
+            raise SystemExit(2)
+    else:
+        entries = environ.split(b"\0")
+        if scanner_marker in entries:
+            return False
+        if needle in entries and not sessions_only:
+            return True
+    if not sessions:
+        return False
+    try:
+        sid = os.getsid(pid)
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ESRCH):
+            return False
+        sys.stderr.write(
+            f"reap_private_runtime: cannot read session of /proc/{pid}: {exc}\n"
+        )
+        raise SystemExit(2)
+    for session in sessions:
+        if sid != session["sid"]:
+            continue
+        if session["start"] is None:
+            sys.stderr.write(
+                f"reap_private_runtime: unverified session id: {sid}\n"
+            )
+            raise SystemExit(2)
+        if session["leader"] == "verified":
+            return True
+        # Leader already exited after ordinary wait; only match members that
+        # started no earlier than the recorded leader and share our uid.
+        try:
+            fields = read_stat_fields(pid)
+            try:
+                started = int(fields[19])
+            except (IndexError, ValueError):
+                raise ValueError("missing start time")
+        except OSError as exc:
+            if exc.errno in (errno.ENOENT, errno.ESRCH):
+                return False
+            sys.stderr.write(
+                f"reap_private_runtime: cannot read /proc/{pid}/stat: {exc}\n"
+            )
+            raise SystemExit(2)
+        except ValueError:
+            sys.stderr.write(
+                f"reap_private_runtime: unverified session member: {pid}\n"
+            )
+            raise SystemExit(2)
+        if started < session["start"]:
+            sys.stderr.write(
+                f"reap_private_runtime: unverified session member: {pid}\n"
+            )
+            raise SystemExit(2)
+        return True
+    return False
+
+
+def scan():
+    found = []
+    try:
+        names = os.listdir("/proc")
+    except OSError as exc:
+        sys.stderr.write(f"reap_private_runtime: cannot scan /proc: {exc}\n")
+        raise SystemExit(2)
+    for name in names:
+        if not name.isdigit():
+            continue
+        pid = int(name)
+        if pid in EXCLUDED:
+            continue
+        if is_private(pid):
+            found.append(pid)
+    return found
+
+
+def send_pidfd(pid, sig):
+    try:
+        fd = os.pidfd_open(pid, 0)
+    except OSError:
+        return False
+    try:
+        if not is_private(pid):
+            return False
+        if hasattr(signal, "pidfd_send_signal"):
+            signal.pidfd_send_signal(fd, sig)
+        else:
+            import ctypes
+            libc = ctypes.CDLL(None, use_errno=True)
+            if libc.syscall(424, fd, int(sig), None, 0) != 0:
+                err = ctypes.get_errno()
+                if err != errno.ESRCH:
+                    raise OSError(err, os.strerror(err))
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+initial = scan()
+if not initial:
+    raise SystemExit(0)
+
+for pid in initial:
+    send_pidfd(pid, signal.SIGTERM)
+
+term_deadline = time.monotonic() + min(0.5, max(0.05, timeout / 4))
+while time.monotonic() < term_deadline:
+    if not scan():
+        raise SystemExit(0)
+    time.sleep(0.05)
+
+deadline = time.monotonic() + timeout
+while True:
+    current = scan()
+    if not current:
+        raise SystemExit(0)
+    for pid in current:
+        send_pidfd(pid, signal.SIGKILL)
+    if time.monotonic() >= deadline:
+        left = scan()
+        if not left:
+            raise SystemExit(0)
+        sys.stdout.write(" ".join(str(pid) for pid in left) + "\n")
+        raise SystemExit(1)
+    time.sleep(0.05)
+PY
+}
+
+# Independently confirm a private Unix socket path is no longer bound. A stale
+# socket inode that refuses connections is released; a listener in
+# /proc/net/unix or a successful connect is not. Bounded by timeout-seconds.
+wait_private_socket_unbound() { # <socket-path> [timeout-seconds]
+    local socket_path="${1:-}"
+    if [[ -z $socket_path || $socket_path != /* || $socket_path == / ]]; then
+        echo "wait_private_socket_unbound: refusing invalid socket path: '$socket_path'" >&2
+        return 2
+    fi
+    env -u XDG_RUNTIME_DIR GC_PRIVATE_SCANNER=1 \
+        python3 - "$socket_path" "${2:-3}" <<'PY'
+import errno
+import socket
+import sys
+import time
+
+path = sys.argv[1]
+try:
+    timeout = float(sys.argv[2])
+except ValueError:
+    sys.stderr.write("wait_private_socket_unbound: invalid timeout\n")
+    raise SystemExit(2)
+if timeout < 0:
+    sys.stderr.write("wait_private_socket_unbound: invalid timeout\n")
+    raise SystemExit(2)
+
+
+def table_has_path():
+    try:
+        with open("/proc/net/unix", "r", encoding="utf-8", errors="surrogateescape") as handle:
+            lines = handle.read().splitlines()[1:]
+    except OSError as exc:
+        sys.stderr.write(
+            f"wait_private_socket_unbound: cannot read /proc/net/unix: {exc}\n"
+        )
+        raise SystemExit(2)
+    for line in lines:
+        parts = line.split(None, 7)
+        if len(parts) < 8:
+            continue
+        name = parts[7]
+        if name == path or name == path + " (deleted)":
+            return True
+    return False
+
+
+def is_bound():
+    if table_has_path():
+        return True
+    probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    probe.settimeout(0.2)
+    try:
+        probe.connect(path)
+        return True
+    except OSError as exc:
+        if exc.errno in (
+            errno.ENOENT,
+            errno.ECONNREFUSED,
+            errno.ENOTSOCK,
+            errno.EISDIR,
+        ):
+            return False
+        if exc.errno == errno.EACCES:
+            sys.stderr.write(
+                f"wait_private_socket_unbound: cannot probe socket: {exc}\n"
+            )
+            raise SystemExit(2)
+        sys.stderr.write(
+            f"wait_private_socket_unbound: socket probe failed: {exc}\n"
+        )
+        raise SystemExit(2)
+    finally:
+        probe.close()
+
+
+deadline = time.monotonic() + timeout
+while True:
+    if not is_bound():
+        raise SystemExit(0)
+    if time.monotonic() >= deadline:
+        raise SystemExit(1)
+    time.sleep(0.05)
+PY
+}
+
+# Stop one process using a pidfd: verify private membership and identity before
+# signalling, send TERM through the pidfd, then escalate KILL through that same
+# pidfd identity if it survives. A reused PID can never be signalled.
+stop_private_pid() { # <pid> [timeout-seconds]
+    local pid="${1:-}" timeout="${2:-2}"
+    if [[ ! $pid =~ ^[1-9][0-9]*$ ]]; then return 2; fi
+    env -u XDG_RUNTIME_DIR GC_PRIVATE_SCANNER=1 \
+        python3 - "$XDG_RUNTIME_DIR" "$pid" "$timeout" <<'PY'
+import errno
+import os
+import select
+import signal
+import sys
+import time
+
+runtime_dir = sys.argv[1]
+if not runtime_dir.startswith("/") or runtime_dir == "/":
+    sys.stderr.write("stop_private_pid: invalid private runtime directory\n")
+    raise SystemExit(2)
+try:
+    pid = int(sys.argv[2])
+    timeout = float(sys.argv[3])
+except ValueError:
+    sys.stderr.write("stop_private_pid: invalid target or timeout\n")
+    raise SystemExit(2)
+if pid <= 1 or timeout < 0:
+    sys.stderr.write("stop_private_pid: invalid target or timeout\n")
+    raise SystemExit(2)
+needle = ("XDG_RUNTIME_DIR=" + runtime_dir).encode()
+scanner_marker = b"GC_PRIVATE_SCANNER=1"
+my_uid = os.getuid()
+
+
+def start_time(target):
+    try:
+        with open(f"/proc/{target}/stat", "rb") as handle:
+            rest = handle.read().rsplit(b")", 1)[1].split()
+        return int(rest[19])
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ESRCH):
+            return None
+        sys.stderr.write(f"stop_private_pid: cannot read /proc/{target}/stat: {exc}\n")
+        raise SystemExit(2)
+    except (IndexError, ValueError):
+        sys.stderr.write(f"stop_private_pid: invalid stat for /proc/{target}\n")
+        raise SystemExit(2)
+
+
+def private_member(target):
+    try:
+        if os.stat(f"/proc/{target}").st_uid != my_uid:
+            return False
+        with open(f"/proc/{target}/environ", "rb") as handle:
+            entries = handle.read().split(b"\0")
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ESRCH, errno.EACCES, errno.EPERM):
+            return False
+        sys.stderr.write(
+            f"stop_private_pid: cannot read /proc/{target}/environ: {exc}\n"
+        )
+        raise SystemExit(2)
+    if scanner_marker in entries:
+        return False
+    return needle in entries
+
+
+def send_pidfd(fd, sig):
+    try:
+        if hasattr(signal, "pidfd_send_signal"):
+            signal.pidfd_send_signal(fd, sig)
+        else:
+            import ctypes
+            libc = ctypes.CDLL(None, use_errno=True)
+            if libc.syscall(424, fd, int(sig), None, 0) != 0:
+                err = ctypes.get_errno()
+                if err != errno.ESRCH:
+                    raise OSError(err, os.strerror(err))
+                return False
+        return True
+    except OSError as exc:
+        if exc.errno == errno.ESRCH:
+            return False
+        sys.stderr.write(f"stop_private_pid: cannot signal pid {pid}: {exc}\n")
+        raise SystemExit(2)
+
+
+initial = start_time(pid)
+if initial is None:
+    raise SystemExit(0)
+if not private_member(pid):
+    if start_time(pid) is None:
+        raise SystemExit(0)
+    sys.stderr.write(f"stop_private_pid: refusing unverified target: {pid}\n")
+    raise SystemExit(2)
+try:
+    fd = os.pidfd_open(pid, 0)
+except OSError as exc:
+    if exc.errno in (errno.ENOENT, errno.ESRCH):
+        raise SystemExit(0)
+    sys.stderr.write(f"stop_private_pid: cannot pin pid {pid}: {exc}\n")
+    raise SystemExit(2)
+try:
+    current = start_time(pid)
+    if current is None:
+        raise SystemExit(0)
+    if current != initial or not private_member(pid):
+        sys.stderr.write(f"stop_private_pid: target identity changed: {pid}\n")
+        raise SystemExit(2)
+    if not send_pidfd(fd, signal.SIGTERM):
+        raise SystemExit(0)
+    poller = select.poll()
+    poller.register(fd, select.POLLIN)
+    term_deadline = time.monotonic() + min(0.5, max(0.05, timeout / 4))
+    while time.monotonic() < term_deadline:
+        if poller.poll(50):
+            raise SystemExit(0)
+    if not send_pidfd(fd, signal.SIGKILL):
+        raise SystemExit(0)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if poller.poll(50):
+            raise SystemExit(0)
+    sys.stderr.write(f"stop_private_pid: private process survived: {pid}\n")
+    raise SystemExit(1)
+finally:
+    os.close(fd)
+PY
+}
+
+# Shell-side verification helpers: never signal a PID/session ID unless its
+# current /proc identity is verifiably ours.
+verify_session_token_live() { # <sid:starttime>
+    local token="${1:-}" sid start line rest needle entry found
+    local -a fields=()
+    [[ $token == *:* ]] || return 1
+    sid=${token%%:*}
+    start=${token#*:}
+    [[ $sid =~ ^[1-9][0-9]*$ && $start =~ ^[0-9]+$ ]] || return 1
+    [ -O "/proc/$sid" ] || return 1
+    IFS= read -r line < "/proc/$sid/stat" 2>/dev/null || return 1
+    rest=${line##*) }
+    read -r -a fields <<< "$rest"
+    [ "${fields[3]:-}" = "$sid" ] || return 1
+    [ "${fields[19]:-}" = "$start" ] || return 1
+    if [ -r "/proc/$sid/environ" ]; then
+        needle="XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"
+        found=0
+        while IFS= read -r -d '' entry; do
+            if [ "$entry" = "$needle" ]; then found=1; break; fi
+        done < "/proc/$sid/environ" 2>/dev/null
+        [ "$found" = 1 ] || return 1
+    fi
+    return 0
+}
+
+verify_child_pid() { # <pid> — a direct child of this shell
+    local pid="${1:-}" line rest
+    local -a fields=()
+    [[ $pid =~ ^[1-9][0-9]*$ ]] || return 1
+    [ -O "/proc/$pid" ] || return 1
+    IFS= read -r line < "/proc/$pid/stat" 2>/dev/null || return 1
+    rest=${line##*) }
+    read -r -a fields <<< "$rest"
+    [ "${fields[1]:-}" = "$$" ] || return 1
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# CLI options (parsed before any private session is created).
+# ---------------------------------------------------------------------------
 WIDTH=1280
 HEIGHT=800
 SCALE=1
@@ -88,6 +679,7 @@ FREEZE_MOTION=0
 MISPOSITION_PROBE=0
 CHECK_MISSING_MODULE=0
 SLICE_ONLY=0
+ORIGINAL_ARGS=("$@")
 while [ $# -gt 0 ]; do
     case "$1" in
         --width)    WIDTH="$2"; shift 2 ;;
@@ -107,20 +699,9 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
-
-# Self-containment: the installed wallpaper package carries the native QML
-# module inside contents/ui/imports/galacticchaos and imports it by a
-# package-relative directory import. Nothing in this run may rely on a QML
-# import path. The nested shell has no build-tree fallback: these are unset even
-# if the caller exported them.
-unset QML_IMPORT_PATH QML2_IMPORT_PATH
-BUILD="$REPO/runtime/build"
-STAGE="$REPO/runtime/stage"
-QMLTESTRUNNER="/usr/lib/qt6/bin/qmltestrunner"
-EV="$REPO/runtime/evidence/$(date -u +%Y%m%dT%H%M%SZ)"
-mkdir -p "$EV"
-
+# ---------------------------------------------------------------------------
+# Durable verdict writer shared by --self-test and normal runs.
+# ---------------------------------------------------------------------------
 PASSED=()
 FAILED=()
 SKIPPED=()
@@ -160,6 +741,7 @@ write_summary() { # write_summary <exit-code>
     local total=$(( ${#PASSED[@]} + ${#FAILED[@]} ))
     local verdict=PASS
     [ "$code" -ne 0 ] && verdict=FAIL
+    local write_rc=0
     {
         echo "Galactic Chaos nested Plasma check — summary"
         echo "generated: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -180,37 +762,390 @@ write_summary() { # write_summary <exit-code>
         echo "passed: ${#PASSED[@]}  failed: ${#FAILED[@]}  skipped: ${#SKIPPED[@]}"
         echo "exit code: $code"
         echo "RESULT: $verdict ${#PASSED[@]}/$total"
-    } > "$EV/summary.txt"
+    } 2>/dev/null > "$EV/summary.txt" || write_rc=$?
+    if (( write_rc != 0 )); then
+        note "FAIL  harness could not write summary.txt: $EV/summary.txt"
+        note "RESULT: FAIL ${#PASSED[@]}/$total"
+        return 1
+    fi
     RESULT_SEEN=1
     note ""
     note "passed: ${#PASSED[@]}  failed: ${#FAILED[@]}  skipped: ${#SKIPPED[@]}"
     note "evidence kept in: $EV"
     note "summary written to: $EV/summary.txt"
     note "RESULT: $verdict ${#PASSED[@]}/$total"
+    return 0
 }
 
-summary_and_exit() { # summary_and_exit <status>
-    local code="${1:-1}"
-    teardown
-    # The process status is the verdict, never the wrapper's status: any failed
-    # check makes this non-zero.
-    [ "${#FAILED[@]}" -ne 0 ] && code=1
-    write_summary "$code"
-    exit "$code"
+# Load the inner verdict as data only: NUL-delimited typed records. Never
+# source or eval the file. A missing, partial, malformed, mismatched or
+# non-terminated state is rejected without changing the caller's verdict.
+load_verdict_state() { # <file> <expected-exit-code>
+    local file="${1:-}" expected="${2:-}"
+    local -a tokens=() p=() f=() s=() pt=()
+    local tok code="" cur_phase="" phase_started="" idx=0 total kind value last_byte
+    [ -f "$file" ] || return 1
+    mapfile -d '' -t tokens < "$file" 2>/dev/null || return 1
+    total=${#tokens[@]}
+    (( total >= 5 )) || return 1
+    last_byte=$(tail -c 1 -- "$file" 2>/dev/null | od -An -tu1 2>/dev/null | tr -d ' \n')
+    [ "$last_byte" = "0" ] || return 1
+    [ "${tokens[0]}" = "GC_NEST_VERDICT_V1" ] || return 1
+    idx=1
+    (( idx + 1 < total )) || return 1
+    [ "${tokens[$idx]}" = "CODE" ] || return 1
+    code=${tokens[$((idx+1))]}
+    idx=$((idx+2))
+    (( idx + 1 < total )) || return 1
+    [ "${tokens[$idx]}" = "CUR_PHASE" ] || return 1
+    cur_phase=${tokens[$((idx+1))]}
+    idx=$((idx+2))
+    (( idx + 1 < total )) || return 1
+    [ "${tokens[$idx]}" = "PHASE_STARTED" ] || return 1
+    phase_started=${tokens[$((idx+1))]}
+    idx=$((idx+2))
+    [[ $code =~ ^(0|[1-9][0-9]*)$ && $phase_started =~ ^(0|[1-9][0-9]*)$ ]] || return 1
+    (( code <= 255 )) || return 1
+    local got_end=0
+    while (( idx < total )); do
+        kind=${tokens[$idx]}
+        idx=$((idx+1))
+        if [ "$kind" = "END" ]; then
+            got_end=1
+            break
+        fi
+        (( idx < total )) || return 1
+        value=${tokens[$idx]}
+        idx=$((idx+1))
+        case "$kind" in
+            PHASE_TIME) pt+=("$value") ;;
+            PASS) p+=("$value") ;;
+            FAIL) f+=("$value") ;;
+            SKIP) s+=("$value") ;;
+            *) return 1 ;;
+        esac
+    done
+    (( got_end == 1 && idx == total )) || return 1
+    [ "$code" = "$expected" ] || return 1
+    local check_count=$(( ${#p[@]} + ${#f[@]} + ${#s[@]} ))
+    (( check_count > 0 )) || return 1
+    if [ "$code" = 0 ] && { [ "${#f[@]}" -ne 0 ] || [ "${#p[@]}" -eq 0 ]; }; then
+        return 1
+    fi
+    PASSED=("${p[@]}")
+    FAILED=("${f[@]}")
+    SKIPPED=("${s[@]}")
+    PHASE_TIMES=("${pt[@]}")
+    CUR_PHASE="$cur_phase"
+    PHASE_STARTED="$phase_started"
+    return 0
 }
+
+# --self-test: prove the verdict contract without creating a private session
+# or starting a compositor. One synthetic pass and one synthetic deliberate
+# failure go through the shared verdict writer and must produce status 1,
+# exactly one failure, and `RESULT: FAIL 1/2` on stdout and in summary.txt.
+if [ "$SELF_TEST" = 1 ]; then
+    SECONDS=0
+    EV="$REPO/runtime/evidence/$(date -u +%Y%m%dT%H%M%SZ)"
+    if ! mkdir -p -- "$EV"; then
+        echo "nested-plasma-check.sh: cannot create evidence directory: $EV" >&2
+        exit 1
+    fi
+    note "evidence: $EV"
+    phase "self-test (synthetic verdict)"
+    record PASS "self-test: synthetic passing check"
+    record FAIL "self-test: synthetic failing check (deliberate)"
+    if ! write_summary 1; then
+        exit 1
+    fi
+    exit 1
+fi
+
+# ---------------------------------------------------------------------------
+# Outer half: create the private session bus, then re-exec below it.
+# ---------------------------------------------------------------------------
+if [ -z "${GC_NESTED_INNER:-}" ]; then
+    # The bus daemon scans XDG_DATA_HOME/dbus-1/services at startup, so the
+    # service description must exist BEFORE dbus-run-session starts. The
+    # activation phase later relies on this file (not on a hand-started
+    # service) to prove the normally activated path.
+    if ! GC_NEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/gc-nested-XXXXXX"); then
+        echo "nested-plasma-check.sh: could not create private root" >&2
+        exit 1
+    fi
+    if [ -z "$GC_NEST_ROOT" ] || [ "$GC_NEST_ROOT" = / ] \
+            || [ "${GC_NEST_ROOT#/}" = "$GC_NEST_ROOT" ]; then
+        echo "nested-plasma-check.sh: invalid private root: '$GC_NEST_ROOT'" >&2
+        exit 1
+    fi
+    outer_prepare_failed() {
+        echo "nested-plasma-check.sh: $1" >&2
+        if [ -n "${GC_NEST_ROOT:-}" ] && [ "$GC_NEST_ROOT" != / ]; then
+            rm -rf -- "$GC_NEST_ROOT" 2>/dev/null || true
+        fi
+        exit 1
+    }
+    chmod 700 "$GC_NEST_ROOT" \
+        || outer_prepare_failed "could not secure private root: $GC_NEST_ROOT"
+    mkdir -m 700 -p "$GC_NEST_ROOT/run" "$GC_NEST_ROOT/config" \
+        "$GC_NEST_ROOT/share/dbus-1/services" "$GC_NEST_ROOT/cache" \
+        "$GC_NEST_ROOT/state" "$GC_NEST_ROOT/home" \
+        || outer_prepare_failed "could not create private directories under $GC_NEST_ROOT"
+    chmod 700 "$GC_NEST_ROOT/run" "$GC_NEST_ROOT/config" \
+        "$GC_NEST_ROOT/share" "$GC_NEST_ROOT/cache" \
+        "$GC_NEST_ROOT/state" "$GC_NEST_ROOT/home" \
+        || outer_prepare_failed "could not secure private directories under $GC_NEST_ROOT"
+    if ! cat > "$GC_NEST_ROOT/share/dbus-1/services/org.nachotek.GalacticChaos.WorldService.service" <<EOF
+[D-BUS Service]
+Name=org.nachotek.GalacticChaos.WorldService
+Exec=$REPO/runtime/stage/bin/galactic-chaos-worldservice
+EOF
+    then
+        outer_prepare_failed "could not stage private bus service"
+    fi
+    export HOME="$GC_NEST_ROOT/home"
+    export XDG_RUNTIME_DIR="$GC_NEST_ROOT/run"
+    export XDG_CONFIG_HOME="$GC_NEST_ROOT/config"
+    export XDG_DATA_HOME="$GC_NEST_ROOT/share"
+    export XDG_CACHE_HOME="$GC_NEST_ROOT/cache"
+    export XDG_STATE_HOME="$GC_NEST_ROOT/state"
+    export XDG_CONFIG_DIRS=/etc/xdg XDG_DATA_DIRS=/usr/local/share:/usr/share
+    unset DISPLAY DBUS_SESSION_BUS_ADDRESS DBUS_STARTER_ADDRESS \
+        DBUS_STARTER_BUS_TYPE QML_IMPORT_PATH QML2_IMPORT_PATH QT_QUICK_BACKEND
+    export WAYLAND_DISPLAY="gc-nested-runtime"
+    export QT_QPA_PLATFORM=wayland
+    export KDE_FULL_SESSION=true XDG_CURRENT_DESKTOP=KDE XDG_SESSION_TYPE=wayland
+
+    EV="$REPO/runtime/evidence/$(date -u +%Y%m%dT%H%M%SZ)"
+    if ! mkdir -p -- "$EV"; then
+        outer_prepare_failed "cannot create evidence directory: $EV"
+    fi
+    SESSION_ID_FILE="$GC_NEST_ROOT/session-id"
+    CHILD_SESSIONS_FILE="$GC_NEST_ROOT/child-sessions"
+    VERDICT_STATE_FILE="$GC_NEST_ROOT/verdict-state"
+    if ! : > "$CHILD_SESSIONS_FILE"; then
+        outer_prepare_failed "could not initialise child session tracking"
+    fi
+    NEST_OUTER_CHILD=""
+    OUTER_FINALIZED=0
+
+    finalize_nest_outer() { # <status-code>
+        local code="${1:-1}"
+        local active_pid="${NEST_OUTER_CHILD:-}"
+        if [ -n "$active_pid" ]; then
+            # Signal teardown: reap only verified membership via pidfd reaper;
+            # never signal a retained/stale numeric ID.
+            local -a active_tokens=()
+            local active_token="" child_line
+            if [ -s "$SESSION_ID_FILE" ]; then
+                IFS= read -r active_token < "$SESSION_ID_FILE" 2>/dev/null || active_token=""
+                if [[ $active_token =~ ^[1-9][0-9]*:[0-9]+$ ]]; then
+                    active_tokens+=("$active_token")
+                fi
+            fi
+            if [ -f "$CHILD_SESSIONS_FILE" ]; then
+                while IFS= read -r child_line; do
+                    [ -n "$child_line" ] || continue
+                    if [[ $child_line =~ ^[1-9][0-9]*:[0-9]+$ ]]; then
+                        active_tokens+=("$child_line")
+                    fi
+                done < "$CHILD_SESSIONS_FILE"
+            fi
+            local active_reap_rc=0
+            reap_private_runtime "$GC_NEST_ROOT/run" 3 "" \
+                ${active_tokens[@]+"${active_tokens[@]}"} \
+                >/dev/null 2>&1 || active_reap_rc=$?
+            local i
+            for i in $(seq 1 40); do
+                kill -0 "$active_pid" 2>/dev/null || break
+                sleep 0.05
+            done
+            if ! kill -0 "$active_pid" 2>/dev/null; then
+                wait "$active_pid" 2>/dev/null || true
+            fi
+            NEST_OUTER_CHILD=""
+        fi
+        local preserve_root=0 had_state=0
+        PASSED=(); FAILED=(); SKIPPED=(); PHASE_TIMES=()
+        CUR_PHASE=""; PHASE_STARTED=0; RESULT_SEEN=""
+        if load_verdict_state "$VERDICT_STATE_FILE" "$code"; then
+            had_state=1
+        else
+            record FAIL "teardown: verdict state missing or incomplete"
+            preserve_root=1
+        fi
+        local bus_token=""
+        if [ -s "$SESSION_ID_FILE" ]; then
+            IFS= read -r bus_token < "$SESSION_ID_FILE" 2>/dev/null || bus_token=""
+        fi
+        local -a session_args=()
+        if [[ $bus_token =~ ^[1-9][0-9]*:[0-9]+$ ]]; then
+            session_args+=("$bus_token")
+        else
+            record FAIL "teardown: unverified private bus session token"
+            preserve_root=1
+        fi
+        local line
+        if [ -f "$CHILD_SESSIONS_FILE" ]; then
+            while IFS= read -r line; do
+                [ -n "$line" ] || continue
+                if [[ $line =~ ^[1-9][0-9]*:[0-9]+$ ]]; then
+                    session_args+=("$line")
+                else
+                    record FAIL "teardown: invalid tracked child session token: $line"
+                    preserve_root=1
+                fi
+            done < "$CHILD_SESSIONS_FILE"
+        fi
+        local survivors="" reap_rc=0
+        survivors=$(reap_private_runtime "$GC_NEST_ROOT/run" 3 "" \
+            ${session_args[@]+"${session_args[@]}"}) || reap_rc=$?
+        if (( reap_rc != 0 )); then
+            preserve_root=1
+            if [ -n "$survivors" ]; then
+                record FAIL "teardown: private processes remain: $survivors"
+            else
+                record FAIL "teardown: private process scanner failed (status $reap_rc)"
+            fi
+        elif [ -n "$survivors" ]; then
+            preserve_root=1
+            record FAIL "teardown: private processes remain: $survivors"
+        else
+            record PASS "teardown: no processes remain in the private session"
+        fi
+        if [ "$preserve_root" = 0 ]; then
+            local socket_rc=0
+            wait_private_socket_unbound \
+                "$GC_NEST_ROOT/run/$WAYLAND_DISPLAY" 3 || socket_rc=$?
+            if (( socket_rc == 0 )); then
+                record PASS "teardown: private Wayland socket released"
+            elif (( socket_rc == 1 )); then
+                record FAIL "teardown: a process still holds the private Wayland socket"
+                preserve_root=1
+            else
+                record FAIL "teardown: private socket scanner failed (status $socket_rc)"
+                preserve_root=1
+            fi
+        fi
+        if [ "$preserve_root" = 0 ]; then
+            if ! rm -rf -- "$GC_NEST_ROOT" 2>/dev/null || [ -e "$GC_NEST_ROOT" ]; then
+                record FAIL "teardown: private root deletion failed: $GC_NEST_ROOT"
+                preserve_root=1
+            fi
+        fi
+        if [ "$preserve_root" = 1 ]; then
+            note "NOTE  teardown: private root preserved: $GC_NEST_ROOT"
+            echo "teardown failed; private root preserved: $GC_NEST_ROOT" >&2
+        fi
+        local final_code="$code"
+        if [ "${#FAILED[@]}" -ne 0 ]; then final_code=1; fi
+        if [ "$final_code" = 0 ] && [ "$code" -ne 0 ]; then final_code="$code"; fi
+        if [ "$had_state" = 1 ] || [ "${#PASSED[@]}" -ne 0 ] \
+                || [ "${#FAILED[@]}" -ne 0 ]; then
+            if ! write_summary "$final_code"; then
+                final_code=1
+            fi
+        fi
+        return "$final_code"
+    }
+
+    cleanup_nest_outer() {
+        local rc=$?
+        trap - EXIT INT TERM HUP
+        if [ "${OUTER_FINALIZED:-0}" = 1 ]; then
+            exit "$rc"
+        fi
+        OUTER_FINALIZED=1
+        local final_rc=0
+        finalize_nest_outer "$rc" || final_rc=$?
+        exit "$final_rc"
+    }
+    trap cleanup_nest_outer EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
+
+    if ! parent_session=$(session_id_of "$$"); then
+        outer_prepare_failed "cannot read current session id"
+    fi
+    status=0
+    setsid --wait env GC_PARENT_SESSION_ID="$parent_session" bash -c '
+        line=$(< "/proc/$$/stat") || exit 1
+        rest=${line##*) }
+        read -r -a fields <<< "$rest"
+        session=${fields[3]:-}
+        starttime=${fields[19]:-}
+        [[ $session == "$$" ]] || exit 1
+        [[ $session != "${GC_PARENT_SESSION_ID:-}" ]] || exit 1
+        [[ $starttime =~ ^[0-9]+$ ]] || exit 1
+        printf "%s:%s\n" "$$" "$starttime" > "$1" || exit 1
+        shift
+        exec "$@"
+    ' bash "$SESSION_ID_FILE" env GC_NESTED_INNER=1 \
+        GC_NEST_ROOT="$GC_NEST_ROOT" \
+        XDG_DATA_HOME="$XDG_DATA_HOME" \
+        GC_NEST_EVIDENCE="$EV" \
+        GC_NEST_SESSION_ID_FILE="$SESSION_ID_FILE" \
+        GC_NEST_CHILD_SESSIONS="$CHILD_SESSIONS_FILE" \
+        GC_NEST_VERDICT_STATE="$VERDICT_STATE_FILE" \
+        GC_NEST_DEFER_VERDICT=1 \
+        dbus-run-session -- bash "${BASH_SOURCE[0]}" \
+        ${ORIGINAL_ARGS[@]+"${ORIGINAL_ARGS[@]}"} &
+    NEST_OUTER_CHILD=$!
+    wait "$NEST_OUTER_CHILD" || status=$?
+    NEST_OUTER_CHILD=""
+    OUTER_FINALIZED=1
+    final_rc=0
+    finalize_nest_outer "$status" || final_rc=$?
+    exit "$final_rc"
+fi
+
+# Self-containment: the installed wallpaper package carries the native QML
+# module inside contents/ui/imports/galacticchaos and imports it by a
+# package-relative directory import. Nothing in this run may rely on a QML
+# import path. The nested shell has no build-tree fallback: these are unset even
+# if the caller exported them.
+unset QML_IMPORT_PATH QML2_IMPORT_PATH
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+BUILD="$REPO/runtime/build"
+STAGE="$REPO/runtime/stage"
+QMLTESTRUNNER="/usr/lib/qt6/bin/qmltestrunner"
+EV="${GC_NEST_EVIDENCE:-$REPO/runtime/evidence/$(date -u +%Y%m%dT%H%M%SZ)}"
+if ! mkdir -p -- "$EV"; then
+    echo "nested-plasma-check.sh: cannot create evidence directory: $EV" >&2
+    exit 1
+fi
 
 # ---------------------------------------------------------------------------
 # Private filesystem/display environment. Nothing here is shared with the live
 # session: separate XDG_RUNTIME_DIR (mode 0700), config, data, cache, HOME.
 # ---------------------------------------------------------------------------
 NEST="${GC_NEST_ROOT:?GC_NEST_ROOT missing from the private bus environment}"
+if [ "$NEST" = / ] || [ "${NEST#/}" = "$NEST" ]; then
+    echo "nested-plasma-check.sh: invalid private root: '$NEST'" >&2
+    exit 1
+fi
+CHILD_SESSIONS_FILE="${GC_NEST_CHILD_SESSIONS:-$NEST/child-sessions}"
+VERDICT_STATE_FILE="${GC_NEST_VERDICT_STATE:-$NEST/verdict-state}"
 export XDG_RUNTIME_DIR="$NEST/run"
 export XDG_CONFIG_HOME="$NEST/config"
 export XDG_DATA_HOME="$NEST/share"
 export XDG_CACHE_HOME="$NEST/cache"
+export XDG_STATE_HOME="$NEST/state"
 export HOME="$NEST/home"
-mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$HOME"
-chmod 700 "$XDG_RUNTIME_DIR"
+export XDG_CONFIG_DIRS=/etc/xdg XDG_DATA_DIRS=/usr/local/share:/usr/share
+if ! mkdir -m 700 -p -- "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" \
+        "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$HOME"; then
+    echo "nested-plasma-check.sh: cannot create private directories under $NEST" >&2
+    exit 1
+fi
+if ! chmod 700 -- "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" \
+        "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$HOME"; then
+    echo "nested-plasma-check.sh: cannot secure private directories under $NEST" >&2
+    exit 1
+fi
+unset DISPLAY DBUS_STARTER_ADDRESS DBUS_STARTER_BUS_TYPE
 SECONDS=0
 export WAYLAND_DISPLAY="gc-nested-runtime"
 export QT_QPA_PLATFORM=wayland
@@ -227,25 +1162,20 @@ note "evidence: $EV"
 note "private root: $NEST"
 note "build: $BUILD  stage: $STAGE"
 
-# --self-test: prove the verdict contract without a compositor. One synthetic
-# pass and one synthetic failure must produce a non-zero exit status and a
-# `RESULT: FAIL 1/2` line in both summary.txt and stdout. A caller that trusts
-# `$?` must see the failure, not a zero from a wrapper.
-if [ "$SELF_TEST" = 1 ]; then
-    phase "self-test (synthetic verdict)"
-    record PASS "self-test: synthetic passing check"
-    record FAIL "self-test: synthetic failing check (deliberate)"
-    summary_and_exit 1
-fi
-
 # ---------------------------------------------------------------------------
-# Process-group helpers. Every nested process is its own session/group leader,
-# so teardown can signal exactly that group and nothing else. Never kill by
+# Process-group helpers. Every nested process is its own verified fresh
+# session/group leader, recorded so final teardown can match children even
+# after their environment becomes unreadable (nondumpable). Never kill by
 # process name, never signal the live session.
 # ---------------------------------------------------------------------------
 NESTED_PIDS=()
 LAST_PID=""
 GROUP_TIMEOUT=420
+declare -A GROUP_SESSION=()
+if ! NEST_PARENT_SESSION=$(session_id_of "$$"); then
+    echo "nested-plasma-check.sh: cannot read current session id" >&2
+    exit 1
+fi
 start_group() { # start_group <log-basename> <command...>
     local log="$1"; shift
     local -a cmd=("$@")
@@ -256,26 +1186,81 @@ start_group() { # start_group <log-basename> <command...>
     else
         cmd=(timeout -k 15 "$GROUP_TIMEOUT" "${cmd[@]}")
     fi
-    setsid "${cmd[@]}" > "$EV/$log.log" 2>&1 &
+    local sid_file="$NEST/.group-session-$$-$RANDOM"
+    setsid --wait env GC_PARENT_SESSION_ID="$NEST_PARENT_SESSION" \
+        bash -c '
+            line=$(< "/proc/$$/stat") || exit 1
+            rest=${line##*) }
+            read -r -a fields <<< "$rest"
+            session=${fields[3]:-}
+            starttime=${fields[19]:-}
+            [[ $session == "$$" ]] || exit 1
+            [[ $session != "${GC_PARENT_SESSION_ID:-}" ]] || exit 1
+            [[ $starttime =~ ^[0-9]+$ ]] || exit 1
+            printf "%s:%s\n" "$$" "$starttime" > "$1" || exit 1
+            printf "%s:%s\n" "$$" "$starttime" >> "$2" || exit 1
+            shift 2
+            exec "$@"
+        ' bash "$sid_file" "$CHILD_SESSIONS_FILE" "${cmd[@]}" \
+        > "$EV/$log.log" 2>&1 &
     LAST_PID=$!
     NESTED_PIDS+=("$LAST_PID")
+    local token="" i
+    for i in $(seq 1 100); do
+        if [ -s "$sid_file" ]; then
+            IFS= read -r token < "$sid_file" 2>/dev/null || token=""
+            break
+        fi
+        kill -0 "$LAST_PID" 2>/dev/null || break
+        sleep 0.01
+    done
+    rm -f -- "$sid_file" 2>/dev/null || true
+    if [[ $token =~ ^[1-9][0-9]*:[0-9]+$ ]]; then
+        GROUP_SESSION[$LAST_PID]="$token"
+    else
+        GROUP_SESSION[$LAST_PID]=""
+        echo "nested-plasma-check.sh: start_group could not verify fresh session for $log" >&2
+    fi
 }
 
 stop_group() { # stop_group <pid>
     local pid="${1:-}"
     [ -n "$pid" ] || return 0
-    kill -TERM -- "-$pid" 2>/dev/null
-    for _ in $(seq 1 30); do
-        kill -0 -- "-$pid" 2>/dev/null || break
-        sleep 0.1
-    done
-    kill -KILL -- "-$pid" 2>/dev/null
-    for _ in $(seq 1 30); do
-        kill -0 -- "-$pid" 2>/dev/null || break
-        sleep 0.1
-    done
-    wait "$pid" 2>/dev/null
-    return 0
+    local token="${GROUP_SESSION[$pid]:-}"
+    if [[ $token =~ ^[1-9][0-9]*:[0-9]+$ ]]; then
+        local reap_rc=0
+        # Use the embedded pidfd reaper against this verified session only:
+        # no env match, TERM then KILL through freshly verified pidfds.
+        REAP_SESSIONS_ONLY=1 reap_private_runtime "$XDG_RUNTIME_DIR" 3 "" "$token" \
+            >/dev/null 2>&1 || reap_rc=$?
+        if (( reap_rc == 0 )); then
+            if ! kill -0 "$pid" 2>/dev/null; then
+                wait "$pid" 2>/dev/null || true
+            fi
+            return 0
+        fi
+        if (( reap_rc == 2 )); then
+            echo "nested-plasma-check.sh: refusing to signal unverified group for pid $pid" >&2
+            return 1
+        fi
+        echo "nested-plasma-check.sh: private group persists after stop (pid $pid)" >&2
+        return 1
+    fi
+    if verify_child_pid "$pid"; then
+        local stop_rc=0
+        stop_private_pid "$pid" 2 >/dev/null || stop_rc=$?
+        if (( stop_rc == 0 )); then
+            wait "$pid" 2>/dev/null || true
+            return 0
+        fi
+        return 1
+    fi
+    if ! kill -0 "$pid" 2>/dev/null; then
+        wait "$pid" 2>/dev/null || true
+        return 0
+    fi
+    echo "nested-plasma-check.sh: refusing to signal unverified group pid $pid" >&2
+    return 1
 }
 
 bus_owner_pid() { # bus_owner_pid <bus-name> -> pid or empty
@@ -297,40 +1282,65 @@ teardown() {
     local svc_pid
     svc_pid=$(bus_owner_pid org.nachotek.GalacticChaos.WorldService)
     if [ -n "$svc_pid" ]; then
-        kill -TERM "$svc_pid" 2>/dev/null
-        sleep 0.3
-        kill -KILL "$svc_pid" 2>/dev/null
+        stop_private_pid "$svc_pid" 2 || \
+            echo "nested-plasma-check.sh: activated service not stopped by pid $svc_pid" >&2
     fi
 
     for pid in ${NESTED_PIDS[@]+"${NESTED_PIDS[@]}"}; do
         stop_group "$pid"
     done
-    sleep 0.3
-    local leftovers
-    leftovers=$(remaining_private_processes)
-    if [ -n "$leftovers" ]; then
-        note "FAIL  teardown: processes still alive in the private session: $leftovers"
-        FAILED+=("teardown left processes in the private session")
-        for pid in $leftovers; do kill -KILL "$pid" 2>/dev/null; done
-    else
-        note "PASS  teardown: no processes remain in the private session"
-        PASSED+=("teardown: no processes remain in the private session")
+    sleep 0.2
+    # The private dbus-daemon and its bus-activated helpers are deliberately
+    # not scanned here: they are excluded until dbus-run-session shuts down,
+    # and the outer wrapper verifies the final private bus session plus every
+    # tracked child session (including unreadable environments) after exit.
+}
+
+save_verdict_state() { # <exit-code>
+    local code="${1:-1}"
+    local state="${VERDICT_STATE_FILE:-$NEST/verdict-state}"
+    local entry line
+    {
+        printf '%s\0' "GC_NEST_VERDICT_V1"
+        printf '%s\0' "CODE" "$code"
+        printf '%s\0' "CUR_PHASE" "$CUR_PHASE"
+        printf '%s\0' "PHASE_STARTED" "$PHASE_STARTED"
+        for entry in ${PHASE_TIMES[@]+"${PHASE_TIMES[@]}"}; do
+            printf '%s\0' "PHASE_TIME" "$entry"
+        done
+        for line in ${PASSED[@]+"${PASSED[@]}"}; do
+            printf '%s\0' "PASS" "$line"
+        done
+        for line in ${FAILED[@]+"${FAILED[@]}"}; do
+            printf '%s\0' "FAIL" "$line"
+        done
+        for line in ${SKIPPED[@]+"${SKIPPED[@]}"}; do
+            printf '%s\0' "SKIP" "$line"
+        done
+        printf '%s\0' "END"
+    } > "$state" 2>/dev/null || return 1
+    return 0
+}
+
+summary_and_exit() { # summary_and_exit <status>
+    local code="${1:-1}"
+    teardown
+    # The process status is the verdict, never the wrapper's status: any failed
+    # check makes this non-zero.
+    [ "${#FAILED[@]}" -ne 0 ] && code=1
+    if [ "${GC_NEST_DEFER_VERDICT:-0}" = 1 ]; then
+        if ! save_verdict_state "$code"; then
+            note "FAIL  harness could not persist verdict state"
+            FAILED+=("harness could not persist verdict state")
+            code=1
+        fi
+        RESULT_SEEN=1
+        exit "$code"
     fi
-    if fuser -s "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" 2>/dev/null; then
-        note "FAIL  teardown: a process still holds the private Wayland socket"
-        FAILED+=("private Wayland socket still held after teardown")
-    else
-        note "PASS  teardown: no process holds the private Wayland socket"
-        PASSED+=("teardown: private Wayland socket released")
+    if ! write_summary "$code"; then
+        code=1
     fi
-    if [ "${SECONDS:-9999}" -lt 600 ]; then
-        note "PASS  teardown completed in ${SECONDS}s (bounded < 600s)"
-        PASSED+=("teardown completed in ${SECONDS}s (bounded)")
-    else
-        note "FAIL  teardown completed only after ${SECONDS}s"
-        FAILED+=("teardown exceeded its bounded time")
-    fi
-    rm -rf "$NEST" 2>/dev/null
+    exit "$code"
 }
 
 # Fallback: if the script dies without reaching summary_and_exit (set -u error,
@@ -343,54 +1353,15 @@ unexpected_exit() {
         [ "$code" -eq 0 ] && code=1
         note "FAIL  harness exited before its summary (status $code)"
         FAILED+=("harness exited before its summary (status $code)")
-        write_summary "$code"
+        if [ "${GC_NEST_DEFER_VERDICT:-0}" = 1 ]; then
+            save_verdict_state "$code" || true
+            RESULT_SEEN=1
+        else
+            write_summary "$code"
+        fi
     fi
 }
 trap unexpected_exit EXIT INT TERM
-
-
-is_self_or_ancestor() { # exclude the scanner (BASHPID) and harness ancestors
-    local candidate="$1" cur="$$" depth=0 line rest state ppid
-    while [ -n "$cur" ] && [ "$cur" != 0 ] && [ "$depth" -lt 64 ]; do
-        [ "$candidate" = "$cur" ] && return 0
-        line=""
-        IFS= read -r line < "/proc/$cur/stat" || return 1
-        rest=${line##*) }
-        read -r state ppid _ <<< "$rest"
-        [ -n "${ppid:-}" ] || return 1
-        cur="$ppid"
-        depth=$((depth + 1))
-    done
-    return 1
-}
-
-remaining_private_processes() {
-    # PIDs (other than this script, its command-substitution scanner and its
-    # ancestor chain) whose environment carries this run's private
-    # XDG_RUNTIME_DIR. Pure bash reads of /proc/*/environ: no helper process of
-    # our own can be mistaken for a leftover.
-    local needle="XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"
-    local d pid entry found
-    for d in /proc/[0-9]*; do
-        pid=${d#/proc/}
-        [ "$pid" = "$$" ] && continue
-        [ "$pid" = "${BASHPID:-$$}" ] && continue
-        [ "$pid" = "${PPID:-0}" ] && continue
-        is_self_or_ancestor "$pid" && continue
-        [ -r "$d/environ" ] || continue
-        found=0
-        {
-            while IFS= read -r -d '' entry; do
-                if [ "$entry" = "$needle" ]; then found=1; break; fi
-            done
-        } 2>/dev/null < "$d/environ"
-        [ "$found" = 1 ] && echo "$pid"
-    done
-}
-
-cleanup() {
-    teardown
-}
 
 # ---------------------------------------------------------------------------
 # 1. Configure/build/install into the isolated build + stage trees.
@@ -433,7 +1404,10 @@ fi
 # The package is installed into the private XDG_DATA_HOME so KPackage/Plasma
 # see it without any system or user install. The native module is bundled
 # *inside* that package; no QML_IMPORT_PATH is exported or used.
-cp -r "$STAGE/share/plasma" "$XDG_DATA_HOME"/
+if ! cp -r -- "$STAGE/share/plasma" "$XDG_DATA_HOME"/; then
+    record FAIL "could not stage the Plasma package into the private data directory"
+    summary_and_exit 1
+fi
 PKG_DIR="$XDG_DATA_HOME/plasma/wallpapers/org.nachotek.galactic-chaos"
 
 if [ -z "${QML_IMPORT_PATH:-}" ] && [ -z "${QML2_IMPORT_PATH:-}" ]; then
@@ -455,9 +1429,12 @@ fi
 # `import "../package/contents/ui/imports/galacticchaos"` is the installed
 # directory import — not the build tree. Offscreen: no compositor needed.
 PROBE_DIR="$EV/probes"
-mkdir -p "$PROBE_DIR"
-ln -sfn "$PKG_DIR" "$EV/package"
-cp "$HARNESS/installed-import-probe.qml" "$HARNESS/settings-probe.qml" "$PROBE_DIR/"
+if ! mkdir -p -- "$PROBE_DIR" \
+        || ! ln -sfn "$PKG_DIR" "$EV/package" \
+        || ! cp "$HARNESS/installed-import-probe.qml" "$HARNESS/settings-probe.qml" "$PROBE_DIR/"; then
+    record FAIL "could not stage import probes under $PROBE_DIR"
+    summary_and_exit 1
+fi
 timeout 60s "$QMLTESTRUNNER" -input "$PROBE_DIR/installed-import-probe.qml" \
     -platform offscreen > "$EV/installed-import.log" 2>&1
 if grep -q '^Totals: .*0 failed' "$EV/installed-import.log"; then
@@ -567,6 +1544,33 @@ bus_has_owner() {
         "$1" 2>/dev/null | grep -q true
 }
 
+bus_has_owner_checked() { # <bus-name> -> 0 owned, 1 not owned, 2 invalid/transport error
+    local name="${1:-}" output="" rc=0
+    output=$(gdbus call --session --dest org.freedesktop.DBus \
+        --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.NameHasOwner \
+        "$name" 2>/dev/null) || rc=$?
+    if (( rc != 0 )); then return 2; fi
+    case "$output" in
+        "(true,)") return 0 ;;
+        "(false,)") return 1 ;;
+        *) return 2 ;;
+    esac
+}
+
+bus_name_owner() { # bus_name_owner <bus-name> -> strict unique connection name
+    local name="${1:-}" output="" rc=0 owner=""
+    output=$(gdbus call --session --dest org.freedesktop.DBus \
+        --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.GetNameOwner "$name" \
+        2>/dev/null) || rc=$?
+    if (( rc != 0 )); then return 1; fi
+    owner=$(printf '%s\n' "$output" | sed -n "s/^('\\(:[^']*\\)',)$/\\1/p")
+    if [ -z "$owner" ] || [ "$(printf '%s\n' "$output" | wc -l)" -ne 1 ]; then
+        return 1
+    fi
+    if [[ $owner =~ [[:space:]] ]]; then return 1; fi
+    printf '%s\n' "$owner"
+}
+
 wait_for_owner() { # wait_for_owner <bus-name> <tries>
     local tries="${2:-60}"
     for _ in $(seq 1 "$tries"); do
@@ -583,19 +1587,68 @@ shell_eval() {
 
 PLASMA_PID=""
 start_plasmashell() { # start_plasmashell <log-name>
+    local previous_owner="" current_owner="" state_rc=0
+    # Initial owner check must be an explicit valid NameHasOwner reply; only
+    # query GetNameOwner when the name is positively owned.
+    bus_has_owner_checked org.kde.plasmashell
+    state_rc=$?
+    case "$state_rc" in
+        0)
+            if ! previous_owner=$(bus_name_owner org.kde.plasmashell); then
+                echo "nested-plasma-check.sh: cannot query previous plasmashell owner" >&2
+                return 1
+            fi
+            ;;
+        1) previous_owner="" ;;
+        *) echo "nested-plasma-check.sh: cannot determine previous plasmashell owner state" >&2
+           return 1 ;;
+    esac
     start_group "$1" timeout 900s plasmashell --no-respawn
     PLASMA_PID=$LAST_PID
     local ok=0
     for _ in $(seq 1 120); do
-        bus_has_owner org.kde.plasmashell && { ok=1; break; }
+        bus_has_owner_checked org.kde.plasmashell
+        state_rc=$?
+        case "$state_rc" in
+            0)
+                if ! current_owner=$(bus_name_owner org.kde.plasmashell); then
+                    echo "nested-plasma-check.sh: cannot query current plasmashell owner" >&2
+                    return 1
+                fi
+                if [ "$current_owner" != "$previous_owner" ]; then
+                    if [ -z "$previous_owner" ]; then
+                        ok=1
+                        break
+                    fi
+                    bus_has_owner_checked "$previous_owner"
+                    state_rc=$?
+                    case "$state_rc" in
+                        0) : ;;
+                        1) ok=1; break ;;
+                        *) echo "nested-plasma-check.sh: cannot verify previous plasmashell owner disappeared" >&2
+                           return 1 ;;
+                    esac
+                fi
+                ;;
+            1) : ;;
+            *) echo "nested-plasma-check.sh: cannot determine plasmashell owner state" >&2
+               return 1 ;;
+        esac
         sleep 0.2
     done
     [ "$ok" = 1 ]
 }
 
 stop_plasmashell() {
-    stop_group "${PLASMA_PID:-}"
+    local pid="${PLASMA_PID:-}"
+    if [ -n "$pid" ]; then
+        if ! stop_group "$pid"; then
+            echo "nested-plasma-check.sh: failed to stop nested plasmashell (pid $pid)" >&2
+            return 1
+        fi
+    fi
     PLASMA_PID=""
+    return 0
 }
 
 select_wallpaper() { # select_wallpaper <log-name>
@@ -754,7 +1807,10 @@ if [ "$SCREEN_COUNT" -ge 2 ]; then
     fi
 
     stop_group "$MON_PID"
-    stop_plasmashell
+    if ! stop_plasmashell; then
+        record FAIL "probe phase: nested plasmashell did not shut down"
+        summary_and_exit 1
+    fi
     stop_group "$PROBE_PID"
 else
     note "only one output; skipping the two-view slicing proof"
@@ -779,7 +1835,9 @@ phase "activation phase: bus-activated WorldService, no --topology, no env"
 # Make sure no service owns the name going into the phase.
 if bus_has_owner org.nachotek.GalacticChaos.WorldService; then
     stale_pid=$(bus_owner_pid org.nachotek.GalacticChaos.WorldService)
-    [ -n "$stale_pid" ] && kill -KILL "$stale_pid" 2>/dev/null
+    if [ -n "$stale_pid" ]; then
+        stop_private_pid "$stale_pid" 2 >/dev/null 2>&1 || true
+    fi
     sleep 0.5
 fi
 
@@ -856,11 +1914,12 @@ fi
 check_topology_log "activation phase" plasmashell-activation
 
 stop_group "$MON_ACT_PID"
-stop_plasmashell
+if ! stop_plasmashell; then
+    record FAIL "activation phase: nested plasmashell did not shut down"
+    summary_and_exit 1
+fi
 if [ -n "${activated_pid:-}" ]; then
-    kill -TERM "$activated_pid" 2>/dev/null
-    sleep 0.3
-    kill -KILL "$activated_pid" 2>/dev/null
+    stop_private_pid "$activated_pid" 2 >/dev/null 2>&1 || true
 fi
 sleep 0.5
 
@@ -1071,7 +2130,10 @@ note "service speed before restart: ${speed_before:-?}x"
 shell_eval 'desktops().forEach(function(d){ d.currentConfigGroup = ["Wallpaper", "org.nachotek.galactic-chaos", "General"]; d.writeConfig("Speed", 4); }); print("wrote-speed")' > "$EV/write-config.log" 2>&1
 note "config write: $(cat "$EV/write-config.log")"
 sleep 0.5
-stop_plasmashell
+if ! stop_plasmashell; then
+    record FAIL "restart phase: nested plasmashell did not shut down"
+    summary_and_exit 1
+fi
 sleep 1
 if start_plasmashell plasmashell-restart; then
     record PASS "nested plasmashell restarted for the startup-speed check"
@@ -1353,7 +2415,10 @@ fi
 if [ "$CHECK_MISSING_MODULE" = 1 ]; then
     phase "negative control: bundled QML module removed"
     stop_group "$MON_PID"
-    stop_plasmashell
+    if ! stop_plasmashell; then
+        record FAIL "missing-module control: nested plasmashell did not shut down"
+        summary_and_exit 1
+    fi
     mv "$PKG_DIR/contents/ui/imports/galacticchaos" "$NEST/removed-module" || summary_and_exit 1
     rm -rf "$XDG_CACHE_HOME"
     timeout 30s "$QMLTESTRUNNER" -input "$PROBE_DIR/installed-import-probe.qml" \
@@ -1380,7 +2445,9 @@ fi
 
 # Explicit teardown (the EXIT trap repeats it idempotently).
 stop_group "$MON_PID"
-stop_plasmashell
+if ! stop_plasmashell; then
+    record FAIL "final teardown: nested plasmashell did not shut down"
+fi
 stop_group "$SVC_PID"
 
 if [ "${#FAILED[@]}" -eq 0 ]; then

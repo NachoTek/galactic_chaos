@@ -43,7 +43,8 @@ import "components"
 // and selects qualityLevel 0/1/2 with p95 hysteresis; that one level is bound
 // into every layer. `autoQuality` is on by default. Set `qualityPin` to 0, 1
 // or 2 to pin a level for measurement (disables the automatic policy); -1
-// restores it.
+// restores it. The private `QualityPin` config entry (#43) supplies the same
+// switch to staged visual-parity runs without exposing a settings control.
 //
 // Speed (#22): when the client reaches Ready, exactly one containment in this
 // process (the one that wins ScreenTopologySource::claimStartupSpeedWriter())
@@ -55,9 +56,23 @@ WallpaperItem {
     property bool startupSpeedApplied: false
     property bool missingViewLogged: false
 
-    // Quality pin switch (#16 measurement). -1 = automatic, 0..2 = pinned.
+    // Quality pin switch (#16 measurement, #43 staged parity opt-in). -1 =
+    // automatic, 0..2 = pinned. Missing or invalid config falls back to -1;
+    // direct assignment by a probe still overrides the binding.
     property bool autoQuality: true
-    property int qualityPin: -1
+    property int qualityPin: root.resolveQualityPin(root.configuration)
+
+    function resolveQualityPin(configuration) {
+        if (!configuration)
+            return -1
+        var pin = configuration.QualityPin
+        if (pin === undefined || pin === null || pin === "" || typeof pin === "boolean")
+            return -1
+        pin = Number(pin)
+        if (!isFinite(pin) || Math.floor(pin) !== pin || pin < -1 || pin > 2)
+            return -1
+        return pin
+    }
 
     // This containment's half-open view (World rect + DPR) or an empty map.
     property var viewRect: ({})
@@ -177,9 +192,12 @@ WallpaperItem {
         // This root's frame source: the WorldServiceClient.
         frameSource: client
         nativeStarComponent: Component { DenseStarField {} }
-        // The diffuse surface is filtered at presentation. The native point
-        // batch and deep field continue to use the full output resolution.
-        nativeObjectPixelScale: 0.5
+        // At Q0 keep the diffuse surface at native output resolution so
+        // horizons are not blurred by half-resolution filtering (#43). Q1/Q2
+        // retain the 0.5 presentation scale; automatic quality remains the
+        // default policy. The native point batch and deep field always use
+        // the full output resolution.
+        nativeObjectPixelScale: root.qualityLevel === 0 ? 1 : 0.5
         ready: root.sceneReady
         hasView: root.hasView
         viewX: root.hasView ? root.viewRect.x : 0

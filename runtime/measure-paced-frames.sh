@@ -36,9 +36,69 @@
 set -uo pipefail
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck source=runtime/private-session.sh
+source "$REPO/runtime/private-session.sh"
 
 if [ -z "${GC_PERF_INNER:-}" ]; then
-    exec dbus-run-session -- env GC_PERF_INNER=1 bash "${BASH_SOURCE[0]}" "$@"
+    if ! NEST=$(mktemp -d "${TMPDIR:-/tmp}/gc-perf-XXXXXX"); then
+        echo "measure-paced-frames.sh: could not create private root" >&2
+        exit 1
+    fi
+    if [[ -z $NEST || $NEST == / || $NEST != /* ]]; then
+        echo "measure-paced-frames.sh: invalid private root: '$NEST'" >&2
+        exit 1
+    fi
+    if ! gc_prepare_private_dirs "$NEST" "$NEST/run" "$NEST/config" \
+            "$NEST/share" "$NEST/cache" "$NEST/state" "$NEST/home"; then
+        rm -rf -- "$NEST" 2>/dev/null || true
+        echo "measure-paced-frames.sh: could not prepare private directories" >&2
+        exit 1
+    fi
+    PERF_ACTIVE_PID=""
+
+    cleanup_perf_outer() {
+        local rc=$?
+        trap - EXIT INT TERM
+        local active_pid="${PERF_ACTIVE_PID:-}"
+        local remove_failed=0
+        if ! gc_remove_private_root "$NEST/run" "$NEST" /dev/null 3; then
+            remove_failed=1
+            echo "teardown failed; private root preserved: $NEST" >&2
+            [[ $rc -eq 0 ]] && rc=1
+        fi
+        if [[ -n $active_pid ]]; then
+            if (( remove_failed )); then
+                kill -TERM -- "-$active_pid" 2>/dev/null || true
+                sleep 0.2
+                kill -KILL -- "-$active_pid" 2>/dev/null || true
+            fi
+            wait "$active_pid" 2>/dev/null || true
+            PERF_ACTIVE_PID=""
+        fi
+        exit "$rc"
+    }
+    trap cleanup_perf_outer EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+
+    status=0
+    setsid --wait env \
+        -u DBUS_SESSION_BUS_ADDRESS -u DBUS_STARTER_ADDRESS -u DBUS_STARTER_BUS_TYPE \
+        -u DISPLAY -u WAYLAND_DISPLAY \
+        -u QML_IMPORT_PATH -u QML2_IMPORT_PATH -u QT_QUICK_BACKEND \
+        HOME="$NEST/home" \
+        XDG_RUNTIME_DIR="$NEST/run" \
+        XDG_CONFIG_HOME="$NEST/config" \
+        XDG_DATA_HOME="$NEST/share" \
+        XDG_CACHE_HOME="$NEST/cache" \
+        XDG_STATE_HOME="$NEST/state" \
+        XDG_CONFIG_DIRS=/etc/xdg XDG_DATA_DIRS=/usr/local/share:/usr/share \
+        GC_PERF_INNER=1 GC_PERF_ROOT="$NEST" \
+        dbus-run-session -- env GC_PERF_INNER=1 GC_PERF_ROOT="$NEST" \
+        bash "${BASH_SOURCE[0]}" "$@" &
+    PERF_ACTIVE_PID=$!
+    wait "$PERF_ACTIVE_PID" || status=$?
+    exit "$status"
 fi
 
 WARMUP=3
@@ -64,7 +124,10 @@ QML="$REPO/package/contents/ui/components/ComposedRenderer.qml"
 CAPTURE_W=3840
 CAPTURE_H=1080
 EV="$REPO/runtime/evidence/perf-$(date -u +%Y%m%dT%H%M%SZ)"
-mkdir -p "$EV"
+if ! mkdir -p -- "$EV"; then
+    echo "measure-paced-frames.sh: cannot create evidence directory: $EV" >&2
+    exit 1
+fi
 
 PASSED=()
 FAILED=()
@@ -74,14 +137,29 @@ record() {
     else FAILED+=("$2"); note "FAIL  $2"; fi
 }
 
-NEST=$(mktemp -d "${TMPDIR:-/tmp}/gc-perf-XXXXXX")
+: "${GC_PERF_ROOT:?GC_PERF_ROOT missing from outer harness}"
+NEST="$GC_PERF_ROOT"
+if [[ -z $NEST || $NEST == / || $NEST != /* ]]; then
+    echo "measure-paced-frames.sh: invalid private root: '$NEST'" >&2
+    exit 1
+fi
 export XDG_RUNTIME_DIR="$NEST/run"
 export XDG_CONFIG_HOME="$NEST/config"
 export XDG_DATA_HOME="$NEST/share"
 export XDG_CACHE_HOME="$NEST/cache"
+export XDG_STATE_HOME="$NEST/state"
 export HOME="$NEST/home"
-mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$HOME"
-chmod 700 "$XDG_RUNTIME_DIR"
+if ! gc_prepare_private_dirs "$NEST" "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" \
+        "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$XDG_RUNTIME_DIR"; then
+    echo "measure-paced-frames.sh: could not prepare private directories under $NEST" >&2
+    exit 1
+fi
+unset DISPLAY DBUS_STARTER_ADDRESS DBUS_STARTER_BUS_TYPE \
+    QML_IMPORT_PATH QML2_IMPORT_PATH QT_QUICK_BACKEND \
+    GALACTIC_CHAOS_CAPTURE GALACTIC_CHAOS_TOPOLOGY \
+    GALACTIC_CHAOS_TOPOLOGY_JSON GALACTIC_CHAOS_SPEED \
+    GALACTIC_CHAOS_SEED GALACTIC_CHAOS_WORLD_CONFIG
+export XDG_CONFIG_DIRS=/etc/xdg XDG_DATA_DIRS=/usr/local/share:/usr/share
 export WAYLAND_DISPLAY="gc-render-perf"
 export QT_QPA_PLATFORM=wayland
 export KDE_FULL_SESSION=true
@@ -110,39 +188,20 @@ stop_group() {
     wait "$pid" 2>/dev/null
     return 0
 }
-remaining_private_processes() {
-    local needle="XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"
-    local d pid entry found
-    for d in /proc/[0-9]*; do
-        pid=${d#/proc/}
-        [ "$pid" = "$$" ] && continue
-        [ "$pid" = "${PPID:-0}" ] && continue
-        [ -r "$d/environ" ] || continue
-        found=0
-        {
-            while IFS= read -r -d '' entry; do
-                if [ "$entry" = "$needle" ]; then found=1; break; fi
-            done
-        } 2>/dev/null < "$d/environ"
-        [ "$found" = 1 ] && echo "$pid"
-    done
-}
 cleanup() {
+    local rc=$?
     trap - EXIT INT TERM
+    local pid
     for pid in ${NESTED_PIDS[@]+"${NESTED_PIDS[@]}"}; do stop_group "$pid"; done
     sleep 0.3
-    local leftovers
-    leftovers=$(remaining_private_processes)
-    if [ -n "$leftovers" ]; then
-        note "FAIL  teardown: processes still alive in the private session: $leftovers"
-        FAILED+=("teardown left processes in the private session")
-        for pid in $leftovers; do kill -KILL "$pid" 2>/dev/null; done
-    else
-        note "PASS  teardown: no processes remain in the private session"
-    fi
-    rm -rf "$NEST" 2>/dev/null
+    # The outer wrapper owns the private bus daemon and reaps every process in
+    # this private runtime (including bus-activated helpers) before removing
+    # the root. Reaping here could signal the session bus itself.
+    exit "$rc"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 note "== Galactic Chaos composed frame-pacing measurement (#16) =="
 note "evidence: $EV"

@@ -207,6 +207,168 @@ only to summarize historical archives whose PNGs were not retained. The
 `--visual-parity`, `--supernova-parity` and `--supernova-live` modes remain
 available for installed capture runs with one or two outputs.
 
+## Staged Plasma visual parity (#43)
+
+`runtime/plasma-visual-parity.sh` is the opt-in isolated staged-Plasma
+visual-parity capture and check lane. It installs a build into a throwaway
+prefix, starts a private `dbus-run-session` with KWin virtual Wayland outputs,
+`plasmashell --no-respawn` and the staged WorldService under private `HOME` and
+XDG trees, holds exact ticks, grabs real containment images, tears down only
+its own process group, and finally runs `runtime/check-plasma-parity.py`.
+It never touches the live desktop session. A green checker summary is not a
+verification result; follow the manual inspection requirements below and the
+evidence rules in [`VERIFICATION.md`](../VERIFICATION.md).
+
+### Reference directory and #116 baseline
+
+The original Viewer reference frames from
+[#116](https://code.nachotek.com/NachoTek/galactic-chaos/pulls/116#issuecomment-7030)
+remain unchanged in `.verification/reference116/`. The public read-only
+evidence folder is
+[Homecloud PR-116](https://homecloud.nachotek.com/s/i8zqDENim9ZM68L); the
+cited archive
+`bf3fbddd7db2c8f6d7170706942f17ad2ea17ac1/20270101T100114Z-8c7093cb/evidence.zip`
+has SHA-256
+`15cf143e4c163ae818842c42fac452696a4b9070d929d8f0c12b2319c455d816`
+([download](https://homecloud.nachotek.com/s/i8zqDENim9ZM68L/download?path=%2Fbf3fbddd7db2c8f6d7170706942f17ad2ea17ac1%2F20270101T100114Z-8c7093cb&files=evidence.zip)).
+Do not edit, overwrite or regenerate the original #116 frames in place.
+
+The `survey` case requires the matched Q0 seed 24301 opening/developed Viewer
+pair `seed24301-single/survey-120.png` and
+`seed24301-single/survey-720.png`. Prepare the extended reference directory
+`.verification/reference116-extended/` without altering the original, and
+record the added files in its `frames.sha256`:
+
+```sh
+cp -a .verification/reference116 .verification/reference116-extended
+# Generate the supplementary Viewer pair per docs/visual-baseline/README.md.
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j4
+repo="$PWD"
+mkdir -p build/baseline-captures
+(
+    cd build/baseline-captures
+    xvfb-run -a -s '-screen 0 4096x1200x24' env \
+        QT_QPA_PLATFORM=xcb QSG_RHI_BACKEND=opengl \
+        LIBGL_ALWAYS_SOFTWARE=1 QT_SCALE_FACTOR=1 \
+        timeout 900 "$repo/build/galactic-chaos-viewer" \
+            --qml "$repo/docs/visual-baseline/Capture.qml" \
+            --layout "$repo/runtime/viewer/layouts/baseline-1080p.json" \
+            --scene survey --seed 24301 --density 1200 --quality 0
+)
+mkdir -p .verification/reference116-extended/seed24301-single
+cp build/baseline-captures/survey-120.png \
+   build/baseline-captures/survey-720.png \
+   .verification/reference116-extended/seed24301-single/
+(
+    cd .verification/reference116-extended
+    sha256sum seed24301-single/survey-120.png \
+              seed24301-single/survey-720.png >> frames.sha256
+)
+```
+
+The supplementary pair must come from the ordinary Survey workflow in
+[`docs/visual-baseline/README.md`](../docs/visual-baseline/README.md):
+physics version 8, 1920×1080 World, density 1200, Q0, `Capture.qml`, seed
+24301, exact painted ticks 120 and 720. The extended reference directory keeps
+every original #116 frame and includes all required files in `frames.sha256`.
+The checker verifies those hashes, requires actual painted Q0, and compares
+installed Plasma captures at ticks 120 and 720 against the matching
+`seed24301-single` Viewer PNGs.
+
+### Private configuration and invocation
+
+Each case runs in its own private session with a temporary root and throwaway
+`HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`,
+`XDG_STATE_HOME` and mode-0700 `XDG_RUNTIME_DIR`, a private KWin Wayland socket,
+`plasmashell --no-respawn`, and a manually started staged WorldService. The
+build is installed into the temporary prefix and only the harness's children
+are reaped. Do not run `plasmashell --replace`, kill live session processes or
+write the real XDG directories.
+
+Before selecting the wallpaper, the harness writes the private wallpaper
+configuration entry `QualityPin=0` through Plasma's scripting API in config
+group `['Wallpaper', 'org.nachotek.galactic-chaos', 'General']`. `QualityPin`
+is intentionally not exposed in `configGeneral.qml`; it defaults to `-1`
+(automatic) and accepts `-1..2`. Visual-parity runs pin Q0 and the checker
+rejects any capture painted at another quality. Each run's `plan.json` records
+the planned seed, density 1200, scene `survey`, speed, views and `quality: 0`;
+`manifest.json` records physics version 8, the reference directory, checkout
+SHA and staged service SHA-256.
+
+At resolved quality 0 the wallpaper root sets `nativeObjectPixelScale: 1` so
+the diffuse object surface renders at native output resolution; the full-size
+#43 comparison showed that the half-resolution surface blurred event horizons
+at Q0. Q1 and Q2 retain the 0.5 presentation scale, while the native point
+batch and deep field always use full output resolution. The scale follows the
+resolved active quality, so automatic quality remains enabled by default
+(`QualityPin=-1`); pinning only selects a level.
+
+```sh
+bash runtime/plasma-visual-parity.sh --help
+bash runtime/plasma-visual-parity.sh build runtime/evidence/visual-parity-43
+bash runtime/plasma-visual-parity.sh build \
+    runtime/evidence/visual-parity-survey-43 \
+    --case survey --references .verification/reference116-extended
+# Re-run only the checker over an existing evidence directory:
+python3 runtime/check-plasma-parity.py \
+    runtime/evidence/visual-parity-43 \
+    --references .verification/reference116-extended
+```
+
+`--case` accepts a comma-separated subset of `survey`, `lifecycle`,
+`passage`, `starburst`, `dust-poor`, `merger`, `seam`, `seam-motion` or `all`
+(default). `--references DIR` defaults to `.verification/reference116-extended`;
+`GC_VISUAL_PARITY_REFERENCES` overrides the default. The default references
+directory requires the two-reference setup above; keep `.verification/`
+untracked.
+
+### Seam case versus seam-motion
+
+- **`seam`** is a single-output 1920×1080 installed-Plasma capture at seed 8
+  and ticks 3200, 3333, 3387 and 3568. Its comparisons use the unbroken
+  single-output Viewer references `seed8-single/survey-{tick}.png`, not the
+  split `seed8-seam-640/survey-dual-{tick}.png` files: each split Virtual
+  output draws its own 1px Viewer frame and background layer, so the split
+  capture is not byte-comparable to the single installed View at the seam.
+  The original dual seam reference remains available for manual inspection.
+  The checker also records that the seam reference compared a single
+  1920×1080 World.
+- **`seam-motion`** is a two-output 1920×1080 capture at seed 107 with Views at
+  x=0 and x=1920. It holds tick 450 with body 16 straddling the x=1920 seam,
+  takes a later decorative capture while still held at tick 450, and holds tick
+  570 for galactic motion. The checker requires both Views to paint every held
+  tick, the same body at the seam on both outputs, expected seam-crossing
+  displacement, and drifting deep-field content in the decorative capture. It
+  checks continuity and decorative drift rather than #116 reference PNGs.
+
+### Manual inspection required
+
+Do not claim verification from this lane's green summary, a generated
+reference pair or an unrun/stale capture. Before citing a run, inspect:
+
+- `host.txt`, `manifest.json`, each `runs/*/plan.json`, `service.log`,
+  `plasmashell.log`, `config.log`, `calls.tsv`, `receipts.jsonl` and
+  `topology.json` for the tested head, staged service SHA-256, private config,
+  actual Q0 paint quality, no QML/import errors, matched topology, exact held
+  ticks and clean teardown.
+- The full-resolution containment PNGs against the matched Viewer PNGs at the
+  same seed and ticks: seed 24301 survey ticks 120/720 (compact opening and
+  developed gas with five seeded Galaxies), seed 8 passage/starburst, seed 126
+  dust-poor, seed 897 merger, seed 8 seam, and seed 107 dual seam-motion.
+  Correlation alone does not prove composition, cropping, Chrome, detail or
+  absence of degradation; record every observed skip or failure.
+- That `seam` used one unbroken 1920×1080 View and `seam-motion` used two
+  1920×1080 Views, and that both seam-motion Views held the same ticks.
+- That the supplementary seed 24301 pair was generated from the same physics
+  version 8 Q0 checkout with `Capture.qml`, and that `frames.sha256` verifies
+  while the original #116 frames remain unchanged.
+
+Stage sanitized observations and any preview/evidence only as described in
+[`VERIFICATION.md`](../VERIFICATION.md#pr-evidence), with the tested head and
+environment recorded. Leave the PR unmerged if a required capture, inspection
+or evidence check is missing.
+
 ## What each check means
 
 - **pristine QML env** — `QML_IMPORT_PATH` and `QML2_IMPORT_PATH` are unset for

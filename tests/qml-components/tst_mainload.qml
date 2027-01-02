@@ -17,7 +17,7 @@ TestCase {
     name: "MainRootLoads"
     when: windowShown
 
-    function test_package_root_loads_and_composes() {
+    function createRoot() {
         var component = Qt.createComponent("../../package/contents/ui/main.qml")
         if (component.status === Component.Error)
             console.log(component.errorString())
@@ -25,6 +25,11 @@ TestCase {
 
         var root = component.createObject(null, { width: 320, height: 240 })
         verify(root !== null)
+        return root
+    }
+
+    function test_package_root_loads_and_composes() {
+        var root = createRoot()
 
         var view = findChild(root, "worldView")
         verify(view !== null, "main.qml hosts WorldView")
@@ -57,6 +62,64 @@ TestCase {
         verify(!view.ready)
         verify(!scene.visible)
 
+        root.destroy()
+    }
+
+    // #43: the explicit QualityPin opt-in is private to the installed package
+    // configuration. Automatic quality remains the default, and invalid,
+    // missing or absent configuration falls back to it.
+    function test_quality_pin_defaults_to_automatic() {
+        var root = createRoot()
+        compare(root.autoQuality, true)
+        compare(root.qualityPin, -1)
+        var view = findChild(root, "worldView")
+        verify(view !== null)
+        compare(view.autoQuality, true)
+        compare(view.qualityPin, -1)
+        root.destroy()
+    }
+
+    function test_quality_pin_config_resolution() {
+        var root = createRoot()
+        compare(root.resolveQualityPin(undefined), -1)
+        compare(root.resolveQualityPin(null), -1)
+        compare(root.resolveQualityPin({}), -1)
+        compare(root.resolveQualityPin({ QualityPin: -1 }), -1)
+        compare(root.resolveQualityPin({ QualityPin: 0 }), 0)
+        compare(root.resolveQualityPin({ QualityPin: 1 }), 1)
+        compare(root.resolveQualityPin({ QualityPin: 2 }), 2)
+        compare(root.resolveQualityPin({ QualityPin: -2 }), -1)
+        compare(root.resolveQualityPin({ QualityPin: 3 }), -1)
+        compare(root.resolveQualityPin({ QualityPin: 1.5 }), -1)
+        compare(root.resolveQualityPin({ QualityPin: NaN }), -1)
+        compare(root.resolveQualityPin({ QualityPin: "bogus" }), -1)
+        compare(root.resolveQualityPin({ QualityPin: "" }), -1)
+        root.destroy()
+    }
+
+    function test_quality_pin_reaches_renderer_and_keeps_override() {
+        var root = createRoot()
+        var view = findChild(root, "worldView")
+        var scene = findChild(view, "composedRenderer")
+
+        root.qualityPin = root.resolveQualityPin({ QualityPin: 0 })
+        compare(root.qualityPin, 0)
+        tryCompare(view, "qualityPin", 0)
+        tryCompare(scene, "activeQuality", 0)
+        // #43: Q0 renders the diffuse surface at native output resolution;
+        // Q1/Q2 keep the half-resolution scale, and leaving Q0 recovers it.
+        tryCompare(view, "nativeObjectPixelScale", 1)
+
+        root.qualityPin = root.resolveQualityPin({ QualityPin: 2 })
+        tryCompare(view, "qualityPin", 2)
+        tryCompare(scene, "activeQuality", 2)
+        tryCompare(view, "nativeObjectPixelScale", 0.5)
+
+        // Direct assignment by measurement probes still works.
+        root.qualityPin = 1
+        tryCompare(view, "qualityPin", 1)
+        tryCompare(scene, "activeQuality", 1)
+        tryCompare(view, "nativeObjectPixelScale", 0.5)
         root.destroy()
     }
 }
